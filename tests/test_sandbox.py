@@ -71,3 +71,17 @@ def test_no_network_by_default(folder):
 def test_network_when_allowed(folder):
     out = sh(folder, "python3 -c \"import socket; print(len(socket.if_nameindex()))\"", network=True)
     assert int(out.strip()) > 1
+
+
+def test_host_sockets_under_run_are_hidden(folder):
+    out = sh(folder, f"ls -A /run/user/{os.getuid()} 2>&1 | head -3; ls /run/docker.sock 2>&1")
+    assert "bus" not in out and "docker.sock" not in out.replace("cannot access '/run/docker.sock'", "")
+
+
+def test_secret_folders_inside_the_folder_are_hidden(folder):
+    (folder / ".ssh").mkdir()
+    (folder / ".ssh" / "id_x").write_text("PRIVATE\n")
+    (folder / ".aws").mkdir()
+    (folder / ".aws" / "credentials").write_text("AWS_SECRET\n")
+    out = sh(folder, "cat .ssh/id_x .aws/credentials 2>&1; echo end")
+    assert "PRIVATE" not in out and "AWS_SECRET" not in out

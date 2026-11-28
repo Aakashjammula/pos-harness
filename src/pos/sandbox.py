@@ -44,15 +44,21 @@ _MAX_DEPTH = 4
 _warned = False
 
 
-def _secret_files(root: Path) -> list[Path]:
-    """Secret files under `root`, a few levels deep, skipping dependency folders."""
-    found: list[Path] = []
+# Folders that hold credentials as a whole; hidden behind an empty tmpfs.
+_SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"}
+
+
+def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
+    """Secret files and secret folders under `root`, a few levels deep."""
+    files: list[Path] = []
+    dirs: list[Path] = []
     base = len(root.parts)
     for dirpath, dirnames, filenames in os.walk(root):
         depth = len(Path(dirpath).parts) - base
-        dirnames[:] = [d for d in dirnames if d not in _SKIP and depth < _MAX_DEPTH]
-        found.extend(Path(dirpath) / f for f in filenames if is_secret_name(f))
-    return found
+        dirs.extend(Path(dirpath) / d for d in dirnames if d in _SECRET_DIRS)
+        dirnames[:] = [d for d in dirnames if d not in _SKIP and d not in _SECRET_DIRS and depth < _MAX_DEPTH]
+        files.extend(Path(dirpath) / f for f in filenames if is_secret_name(f))
+    return files, dirs
 
 
 def bwrap_args(folder: str, network: bool) -> list[str]:
@@ -65,12 +71,22 @@ def bwrap_args(folder: str, network: bool) -> list[str]:
         "--dev", "/dev",
         "--proc", "/proc",
         "--tmpfs", "/tmp",
+        # Host sockets live here: Docker, D-Bus, ssh-agent, gpg-agent. Any of
+        # them is a way out of the sandbox, network or not.
+        "--tmpfs", "/run",
         "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup-try",
         "--die-with-parent",
         "--new-session",
     ]
     if not network:
         args.append("--unshare-net")
+    else:
+        # /etc/resolv.conf often points into /run, hidden above.
+        resolve = Path("/run/systemd/resolve")
+        if resolve.is_dir():
+            args += ["--ro-bind", str(resolve), str(resolve)]
+    if Path("/var/run").is_dir() and not Path("/var/run").is_symlink():
+        args += ["--tmpfs", "/var/run"]
     # Hide the home folder (keys, browser profiles, other projects) unless
     # the open folder *is* home or home is "/".
     if home not in (Path("/"), root):
@@ -80,8 +96,14 @@ def bwrap_args(folder: str, network: bool) -> list[str]:
             if path.is_dir():
                 args += ["--ro-bind", str(path), str(path)]
     args += ["--bind", str(root), str(root)]
-    for secret in _secret_files(root):
+    secret_files, secret_dirs = _secrets(root)
+    for secret in secret_files:
         args += ["--ro-bind", "/dev/null", str(secret)]
+    for secret in secret_dirs:
+        args += ["--tmpfs", str(secret)]
+    cargo_credentials = home / ".cargo" / "credentials.toml"
+    if cargo_credentials.is_file():
+        args += ["--ro-bind", "/dev/null", str(cargo_credentials)]
     args += ["--chdir", str(root)]
     return args
 

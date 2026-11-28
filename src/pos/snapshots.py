@@ -63,8 +63,18 @@ def _git(folder: Path, thread_id: str, *args: str) -> str:
         **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         "GIT_DIR": str(_repo(thread_id)),
         "GIT_WORK_TREE": str(folder),
+        # The user's own git settings stay out: commit signing would make
+        # every snapshot fail, and global hooks would run on each one.
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
     }
-    cmd = ["git", "-c", "user.name=pos", "-c", "user.email=pos@localhost", "-c", "core.autocrlf=false", *args]
+    cmd = [
+        "git",
+        "-c", "user.name=pos", "-c", "user.email=pos@localhost",
+        "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", "-c", f"core.hooksPath={os.devnull}",
+        *args,
+    ]
     try:
         done = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True, timeout=_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -78,11 +88,21 @@ def take(folder: str | Path, thread_id: str) -> str:
     """Commits the folder as it is now; returns the snapshot's id."""
     folder = Path(folder)
     repo = _repo(thread_id)
-    if not repo.exists():
-        repo.parent.mkdir(parents=True, exist_ok=True)
-        _git(folder, thread_id, "init", "-q")
-        (repo / "info").mkdir(exist_ok=True)
-        (repo / "info" / "exclude").write_text(_EXCLUDE)
+    try:
+        if not repo.exists():
+            repo.parent.mkdir(parents=True, exist_ok=True)
+            _git(folder, thread_id, "init", "-q")
+        # Checked every time, before anything is added: without it, secrets
+        # and dependency folders would be stored.
+        exclude = repo / "info" / "exclude"
+        if not exclude.is_file() or exclude.read_text() != _EXCLUDE:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            exclude.write_text(_EXCLUDE)
+        # Left by a git that was killed (timeout); it would block every
+        # later snapshot. Only this app uses this repository.
+        (repo / "index.lock").unlink(missing_ok=True)
+    except OSError as e:
+        raise SnapshotError(str(e)) from e
     _git(folder, thread_id, "add", "-A")
     _git(folder, thread_id, "commit", "-q", "--allow-empty", "--no-verify", "-m", "before turn")
     return _git(folder, thread_id, "rev-parse", "HEAD")
@@ -97,6 +117,7 @@ def restore(folder: str | Path, thread_id: str, sha: str) -> None:
         _git(folder, thread_id, "cat-file", "-e", f"{sha}^{{commit}}")
     except SnapshotError as e:
         raise SnapshotError("unknown snapshot") from e
+    (_repo(thread_id) / "index.lock").unlink(missing_ok=True)
     # Stage what's there now, so files created since are known and removed.
     _git(folder, thread_id, "add", "-A")
     _git(folder, thread_id, "read-tree", "-u", "--reset", sha)

@@ -17,6 +17,8 @@ export interface Approval {
   args: Record<string, unknown>;
   /** How many calls in this batch wait on the one answer. */
   count: number;
+  /** Every call the answer covers. */
+  items?: { tool: string; args: Record<string, unknown> }[];
 }
 
 export interface Resume {

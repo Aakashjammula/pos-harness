@@ -71,3 +71,31 @@ def test_unknown_snapshot_is_refused(store, folder):
     snapshots.take(folder, "chat-1")
     with pytest.raises(snapshots.SnapshotError):
         snapshots.restore(folder, "chat-1", "0" * 40)
+
+
+def test_users_global_git_config_cannot_break_or_hook_snapshots(store, folder, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    hooks = home / "hooks"
+    hooks.mkdir(parents=True)
+    (hooks / "post-commit").write_text(f"#!/bin/sh\ntouch {tmp_path}/hook-ran\n")
+    (hooks / "post-commit").chmod(0o755)
+    (home / ".gitconfig").write_text(f"[commit]\n\tgpgsign = true\n[core]\n\thooksPath = {hooks}\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    sha = snapshots.take(folder, "chat-1")
+    assert len(sha) == 40
+    assert not (tmp_path / "hook-ran").exists()
+
+
+def test_exclude_file_is_restored_if_missing(store, folder):
+    snapshots.take(folder, "chat-1")
+    (store / "chat-1.git" / "info" / "exclude").unlink()
+    snapshots.take(folder, "chat-1")
+    out = snapshots._git(folder, "chat-1", "ls-files")
+    assert ".env" not in out.split()
+
+
+def test_a_stale_lock_doesnt_disable_undo_for_good(store, folder):
+    snapshots.take(folder, "chat-1")
+    (store / "chat-1.git" / "index.lock").write_text("")
+    assert len(snapshots.take(folder, "chat-1")) == 40

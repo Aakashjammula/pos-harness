@@ -102,3 +102,36 @@ def test_resume_without_a_pending_approval_is_refused(folder):
     send(folder, thread, resume={"decision": "approve"})
     events = send(folder, thread, resume={"decision": "approve"})
     assert events[-1][0] == "error"
+
+
+def test_approval_lists_every_waiting_call(folder, monkeypatch):
+    class TwoAsker(ShellAsker):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if isinstance(messages[-1], ToolMessage):
+                return ChatResult(generations=[ChatGeneration(message=AIMessage("done"))])
+            calls = [
+                {"name": "execute", "args": {"command": "echo a > a.txt"}, "id": "x1"},
+                {"name": "delete", "args": {"path": "/old.txt"}, "id": "x2"},
+            ]
+            return ChatResult(generations=[ChatGeneration(message=AIMessage("", tool_calls=calls))])
+
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: TwoAsker())
+    payload = done(send(folder, None, "two things"))
+    assert [i["tool"] for i in payload["approval"]["items"]] == ["execute", "delete"]
+
+
+def test_a_failure_while_saving_is_reported_and_the_chat_still_works(folder, monkeypatch):
+    from pos import trace as trace_mod
+
+    real = trace_mod.build_trace
+    monkeypatch.setattr(trace_mod, "build_trace", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    events = send(folder, "t9", "hi")
+    assert events[-1][0] == "error"
+    monkeypatch.setattr(trace_mod, "build_trace", real)
+    assert any(e == "done" for e, _ in send(folder, "t9", resume={"decision": "reject"}))
+
+
+def test_answering_an_approval_takes_no_new_snapshot(folder):
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    payload = done(send(folder, thread, resume={"decision": "reject"}))
+    assert payload["usage"].get("snapshot") is None

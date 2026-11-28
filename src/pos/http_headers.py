@@ -93,9 +93,12 @@ def add_host_guard(app: Any) -> None:
         if _hostname(request.headers.get("host", "")) not in allowed:
             return PlainTextResponse("Unknown host.", status_code=403)
         if request.method not in ("GET", "HEAD", "OPTIONS"):
+            # Same origin exactly: another port on localhost (a dev server, a
+            # page the agent wrote) is a different site with its own scripts.
             origin = request.headers.get("origin")
-            if origin is not None and (urlsplit(origin).hostname or "") not in allowed:
+            host = request.headers.get("host", "").lower()
+            if origin is not None and urlsplit(origin).netloc.lower() != host:
                 return PlainTextResponse("Cross-site request refused.", status_code=403)
-            if request.headers.get("sec-fetch-site") == "cross-site":
+            if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
                 return PlainTextResponse("Cross-site request refused.", status_code=403)
         return await call_next(request)

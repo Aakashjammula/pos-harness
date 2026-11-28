@@ -40,3 +40,21 @@ def test_same_origin_post_is_allowed(client):
         headers={"host": "127.0.0.1:8000", "origin": "http://127.0.0.1:8000"},
     )
     assert r.status_code != 403
+
+
+def test_post_from_another_local_port_is_refused(client):
+    r = client.post(
+        "/chat/stop",
+        json={"thread_id": "x"},
+        headers={"host": "127.0.0.1:8000", "origin": "http://localhost:5173"},
+    )
+    assert r.status_code == 403
+
+
+def test_same_site_but_not_same_origin_is_refused(client):
+    r = client.post(
+        "/chat/stop",
+        json={"thread_id": "x"},
+        headers={"host": "127.0.0.1:8000", "sec-fetch-site": "same-site"},
+    )
+    assert r.status_code == 403

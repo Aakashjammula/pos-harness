@@ -445,11 +445,14 @@ async def chat_stream(body: ChatBody):
             yield _sse("error", {"message": unusable})
             return
 
+        # Never removed from _LOCKS: a waiter woken by release must find the
+        # same lock a newer request gets, or both could start.
         lock = _LOCKS.setdefault(thread_id, asyncio.Lock())
         await lock.acquire()
         locked = True
-        conn = db.connect()
+        conn = None
         try:
+            conn = db.connect()
             # One run per thread at a time. A reply still finishing (its
             # browser may have left) is stopped and saved first, so two runs
             # never write one thread.
@@ -509,7 +512,7 @@ async def chat_stream(body: ChatBody):
             # thread's state is `{}`, not a "messages": [] key).
             state = await asyncio.to_thread(agent.get_state, cfg)
             prior_messages = state.values.get("messages", [])
-            prior_count = len(prior_messages)
+            prior_ids = {m.id for m in prior_messages}
             pending = state.interrupts[0].value["action_requests"] if state.interrupts else []
             if body.resume is not None and not pending:
                 yield _sse("error", {"message": "Nothing in this chat is waiting for approval."})
@@ -531,11 +534,14 @@ async def chat_stream(body: ChatBody):
                 agent_input = {"messages": [{"role": "user", "content": agent_text}]}
             # The folder as it was before this turn, so the turn can be undone.
             # Best effort: a folder git can't snapshot just has no undo.
-            try:
-                snapshot: str | None = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
-            except snapshots.SnapshotError as e:
-                logger.warning("No snapshot for %s: %s", thread_id, e)
-                snapshot = None
+            # Not for an approval answer: that continues the turn whose
+            # snapshot was already taken.
+            snapshot: str | None = None
+            if body.resume is None:
+                try:
+                    snapshot = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
+                except snapshots.SnapshotError as e:
+                    logger.warning("No snapshot for %s: %s", thread_id, e)
             try:
                 stream = agent.stream_events(
                     agent_input,
@@ -575,7 +581,16 @@ async def chat_stream(body: ChatBody):
             async def finish() -> dict:
                 """Waits for the run, then saves the turn. Independent of the
                 browser: a reply cut short by a reload or a closed tab is still
-                stored, with its usage, as the checkpoint already holds it."""
+                stored, with its usage, as the checkpoint already holds it.
+                Never raises: a failure comes back as {"error": ...}, so it
+                can't surface in whichever request waits on this run next."""
+                try:
+                    return await save_turn()
+                except Exception as e:  # noqa: BLE001 -- reported, not raised
+                    logger.exception("Saving the turn for %s failed", thread_id)
+                    return {"error": errors.explain(e, model_spec)}
+
+            async def save_turn() -> dict:
                 await run.worker
                 if failure:
                     return {"error": errors.explain(failure[0], model_spec)}
@@ -591,8 +606,10 @@ async def chat_stream(body: ChatBody):
                 # From the checkpoint, which holds every finished step -- also
                 # for a run that was stopped or paused for approval.
                 after = await asyncio.to_thread(agent.get_state, cfg)
+                # By id, not position: summarization replaces earlier messages,
+                # so the list can be shorter than before this turn.
                 payload = trace_mod.build_trace(
-                    after.values.get("messages", [])[prior_count:],
+                    [m for m in after.values.get("messages", []) if m.id not in prior_ids],
                     reasoning_effort=body.reasoning_effort.lower(),
                     model_spec=model_spec,
                 )
@@ -609,7 +626,13 @@ async def chat_stream(body: ChatBody):
                 if after.interrupts:
                     asked = after.interrupts[0].value["action_requests"]
                     payload["finish_reason"] = "approval"
-                    payload["approval"] = {"tool": asked[0]["name"], "args": asked[0]["args"], "count": len(asked)}
+                    payload["approval"] = {
+                        "tool": asked[0]["name"],
+                        "args": asked[0]["args"],
+                        "count": len(asked),
+                        # Every call the one answer covers, so the user sees all.
+                        "items": [{"tool": a["name"], "args": a["args"]} for a in asked],
+                    }
                 save = db.connect()
                 try:
                     save.execute(
@@ -690,11 +713,10 @@ async def chat_stream(body: ChatBody):
                 if title or merged:
                     yield _sse("title", {"title": title, "usage": merged})
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
             if locked:  # an early return before the run was registered
                 lock.release()
-            if not lock.locked() and _LOCKS.get(thread_id) is lock:
-                _LOCKS.pop(thread_id, None)
 
     return StreamingResponse(events(), media_type="text/event-stream")
 
@@ -775,14 +797,16 @@ async def delete_session(session_id: str):
     """
     # A reply still running would save its turn after the delete and leave
     # an orphan behind: stop it and let it finish saving first.
-    run = _RUNS.get(session_id)
-    if run is not None:
-        await _wait_for_run(run)
-    if not await asyncio.to_thread(db.delete_session, session_id):
-        raise HTTPException(status_code=404, detail="session not found")
-    await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
-    await asyncio.to_thread(snapshots.delete, session_id)
-    _ALWAYS_ALLOW.pop(session_id, None)
+    # Under the chat's lock, so a request about to start can't recreate it.
+    async with _LOCKS.setdefault(session_id, asyncio.Lock()):
+        run = _RUNS.get(session_id)
+        if run is not None:
+            await _wait_for_run(run)
+        if not await asyncio.to_thread(db.delete_session, session_id):
+            raise HTTPException(status_code=404, detail="session not found")
+        await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
+        await asyncio.to_thread(snapshots.delete, session_id)
+        _ALWAYS_ALLOW.pop(session_id, None)
     return {"deleted": session_id}
 
 
@@ -799,22 +823,24 @@ async def restore_snapshot(session_id: str, body: RestoreBody):
     Only the chat's own stored folder, and only while no reply is running
     (a running agent would keep writing into what is being restored).
     """
-    run = _RUNS.get(session_id)
-    if run is not None and not run.worker.done():
-        raise HTTPException(status_code=409, detail="Stop the reply before undoing.")
-    conn = db.connect()
-    try:
-        row = conn.execute("SELECT folder FROM sessions WHERE id = ?", (session_id,)).fetchone()
-    finally:
-        conn.close()
-    if row is None:
-        raise HTTPException(status_code=404, detail="session not found")
-    if not folders.folder_exists(row["folder"]):
-        raise HTTPException(status_code=409, detail="This chat's folder no longer exists.")
-    try:
-        await asyncio.to_thread(snapshots.restore, row["folder"], session_id, body.snapshot)
-    except snapshots.SnapshotError as e:
-        raise HTTPException(status_code=409, detail=f"Couldn't undo: {e}") from e
+    # Under the chat's lock: a new message waits until the folder is back.
+    async with _LOCKS.setdefault(session_id, asyncio.Lock()):
+        run = _RUNS.get(session_id)
+        if run is not None and not (run.finished or run.worker).done():
+            raise HTTPException(status_code=409, detail="Stop the reply before undoing.")
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT folder FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail="session not found")
+        if not folders.folder_exists(row["folder"]):
+            raise HTTPException(status_code=409, detail="This chat's folder no longer exists.")
+        try:
+            await asyncio.to_thread(snapshots.restore, row["folder"], session_id, body.snapshot)
+        except snapshots.SnapshotError as e:
+            raise HTTPException(status_code=409, detail=f"Couldn't undo: {e}") from e
     return {"restored": body.snapshot}
 
 

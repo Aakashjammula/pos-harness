@@ -12,21 +12,32 @@ const VERBS: Record<string, string> = {
   delete: "delete",
 };
 
+function verbOf(tool: string): string {
+  return VERBS[tool] ?? `use ${tool}`;
+}
+
+function detailOf(args: Record<string, unknown>): string {
+  return String(args.command ?? args.path ?? args.file_path ?? JSON.stringify(args));
+}
+
 /** What the agent wants to do and waits for: shown above the composer
  * when a reply paused at a shell command or a delete. */
 export function ApprovalCard({ approval, onAnswer }: ApprovalCardProps) {
-  const verb = VERBS[approval.tool] ?? `use ${approval.tool}`;
-  const detail = String(approval.args.command ?? approval.args.path ?? approval.args.file_path ?? JSON.stringify(approval.args));
-  const more = approval.count > 1 ? ` (and ${approval.count - 1} more like it)` : "";
+  // Every call the one answer covers -- "Always allow" applies to all of them.
+  const items = approval.items?.length ? approval.items : [{ tool: approval.tool, args: approval.args }];
   return (
     <div role="alertdialog" aria-label="Approve tool call" className="mb-2 rounded-xl border border-accent-tint bg-surface-sunken p-3">
       <p className="m-0 text-[13.5px] font-semibold text-text">
-        The agent wants to {verb}
-        {more}:
+        {items.length === 1 ? `The agent wants to ${verbOf(items[0].tool)}:` : `The agent wants to do ${items.length} things:`}
       </p>
-      <pre className="mt-1.5 mb-0 max-h-40 overflow-auto rounded-lg bg-bg p-2 font-mono text-[12px] whitespace-pre-wrap break-all text-text">
-        {detail}
-      </pre>
+      {items.map((item, i) => (
+        <div key={i} className="mt-1.5">
+          {items.length > 1 && <p className="m-0 text-[12px] text-text-muted">{verbOf(item.tool)}</p>}
+          <pre className="mt-1 mb-0 max-h-40 overflow-auto rounded-lg bg-bg p-2 font-mono text-[12px] whitespace-pre-wrap break-all text-text">
+            {detailOf(item.args)}
+          </pre>
+        </div>
+      ))}
       <div className="mt-3 flex flex-wrap justify-end gap-2">
         <button
           type="button"
