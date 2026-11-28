@@ -147,7 +147,7 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
     const rounds = u.rounds ?? [];
     // Output tokens per second, measured over the generating part only:
     // total time minus the wait for the first token.
-    const generating = line.latency ? line.latency.total - line.latency.ttft : 0;
+    const generating = line.latency ? line.latency.total - (line.latency.ttft ?? 0) : 0;
     usageRows.push({
       label: `turn ${i + 1}`,
       indented: false,
@@ -291,7 +291,7 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
               ["context after this turn", fmt(usage?.context_tokens)],
               ["context window", fmt(usage?.context_window)],
               ["cost", usage?.cost_usd != null ? `$${usage.cost_usd.toFixed(4)}` : "—"],
-              ["time to first token", line.latency ? `${Math.round(line.latency.ttft)} ms` : "—"],
+              ["time to first token", line.latency?.ttft != null ? `${Math.round(line.latency.ttft)} ms` : "—"],
               ["total time", line.latency ? `${Math.round(line.latency.total)} ms` : "—"],
             ] as [string, string][])
           : []),

@@ -139,3 +139,17 @@ def test_delete_waits_for_a_running_reply(setup):
         assert conn.execute("SELECT COUNT(*) FROM sessions WHERE id = 't3'").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_turn_records_its_timing(setup):
+    import json as _json
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t4"))
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(scenario())
+    done = next(c for c in chunks if c.startswith("event: done"))
+    usage = _json.loads(done.split("data: ", 1)[1])["usage"]
+    assert usage["total_ms"] >= 500  # the model takes 0.6 s
+    assert "ttft_ms" in usage

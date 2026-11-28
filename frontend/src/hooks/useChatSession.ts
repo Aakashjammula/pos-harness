@@ -4,7 +4,7 @@ import { useCallback, useRef, useState } from "react";
 import { stopChat, streamChat } from "@/lib/chatStream";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
-import type { TranscriptLine, Usage } from "@/lib/types";
+import { latencyOf, type TranscriptLine, type Usage } from "@/lib/types";
 
 // What the status line says while a call is still being written.
 const VERBS: Record<string, string> = { write_file: "Writing", edit_file: "Editing", read_file: "Reading" };
@@ -46,6 +46,8 @@ export function useChatSession() {
   const [threadId, setThreadIdState] = useState<string | null>(null);
   // Set when the server refuses because this chat's folder is gone.
   const [folderMissing, setFolderMissing] = useState(false);
+  // Bumped when a different chat is shown, so per-chat UI state can reset.
+  const [chatVersion, setChatVersion] = useState(0);
   // The text of a message the server refused, for the composer to take back.
   const [refusedDraft, setRefusedDraft] = useState<string | null>(null);
   const threadIdRef = useRef<string | null>(null);
@@ -78,6 +80,9 @@ export function useChatSession() {
       const youId = nextLineId();
       addLine("you", value, undefined, youId);
       const botId = nextLineId();
+      // Set by `done` or `error`. A stream that ends with neither lost its
+      // connection mid-reply (server restart, network drop).
+      let ended = false;
       setLines((prev) => [...prev, { id: botId, who: "bot", text: "" }]);
 
       liveIds.current = [];
@@ -154,6 +159,7 @@ export function useChatSession() {
             }));
           },
           onDone: (d) => {
+            ended = true;
             const usage: Usage = {
               ...d.usage,
               model: d.model,
@@ -161,7 +167,7 @@ export function useChatSession() {
               reasoning_effort: d.reasoning_effort,
               tool_calls: d.tool_calls,
             };
-            patchLine(botId, (l) => ({ ...l, text: d.text, usage }));
+            patchLine(botId, (l) => ({ ...l, text: d.text, usage, latency: latencyOf(d.usage) }));
           },
           onTitle: (_title, titleUsage) => {
             setHistoryVersion((v) => v + 1); // the sidebar's row label just changed
@@ -173,6 +179,7 @@ export function useChatSession() {
             }
           },
           onError: (message, code) => {
+            ended = true;
             if (code === "folder_missing") {
               // Not a failed reply: the chat becomes read-only and the
               // notice above the composer explains it.
@@ -190,6 +197,14 @@ export function useChatSession() {
         },
         controller.signal
       )
+        .then(() => {
+          if (ended || controller.signal.aborted) return;
+          setLines((prev) => prev.filter((l) => l.id !== botId || l.text !== ""));
+          addLine(
+            "error",
+            "The connection dropped before the reply finished. It may still have been saved: reopen the chat to check."
+          );
+        })
         .catch((e: unknown) => {
           if ((e as Error).name === "AbortError") return; // a new chat started mid-reply
           setLines((prev) => prev.filter((l) => l.id !== botId || l.text !== ""));
@@ -227,6 +242,7 @@ export function useChatSession() {
     setReplying(false);
     setActivity(null);
     setFolderMissing(false);
+    setChatVersion((v) => v + 1);
   }, [setThreadId]);
 
   /** Loads a past session's stored turns into the transcript, and makes
@@ -237,6 +253,7 @@ export function useChatSession() {
       abortRef.current = null;
       setReplying(false);
       setFolderMissing(false);
+      setChatVersion((v) => v + 1);
       setThreadId(id);
       setLines(
         turns.map((turn) => ({
@@ -254,6 +271,7 @@ export function useChatSession() {
                 tool_calls: turn.tool_calls ?? undefined,
               }
             : undefined,
+          latency: latencyOf(turn.usage),
         }))
       );
       const count = turns.filter((t) => t.role === "user" || t.role === "assistant").length;
@@ -266,6 +284,7 @@ export function useChatSession() {
   const takeRefusedDraft = useCallback(() => setRefusedDraft(null), []);
 
   return {
+    chatVersion,
     folderMissing,
     clearFolderMissing,
     refusedDraft,

@@ -302,6 +302,7 @@ def build_agent(
     root_dir: str | None = None,
     model_name: str | None = None,
     reasoning_effort: str | None = None,
+    cache_key: str | None = None,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -317,6 +318,8 @@ def build_agent(
             name. Falls back to `config.MODEL_NAME`.
         reasoning_effort: "none", "low", "medium" or "high"; set on the
             model. None leaves the provider's default.
+        cache_key: Groups requests for prompt caching (OpenAI only);
+            the chat's thread id.
 
     Returns:
         A compiled LangGraph agent, ready to `.stream_events(...)`.
@@ -336,6 +339,14 @@ def build_agent(
         # Set on the model itself: passed only to stream_events it never
         # reaches the request (checked against LM Studio).
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
+        # OpenAI routes requests with the same key to the same cache, so a
+        # chat keeps hitting its own cached prefix. (Not Azure: whether it
+        # accepts the field depends on the API version.)
+        **(
+            {"model_kwargs": {"prompt_cache_key": cache_key}}
+            if cache_key and config.split_model(model_name or config.MODEL_NAME)[0] == "openai"
+            else {}
+        ),
     )
 
     # The project folder stays sandboxed (virtual_mode), and the global

@@ -48,6 +48,8 @@ interface ChatPanelProps {
   notice?: ReactNode;
   /** Text of a refused message to put back in the composer; cleared via onDraftTaken. */
   restoreDraft?: string | null;
+  /** Changes whenever a different chat is shown (new or opened). */
+  chatVersion: number;
   onDraftTaken?: () => void;
 }
 
@@ -124,10 +126,10 @@ export function ChatPanel({
   notice,
   restoreDraft,
   onDraftTaken,
+  chatVersion,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [textValue, setTextValue] = useState("");
 
   // A message the server refused comes back to the box it was typed in.
@@ -139,6 +141,11 @@ export function ChatPanel({
   }, [restoreDraft, onDraftTaken]);
   // A message sent while a reply was still running; it goes when that ends.
   const [queued, setQueued] = useState<string | null>(null);
+  // A message queued in one chat must not be sent into the next one.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on chat change
+    setQueued(null);
+  }, [chatVersion]);
   // The "/" or "@" popup, its file results, and the highlighted row.
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [fileItems, setFileItems] = useState<MenuItem[]>([]);
@@ -218,8 +225,6 @@ export function ChatPanel({
       el?.setSelectionRange(at, at);
     });
   }
-  const [files, setFiles] = useState<File[]>([]);
-  const [toolsEnabled, setToolsEnabled] = useState(false);
   // Shown after the reasoning level is changed part-way through a chat.
   // OpenAI lists reasoning.effort among the settings that invalidate a
   // cached prefix, so the next message reprocesses the whole thread at the
@@ -273,7 +278,6 @@ export function ChatPanel({
     }
     onSendText(value);
     setLevelChanged(false);
-    setFiles([]); // nothing to actually upload to yet -- clears with the message
   }
 
   // The queued message goes as soon as the reply in progress is over --
@@ -286,14 +290,16 @@ export function ChatPanel({
     setLevelChanged(false);
   }, [replying, queued, onSendText]);
 
-  function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const picked = Array.from(e.target.files ?? []);
-    if (picked.length) setFiles((prev) => [...prev, ...picked]);
-    e.target.value = ""; // lets picking the same file again register as a change
-  }
-
-  function removeFile(index: number) {
-    setFiles((prev) => prev.filter((_, i) => i !== index));
+  // "Add file" mentions a file from the open folder: the agent reads files
+  // in place, so there is nothing to upload -- an `@` opens the file picker.
+  function mentionFile() {
+    const el = textareaRef.current;
+    const prefix = textValue && !textValue.endsWith(" ") ? `${textValue} @` : `${textValue}@`;
+    updateText(prefix, prefix.length);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(prefix.length, prefix.length);
+    });
   }
 
   return (
@@ -465,26 +471,6 @@ export function ChatPanel({
             </span>
           </div>
         )}
-        {files.length > 0 && (
-          <div className="mx-auto mb-2 flex max-w-[720px] flex-wrap gap-1.5">
-            {files.map((f, i) => (
-              <span
-                key={`${f.name}-${i}`}
-                className="flex items-center gap-1.5 rounded-full border border-border bg-surface-sunken px-3 py-1 text-[12px] text-text-muted"
-              >
-                {f.name}
-                <button
-                  type="button"
-                  onClick={() => removeFile(i)}
-                  aria-label={`Remove ${f.name}`}
-                  className="text-text-faint hover:text-danger"
-                >
-                  ✕
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
         {/* which folder this chat runs in -- required before you can chat at all.
             Clicking this opens the real native OS folder dialog (backend-driven,
             via POST /fs/pick) -- not a browser picker, which can't give a real path. */}
@@ -558,6 +544,9 @@ export function ChatPanel({
             value={textValue}
             onChange={(e) => updateText(e.target.value, e.target.selectionStart)}
             onKeyDown={(e) => {
+              // Enter that confirms an IME composition (Japanese, Chinese,
+              // Hindi input...) is not a send.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (menu) {
                 const count = menuItems.length;
                 if (e.key === "ArrowDown" && count) {
@@ -612,11 +601,8 @@ export function ChatPanel({
             </div>
           )}
           <div className="mt-2 flex items-center justify-between">
-            <input ref={fileInputRef} type="file" multiple hidden onChange={handleFilesSelected} />
             <PlusMenu
-              onAddFile={() => fileInputRef.current?.click()}
-              toolsEnabled={toolsEnabled}
-              onToggleTools={() => setToolsEnabled((v) => !v)}
+              onAddFile={mentionFile}
               disabled={locked}
             />
             <div className="flex items-center gap-1">

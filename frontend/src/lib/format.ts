@@ -9,7 +9,12 @@ export function formatTokens(n: number): string {
 
 export function formatUsageLine(usage?: Usage, latency?: Latency): string {
   const parts: string[] = [];
-  if (latency) parts.push(`${latency.ttft.toFixed(2)}s ttft / ${latency.total.toFixed(2)}s total`);
+  // Shown first: on a local model it says whether the prompt cache was hit
+  // (first word in ~0.2 s) or the whole prompt was read again (seconds).
+  if (latency) {
+    const first = latency.ttft != null ? `first word ${(latency.ttft / 1000).toFixed(2)}s` : "no text";
+    parts.push(`${first} / ${(latency.total / 1000).toFixed(2)}s total`);
+  }
   if (usage) {
     if (usage.input_tokens != null && usage.output_tokens != null) {
       // No context window here -- the ring beside the composer already

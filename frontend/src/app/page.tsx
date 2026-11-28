@@ -238,6 +238,7 @@ export default function Home() {
           onToggleFiles={() => setShowFiles((v) => !v)}
           readOnly={readOnly}
           restoreDraft={session.refusedDraft}
+          chatVersion={session.chatVersion}
           onDraftTaken={session.takeRefusedDraft}
           notice={
             readOnly && !noticeDismissed && workspace.folderPath ? (

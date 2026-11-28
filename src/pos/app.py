@@ -39,6 +39,7 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -238,6 +239,7 @@ def _stream_turn(
             if kind == "text":
                 out["text"] += piece
                 out["round"] += piece
+                out.setdefault("first_token_at", time.monotonic())
                 yield _sse("token", {"text": piece})
             elif kind == "reasoning":
                 yield _sse("reasoning", {"text": piece})
@@ -465,6 +467,7 @@ async def chat_stream(body: ChatBody):
                     app.state.checkpointer,
                     root_dir=root_dir,
                     model_name=body.model,
+                    cache_key=thread_id,
                     # LM Studio only for now: OpenAI/Azure never received it
                     # (the stream_events kwarg below is ignored), and a model
                     # without reasoning would reject it.
@@ -547,6 +550,12 @@ async def chat_stream(body: ChatBody):
                     model_spec=model_spec,
                 )
                 payload["text"] = out["text"]
+                # How long the browser waited for the first word, and for all
+                # of it. On a local model the first number shows whether the
+                # prompt cache was hit (~0.2 s) or the prompt re-read (seconds).
+                first = out.get("first_token_at")
+                payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
+                payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
                 if stopped:
                     payload["finish_reason"] = "stopped"
                 save = db.connect()
@@ -570,6 +579,7 @@ async def chat_stream(body: ChatBody):
                     save.close()
                 return payload
 
+            started = time.monotonic()
             run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
             run.finished = loop.create_task(finish())
             _BACKGROUND.add(run.finished)

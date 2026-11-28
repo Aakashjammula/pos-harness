@@ -51,11 +51,19 @@ export interface Usage {
   reasoning_effort?: string;
   tool_calls?: ToolCall[];
   rounds?: Round[];
+  ttft_ms?: number | null;
+  total_ms?: number;
 }
 
+/** Milliseconds: until the first word (null if none came), and in all. */
 export interface Latency {
-  ttft: number;
+  ttft: number | null;
   total: number;
+}
+
+/** The timing the server records with a turn's usage, if it has any. */
+export function latencyOf(usage?: { ttft_ms?: number | null; total_ms?: number } | null): Latency | undefined {
+  return usage?.total_ms != null ? { ttft: usage.ttft_ms ?? null, total: usage.total_ms } : undefined;
 }
 
 export interface TranscriptLine {

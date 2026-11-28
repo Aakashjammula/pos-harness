@@ -5,14 +5,12 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 
 interface PlusMenuProps {
   onAddFile: () => void;
-  toolsEnabled: boolean;
-  onToggleTools: () => void;
   disabled?: boolean;
 }
 
 /** The composer's "+" button: a menu of things to add to the message, not a
  * direct action -- room for more than just files (tools now, more later). */
-export function PlusMenu({ onAddFile, toolsEnabled, onToggleTools, disabled }: PlusMenuProps) {
+export function PlusMenu({ onAddFile, disabled }: PlusMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -45,19 +43,7 @@ export function PlusMenu({ onAddFile, toolsEnabled, onToggleTools, disabled }: P
             }}
             className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
           >
-            Add file
-          </button>
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={toolsEnabled}
-            onClick={onToggleTools}
-            className="flex w-full items-center justify-between px-3 py-1.5 text-left text-[13px] text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
-          >
-            Tools
-            <span className={`text-[11px] ${toolsEnabled ? "text-accent" : "text-text-faint"}`}>
-              {toolsEnabled ? "On" : "Off"}
-            </span>
+            Mention a file (@)
           </button>
         </div>
       )}

@@ -29,3 +29,38 @@ def test_build_agent_passes_reasoning_effort_to_the_model(tmp_path, monkeypatch:
     monkeypatch.setattr(config, "build_model", spy)
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:spark-x2.6-4b", reasoning_effort="none")
     assert seen["reasoning_effort"] == "none"
+
+
+def test_openai_requests_carry_the_chat_as_cache_key(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import agent
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(config, "AVAILABLE_PROVIDERS", {*config.AVAILABLE_PROVIDERS, "openai"}, raising=False)
+    built = {}
+    real = config.build_model
+
+    def spy(spec, **kwargs):
+        built["model"] = real(spec, **kwargs)
+        return built["model"]
+
+    monkeypatch.setattr(config, "build_model", spy)
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="openai:gpt-5", cache_key="thread-1")
+    payload = built["model"]._get_request_payload([HumanMessage("hi")])
+    assert payload["prompt_cache_key"] == "thread-1"
+
+
+def test_lmstudio_requests_have_no_cache_key(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import agent
+
+    monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+    built = {}
+    real = config.build_model
+    monkeypatch.setattr(config, "build_model", lambda spec, **k: built.setdefault("m", real(spec, **k)))
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", cache_key="thread-1")
+    assert "prompt_cache_key" not in built["m"]._get_request_payload([HumanMessage("hi")])
