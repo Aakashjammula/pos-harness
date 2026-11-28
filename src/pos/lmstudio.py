@@ -18,6 +18,7 @@ else in a request or reply is touched.
 
 from __future__ import annotations
 
+import functools
 import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -140,11 +141,12 @@ class ReasoningTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
     """Wraps a transport, rewriting LM Studio's thinking events on the way in."""
 
     def __init__(self, inner: Any | None = None) -> None:
-        self.inner = inner
+        # Made once: a transport is a connection pool.
+        self.sync_inner = inner or httpx.HTTPTransport()
+        self.async_inner = inner or httpx.AsyncHTTPTransport()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        inner = self.inner or httpx.HTTPTransport()
-        response = inner.handle_request(request)
+        response = self.sync_inner.handle_request(request)
         if _is_stream(response):
             return httpx.Response(response.status_code, headers=_headers(response), stream=_Stream(response), request=request)
         body = response.read()
@@ -152,13 +154,20 @@ class ReasoningTransport(httpx.BaseTransport, httpx.AsyncBaseTransport):
         return httpx.Response(response.status_code, headers=_headers(response), content=_rewrite_body(body), request=request)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        inner = self.inner or httpx.AsyncHTTPTransport()
-        response = await inner.handle_async_request(request)
+        response = await self.async_inner.handle_async_request(request)
         if _is_stream(response):
             return httpx.Response(response.status_code, headers=_headers(response), stream=_AsyncStream(response), request=request)
         body = await response.aread()
         await response.aclose()
         return httpx.Response(response.status_code, headers=_headers(response), content=_rewrite_body(body), request=request)
+
+
+@functools.cache
+def _shared_clients() -> tuple[httpx.Client, httpx.AsyncClient]:
+    """One pair of clients for every model: a model is built per turn, and
+    a fresh connection pool each time would never be closed."""
+    wrapped = ReasoningTransport()
+    return httpx.Client(transport=wrapped, timeout=_TIMEOUT), httpx.AsyncClient(transport=wrapped, timeout=_TIMEOUT)
 
 
 def chat_model(name: str, *, base_url: str, transport: Any | None = None, **kwargs: Any) -> ChatOpenAI:
@@ -170,7 +179,11 @@ def chat_model(name: str, *, base_url: str, transport: Any | None = None, **kwar
         transport: The transport to wrap; tests pass a recorded one.
         **kwargs: Passed to ChatOpenAI (reasoning_effort, temperature, ...).
     """
-    wrapped = ReasoningTransport(transport)
+    if transport is None:
+        client, async_client = _shared_clients()
+    else:
+        wrapped = ReasoningTransport(transport)
+        client, async_client = httpx.Client(transport=wrapped, timeout=_TIMEOUT), httpx.AsyncClient(transport=wrapped, timeout=_TIMEOUT)
     return ChatOpenAI(
         model=name,
         base_url=base_url,
@@ -179,7 +192,7 @@ def chat_model(name: str, *, base_url: str, transport: Any | None = None, **kwar
         # LM Studio would otherwise keep every response in memory for
         # `previous_response_id`, which pos never uses: it sends the thread.
         store=False,
-        http_client=httpx.Client(transport=wrapped, timeout=_TIMEOUT),
-        http_async_client=httpx.AsyncClient(transport=wrapped, timeout=_TIMEOUT),
+        http_client=client,
+        http_async_client=async_client,
         **kwargs,
     )

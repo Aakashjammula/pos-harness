@@ -130,3 +130,11 @@ def test_other_events_pass_through_unchanged():
     assert lmstudio.rewrite_line(line) == line
     assert lmstudio.rewrite_line(b"event: response.output_text.delta") == b"event: response.output_text.delta"
     assert lmstudio.rewrite_line(b"data: [DONE]") == b"data: [DONE]"
+
+
+def test_turns_share_one_connection_pool():
+    # A model is built for every turn; a new pool each time would leak sockets.
+    a = config.build_model("lmstudio:spark")
+    b = config.build_model("lmstudio:spark")
+    assert a.http_client is b.http_client
+    assert a.http_async_client is b.http_async_client
