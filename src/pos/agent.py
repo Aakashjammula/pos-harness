@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from deepagents.backends import CompositeBackend, FilesystemBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -182,6 +182,28 @@ class RealPathMiddleware(AgentMiddleware):
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         return await handler(self._rewrite(request))
+
+
+# Where deepagents puts tool results too big for the prompt. It writes them
+# as files under its "artifacts root", by default the open folder -- so a long
+# search result showed up in the user's project as large_tool_results/. Here
+# that root is a route kept in the chat's own state (StateBackend): saved
+# with the chat, deleted with it, never on the user's disk.
+_SCRATCH = "/.pos/"
+
+
+class _FolderWithScratch(CompositeBackend):
+    """The open folder, plus the chat's scratch route -- which `ls /` leaves out."""
+
+    def ls(self, path: str) -> Any:
+        if path.rstrip("/") == "":
+            return self.default.ls(path)
+        return super().ls(path)
+
+    async def als(self, path: str) -> Any:
+        if path.rstrip("/") == "":
+            return await self.default.als(path)
+        return await super().als(path)
 
 
 class LabeledMemoryMiddleware(MemoryMiddleware):
@@ -431,7 +453,10 @@ def build_agent(
         RealPathMiddleware(folder),
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder),
-        FilesystemMiddleware(backend=project, tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT),
+        FilesystemMiddleware(
+            backend=_FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH),
+            tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT,
+        ),
     ]
     # Sources that don't exist are skipped, so this is safe for folders with
     # no AGENTS.md -- which is most of them.
