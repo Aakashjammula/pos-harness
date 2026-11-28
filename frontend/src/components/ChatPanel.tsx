@@ -50,6 +50,8 @@ interface ChatPanelProps {
   restoreDraft?: string | null;
   /** Changes whenever a different chat is shown (new or opened). */
   chatVersion: number;
+  /** Undoes a reply's file changes, given the snapshot taken before it. */
+  onUndo?: (snapshot: string) => void;
   onDraftTaken?: () => void;
 }
 
@@ -127,6 +129,7 @@ export function ChatPanel({
   restoreDraft,
   onDraftTaken,
   chatVersion,
+  onUndo,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -443,6 +446,19 @@ export function ChatPanel({
                       className={`-mt-2.5 mb-4 font-mono text-[11px] text-text-faint ${isYou ? "text-right" : ""}`}
                     >
                       {statsLine}
+                      {line.usage?.snapshot && onUndo && !replying && !readOnly && (
+                        <>
+                          {" · "}
+                          <button
+                            type="button"
+                            onClick={() => onUndo(line.usage!.snapshot!)}
+                            title="Put the folder back as it was before this reply"
+                            className="underline decoration-dotted underline-offset-2 hover:text-text"
+                          >
+                            undo changes
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

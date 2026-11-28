@@ -67,7 +67,7 @@ def from_message(message: str) -> str:
     text = re.sub(r"```.*?(```|$)", " ", message, flags=re.S)  # fenced code
     line = next((ln for ln in text.splitlines() if ln.strip()), "")
     line = re.sub(r"(^|\s)@\S+", " ", line)  # @file mentions
-    line = re.sub(r"[*_`#>]+", "", line)  # markdown marks
+    line = re.sub(r"[*`]+|^[#>]+", "", line)  # markdown marks (not `_`: identifiers use it)
     line = " ".join(line.split())
     if not line:
         return "New chat"

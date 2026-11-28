@@ -55,6 +55,8 @@ export interface Usage {
   rounds?: Round[];
   ttft_ms?: number | null;
   total_ms?: number;
+  /** The folder snapshot taken before this turn, for undo. */
+  snapshot?: string | null;
 }
 
 /** Milliseconds: until the first word (null if none came), and in all. */

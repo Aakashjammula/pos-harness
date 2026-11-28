@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import logging
 import os
 import re
 import threading
@@ -66,6 +67,7 @@ from pos import http_headers
 from pos import models as models_mod
 from pos import pricing
 from pos import prompt
+from pos import snapshots
 from pos import titles
 from pos import trace as trace_mod
 from pos import usage
@@ -390,6 +392,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
 
 
+logger = logging.getLogger(__name__)
+
 app = FastAPI(lifespan=lifespan)
 
 # The built UI. `npm run build:app` in frontend/ writes Next.js's static
@@ -524,6 +528,13 @@ async def chat_stream(body: ChatBody):
             else:
                 agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
                 agent_input = {"messages": [{"role": "user", "content": agent_text}]}
+            # The folder as it was before this turn, so the turn can be undone.
+            # Best effort: a folder git can't snapshot just has no undo.
+            try:
+                snapshot: str | None = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
+            except snapshots.SnapshotError as e:
+                logger.warning("No snapshot for %s: %s", thread_id, e)
+                snapshot = None
             try:
                 stream = agent.stream_events(
                     agent_input,
@@ -591,6 +602,7 @@ async def chat_stream(body: ChatBody):
                 first = out.get("first_token_at")
                 payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
                 payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
+                payload["usage"]["snapshot"] = snapshot
                 if stopped:
                     payload["finish_reason"] = "stopped"
                 if after.interrupts:
@@ -768,7 +780,41 @@ async def delete_session(session_id: str):
     if not await asyncio.to_thread(db.delete_session, session_id):
         raise HTTPException(status_code=404, detail="session not found")
     await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
+    await asyncio.to_thread(snapshots.delete, session_id)
+    _ALWAYS_ALLOW.pop(session_id, None)
     return {"deleted": session_id}
+
+
+class RestoreBody(BaseModel):
+    """Request body for POST /sessions/{id}/restore."""
+
+    snapshot: str
+
+
+@app.post("/sessions/{session_id}/restore")
+async def restore_snapshot(session_id: str, body: RestoreBody):
+    """Undoes a turn: puts the chat's folder back as it was before it.
+
+    Only the chat's own stored folder, and only while no reply is running
+    (a running agent would keep writing into what is being restored).
+    """
+    run = _RUNS.get(session_id)
+    if run is not None and not run.worker.done():
+        raise HTTPException(status_code=409, detail="Stop the reply before undoing.")
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT folder FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if not folders.folder_exists(row["folder"]):
+        raise HTTPException(status_code=409, detail="This chat's folder no longer exists.")
+    try:
+        await asyncio.to_thread(snapshots.restore, row["folder"], session_id, body.snapshot)
+    except snapshots.SnapshotError as e:
+        raise HTTPException(status_code=409, detail=f"Couldn't undo: {e}") from e
+    return {"restored": body.snapshot}
 
 
 class RenameBody(BaseModel):

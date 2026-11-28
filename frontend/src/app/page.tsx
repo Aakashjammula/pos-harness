@@ -3,7 +3,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
-import { deleteSession, fetchSession, fetchSessions, recreateFolder, renameSession, type SessionSummary } from "@/lib/sessions";
+import {
+  deleteSession,
+  fetchSession,
+  fetchSessions,
+  recreateFolder,
+  renameSession,
+  restoreSnapshot,
+  type SessionSummary,
+} from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
@@ -24,6 +32,8 @@ export default function Home() {
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   // The chat awaiting a delete confirmation; null when no dialog is open.
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
+  // The snapshot awaiting an undo confirmation; null when no dialog is open.
+  const [pendingUndo, setPendingUndo] = useState<string | null>(null);
   const [showTrace, setShowTrace] = useState(false);
   // The file panel beside the chat, and the last file asked for from the chat.
   const [showFiles, setShowFiles] = useState(false);
@@ -240,6 +250,7 @@ export default function Home() {
           readOnly={readOnly}
           restoreDraft={session.refusedDraft}
           chatVersion={session.chatVersion}
+          onUndo={setPendingUndo}
           onDraftTaken={session.takeRefusedDraft}
           notice={
             session.pendingApproval && !session.replying && !readOnly ? (
@@ -279,6 +290,26 @@ export default function Home() {
           version={session.filesVersion}
           openRequest={openRequest}
           onClose={() => setShowFiles(false)}
+        />
+      )}
+      {pendingUndo && (
+        <ConfirmDialog
+          title="Undo this reply's changes?"
+          body="The folder goes back to how it was before this reply: edited files restored, deleted files back, new files removed. Changes made after it are undone too."
+          confirmLabel="Undo changes"
+          danger
+          onConfirm={async () => {
+            const snapshot = pendingUndo;
+            setPendingUndo(null);
+            if (!session.threadId) return;
+            try {
+              await restoreSnapshot(session.threadId, snapshot);
+              session.addNotice("Changes undone: the folder is back to how it was before that reply.");
+            } catch (e) {
+              session.addNotice((e as Error).message, "error");
+            }
+          }}
+          onCancel={() => setPendingUndo(null)}
         />
       )}
       {pendingDelete && (

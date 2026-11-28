@@ -31,6 +31,7 @@ def test_clean(raw: str, expected: str | None):
         ("   \n\n  first line wins\nsecond line", "First line wins"),
         ("```python\nprint(1)\n```\nwhy does this print 1", "Why does this print 1"),
         ("**Refactor** the `db` module", "Refactor the db module"),
+        ("use the write_file tool on __init__.py", "Use the write_file tool on __init__.py"),
         ("word " * 30, "Word word word word word word word word word word…"),
         ("@a.py @b.py", "New chat"),
         ("", "New chat"),

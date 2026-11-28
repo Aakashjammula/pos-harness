@@ -153,3 +153,29 @@ def test_turn_records_its_timing(setup):
     usage = _json.loads(done.split("data: ", 1)[1])["usage"]
     assert usage["total_ms"] >= 500  # the model takes 0.6 s
     assert "ttft_ms" in usage
+
+
+def test_a_turn_can_be_undone(setup, monkeypatch, tmp_path):
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from pos import snapshots
+
+    monkeypatch.setattr(snapshots, "STORE", tmp_path / "snaps")
+    conn = db.connect()
+    conn.execute("INSERT INTO sessions (id, folder, title) VALUES ('t5', ?, 'x')", (str(setup),))
+    conn.commit()
+    conn.close()
+    (setup / "a.txt").write_text("before\n")
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t5"))
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(scenario())
+    usage = _json.loads(next(c for c in chunks if c.startswith("event: done")).split("data: ", 1)[1])["usage"]
+    (setup / "a.txt").write_text("agent changed this\n")
+    r = TestClient(app_mod.app).post("/sessions/t5/restore", json={"snapshot": usage["snapshot"]})
+    assert r.status_code == 200
+    assert (setup / "a.txt").read_text() == "before\n"

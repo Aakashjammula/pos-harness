@@ -102,7 +102,7 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
     # Priced per round: a long-context tier applies to one request's input,
     # so summing a turn's rounds first billed a 5-round turn of small
     # prompts as if it were one huge prompt.
-    cost = 0.0
+    turn_cost = 0.0
     # Prices are per provider, so they follow the configured spec, not the
     # model id the reply reported -- the same model costs differently on
     # Azure and on OpenAI.
@@ -124,7 +124,7 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
         # rate, and the thinking itself is stripped from the reply. So this
         # is recorded for visibility only -- cost_usd below must not add it.
         reasoning_tokens += out_details.get("reasoning") or 0
-        cost += pricing.cost_usd(
+        turn_cost += pricing.cost_usd(
             spec,
             round_input,
             usage.get("output_tokens") or 0,
@@ -213,7 +213,7 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
             "cache_creation": cache_creation,
             "reasoning_tokens": reasoning_tokens,
             "context_tokens": context_tokens,
-            "cost_usd": cost,
+            "cost_usd": turn_cost,
             # The model's own limit, to compare `context_tokens` against.
             # `model` here is the versioned id the reply reported; the
             # catalogue lookup strips the date to find it.

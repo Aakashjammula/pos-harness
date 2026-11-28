@@ -295,9 +295,15 @@ export function useChatSession() {
   );
 
   const clearFolderMissing = useCallback(() => setFolderMissing(false), []);
+  /** A note in the transcript from the app itself, e.g. "Changes undone." */
+  const addNotice = useCallback((text: string, kind: "system" | "error" = "system") => {
+    addLine(kind, text);
+    if (kind === "system") setFilesVersion((v) => v + 1); // files may have changed
+  }, [addLine]);
   const takeRefusedDraft = useCallback(() => setRefusedDraft(null), []);
 
   return {
+    addNotice,
     pendingApproval,
     chatVersion,
     folderMissing,

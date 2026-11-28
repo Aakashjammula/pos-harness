@@ -37,3 +37,16 @@ def test_rounds_under_the_threshold_are_not_billed_as_long_context(tiered):
 def test_a_round_over_the_threshold_is_billed_long(tiered):
     payload = trace.build_trace([round_(800), round_(1200)], reasoning_effort="low", model_spec="openai:x")
     assert payload["usage"]["cost_usd"] == pytest.approx((800 * 1.0 + 1200 * 10.0) / 1_000_000)
+
+
+def test_tool_calls_dont_change_the_turn_cost(tiered):
+    from langchain_core.messages import ToolMessage
+
+    call = AIMessage(
+        "",
+        tool_calls=[{"name": "ls", "args": {}, "id": "c1"}],
+        usage_metadata={"input_tokens": 500, "output_tokens": 0, "total_tokens": 500},
+    )
+    result = ToolMessage("a.py", tool_call_id="c1")
+    payload = trace.build_trace([call, result, round_(552)], reasoning_effort="low", model_spec="openai:x")
+    assert payload["usage"]["cost_usd"] == pytest.approx((500 + 552) * 1.0 / 1_000_000)

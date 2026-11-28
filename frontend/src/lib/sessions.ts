@@ -61,3 +61,16 @@ export async function renameSession(id: string, title: string): Promise<{ id: st
   if (!res.ok) throw new Error(`Couldn't rename the chat (HTTP ${res.status}).`);
   return res.json();
 }
+
+/** Puts the chat's folder back as it was in `snapshot` (before a reply). */
+export async function restoreSnapshot(id: string, snapshot: string): Promise<void> {
+  const res = await fetch(`${API_URL}/sessions/${id}/restore`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ snapshot }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Couldn't undo (HTTP ${res.status}).`);
+  }
+}
