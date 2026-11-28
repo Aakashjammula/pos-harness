@@ -18,10 +18,11 @@ from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware, Skills
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pos import config
+from pos import pricing
 from pos.guards import GuardMiddleware
 from pos.prompt import SYSTEM_PROMPT
 from pos.sandbox import SandboxedShellBackend
@@ -162,6 +163,10 @@ def _web_search_tool():
 # with a ~64K window, one such result is a third of the context. Bigger
 # results are saved to a file the model can page through instead.
 TOOL_RESULT_TOKEN_LIMIT = 6000
+# Summarize the chat when its messages reach this share of the model's
+# context window, keeping about this much of the most recent history as is.
+SUMMARIZE_AT = 0.65
+KEEP_AFTER_SUMMARY = 0.25
 SHELL_OUTPUT_LIMIT = 30_000
 
 
@@ -390,6 +395,18 @@ def build_agent(
     middleware.append(
         MemoryMiddleware(backend=backend, sources=MEMORY_SOURCES, system_prompt=MEMORY_PROMPT)
     )
+    # Long chats would otherwise grow until the model's window overflows and
+    # every request fails. Near the limit, older messages are replaced by a
+    # summary (one extra model call, and one cache miss, each time).
+    window = pricing.plan_for(model_name or config.MODEL_NAME).context_window
+    if window:
+        middleware.append(
+            SummarizationMiddleware(
+                model,
+                trigger=("tokens", int(window * SUMMARIZE_AT)),
+                keep=("tokens", int(window * KEEP_AFTER_SUMMARY)),
+            )
+        )
     # Last, so the folder -- the only part that varies -- ends the system prompt.
     middleware.append(FolderMiddleware(folder))
 

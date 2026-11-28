@@ -89,3 +89,23 @@ def test_guard_runs_right_after_path_rewriting(tmp_path, monkeypatch: pytest.Mon
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
     kinds = [type(m) for m in seen["middleware"]]
     assert kinds.index(GuardMiddleware) == kinds.index(agent.RealPathMiddleware) + 1
+
+
+def test_long_chats_are_summarized_before_the_window_fills(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from pos import pricing
+
+    from pos.models import Rates
+
+    free = Rates(input=0, cached=0, cache_write=0, output=0)
+    plan = pricing.Plan(short=free, long=free, long_threshold=None, context_window=2000, known=True)
+    monkeypatch.setattr(pricing, "plan_for", lambda *a, **k: plan)
+    graph = agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
+    cfg = {"configurable": {"thread_id": "long"}}
+    Recorder.seen = []
+    for i in range(6):
+        graph.invoke({"messages": [{"role": "user", "content": f"note {i}: " + "word " * 300}]}, cfg)
+    prompts = [" ".join(str(m.content) for m in call) for call in Recorder.seen]
+    assert any("Context Extraction Assistant" in p for p in prompts)  # a summary was made
+    last = Recorder.seen[-1]
+    notes = [m for m in last if m.type == "human" and str(m.content).startswith("note ")]
+    assert len(notes) < 6  # older notes were replaced by the summary
