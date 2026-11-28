@@ -1,0 +1,119 @@
+"""The file panel's routes: pick a folder, list, search, read and preview files.
+
+Every route works only inside the folder the user opened (see
+`folders.require_folder`); `files` enforces the rest -- nothing outside the
+folder, never a secret file.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+
+from pos import files, folders, fs
+
+router = APIRouter()
+
+
+@router.post("/fs/pick")
+def pick_folder():
+    """Opens the native OS folder dialog; blocks until it's closed.
+
+    Needs a desktop. In a container, or over SSH, there isn't one -- that
+    comes back as a 501 with an explanation rather than a crash, and the
+    folder has to be set with POS_ROOT_DIR instead.
+    """
+    try:
+        return {"path": fs.pick_folder()}
+    except fs.PickerUnavailableError as e:
+        raise HTTPException(
+            status_code=501,
+            detail=f"{e}. Set POS_ROOT_DIR instead, or run the app directly on your machine.",
+        ) from e
+
+
+def _open_folder(folder: str) -> str:
+    """The folder a file-panel request names, or a 400.
+
+    Same rule as chat (see `folders.require_folder`): the panel only ever
+    asks about the folder the user opened, so an absent or vanished one is
+    refused.
+    """
+    try:
+        return folders.require_folder(folder)
+    except folders.FolderError as e:
+        raise HTTPException(status_code=400, detail="Open a folder first.") from e
+
+
+@router.get("/fs/tree")
+def fs_tree(folder: str, path: str = ""):
+    """One folder's entries -- the tree loads a level at a time, on expand."""
+    root = _open_folder(folder)
+    try:
+        entries, truncated = files.list_dir(root, path)
+    except files.FileAccessError as e:
+        raise HTTPException(status_code=e.status, detail=e.message) from e
+    return {
+        "path": path.strip("/"),
+        "entries": [dataclasses.asdict(entry) for entry in entries],
+        "truncated": truncated,
+        # For building preview links without sending the path back to us.
+        "preview_key": files.folder_key(root),
+    }
+
+
+@router.get("/fs/search")
+def fs_search(folder: str, q: str = ""):
+    """Files and folders matching `q`, best first -- the @-mention popup."""
+    root = _open_folder(folder)
+    return {"entries": [dataclasses.asdict(entry) for entry in files.search(root, q)]}
+
+
+@router.get("/fs/file")
+def fs_file(folder: str, path: str):
+    """One file's text. Refuses folders, binaries, and anything over 2 MB."""
+    root = _open_folder(folder)
+    try:
+        content = files.read_text(root, path)
+    except files.FileAccessError as e:
+        raise HTTPException(status_code=e.status, detail=e.message) from e
+    return {"path": path.strip("/"), "content": content}
+
+
+# The previewed page is code the agent wrote, so it runs in a sandbox. The
+# CSP `sandbox` directive gives it an opaque ("null") origin even when it is
+# opened in a tab of its own: it can run scripts, but it is no longer this
+# app's origin, so it cannot read the API's responses (there is no CORS to
+# let it), and cannot reach into the app around it. `allow-same-origin` is
+# left out on purpose -- with `allow-scripts` it would undo all of that.
+# The rest is wide open because a page is useless if its CDN scripts,
+# styles and images are blocked; this app's own CSP stays strict.
+_PREVIEW_HEADERS = {
+    "Content-Security-Policy": "; ".join((
+        "sandbox allow-scripts allow-modals allow-forms allow-popups",
+        "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'",
+        "frame-ancestors 'self'",
+    )),
+    # The app's DENY would stop its own preview pane from showing this.
+    "X-Frame-Options": "SAMEORIGIN",
+    "Cache-Control": "no-store",
+}
+
+
+@router.get("/fs/preview/{key}/{path:path}")
+def fs_preview(key: str, path: str):
+    """Serves a file from the open folder as itself, sandboxed.
+
+    `key` is the folder (see files.folder_key) -- in the path so that a
+    page's relative links to its own CSS and images resolve here too.
+    """
+    try:
+        root = files.folder_from_key(key)
+        target = files.resolve_inside(root, path)
+    except files.FileAccessError as e:
+        raise HTTPException(status_code=e.status, detail=e.message) from e
+    if target.is_dir():
+        raise HTTPException(status_code=400, detail="That is a folder; preview a file in it.")
+    return FileResponse(target, headers=_PREVIEW_HEADERS)

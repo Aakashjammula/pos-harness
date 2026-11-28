@@ -48,7 +48,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from langchain.messages import AIMessage, ToolMessage
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
@@ -62,11 +62,11 @@ from pos import db
 from pos import errors
 from pos import files
 from pos import folders
-from pos import fs
 from pos import http_headers
 from pos import models as models_mod
 from pos import pricing
 from pos import prompt
+from pos import routes_files
 from pos import snapshots
 from pos import titles
 from pos import trace as trace_mod
@@ -403,6 +403,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 http_headers.add_security_headers(app)
 http_headers.add_host_guard(app)
+app.include_router(routes_files.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -866,108 +867,6 @@ def recreate_session_folder(session_id: str):
     except OSError as e:
         raise HTTPException(status_code=409, detail=f"Couldn't recreate the folder: {e.strerror or e}") from e
     return {"folder": folder}
-
-
-@app.post("/fs/pick")
-def pick_folder():
-    """Opens the native OS folder dialog; blocks until it's closed.
-
-    Needs a desktop. In a container, or over SSH, there isn't one -- that
-    comes back as a 501 with an explanation rather than a crash, and the
-    folder has to be set with POS_ROOT_DIR instead.
-    """
-    try:
-        return {"path": fs.pick_folder()}
-    except fs.PickerUnavailableError as e:
-        raise HTTPException(
-            status_code=501,
-            detail=f"{e}. Set POS_ROOT_DIR instead, or run the app directly on your machine.",
-        ) from e
-
-
-def _open_folder(folder: str) -> str:
-    """The folder a file-panel request names, or a 400.
-
-    Same rule as chat (see `folders.require_folder`): the panel only ever
-    asks about the folder the user opened, so an absent or vanished one is
-    refused.
-    """
-    try:
-        return folders.require_folder(folder)
-    except folders.FolderError as e:
-        raise HTTPException(status_code=400, detail="Open a folder first.") from e
-
-
-@app.get("/fs/tree")
-def fs_tree(folder: str, path: str = ""):
-    """One folder's entries -- the tree loads a level at a time, on expand."""
-    root = _open_folder(folder)
-    try:
-        entries, truncated = files.list_dir(root, path)
-    except files.FileAccessError as e:
-        raise HTTPException(status_code=e.status, detail=e.message) from e
-    return {
-        "path": path.strip("/"),
-        "entries": [dataclasses.asdict(entry) for entry in entries],
-        "truncated": truncated,
-        # For building preview links without sending the path back to us.
-        "preview_key": files.folder_key(root),
-    }
-
-
-@app.get("/fs/search")
-def fs_search(folder: str, q: str = ""):
-    """Files and folders matching `q`, best first -- the @-mention popup."""
-    root = _open_folder(folder)
-    return {"entries": [dataclasses.asdict(entry) for entry in files.search(root, q)]}
-
-
-@app.get("/fs/file")
-def fs_file(folder: str, path: str):
-    """One file's text. Refuses folders, binaries, and anything over 2 MB."""
-    root = _open_folder(folder)
-    try:
-        content = files.read_text(root, path)
-    except files.FileAccessError as e:
-        raise HTTPException(status_code=e.status, detail=e.message) from e
-    return {"path": path.strip("/"), "content": content}
-
-
-# The previewed page is code the agent wrote, so it runs in a sandbox. The
-# CSP `sandbox` directive gives it an opaque ("null") origin even when it is
-# opened in a tab of its own: it can run scripts, but it is no longer this
-# app's origin, so it cannot read the API's responses (there is no CORS to
-# let it), and cannot reach into the app around it. `allow-same-origin` is
-# left out on purpose -- with `allow-scripts` it would undo all of that.
-# The rest is wide open because a page is useless if its CDN scripts,
-# styles and images are blocked; this app's own CSP stays strict.
-_PREVIEW_HEADERS = {
-    "Content-Security-Policy": "; ".join((
-        "sandbox allow-scripts allow-modals allow-forms allow-popups",
-        "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'",
-        "frame-ancestors 'self'",
-    )),
-    # The app's DENY would stop its own preview pane from showing this.
-    "X-Frame-Options": "SAMEORIGIN",
-    "Cache-Control": "no-store",
-}
-
-
-@app.get("/fs/preview/{key}/{path:path}")
-def fs_preview(key: str, path: str):
-    """Serves a file from the open folder as itself, sandboxed.
-
-    `key` is the folder (see files.folder_key) -- in the path so that a
-    page's relative links to its own CSS and images resolve here too.
-    """
-    try:
-        root = files.folder_from_key(key)
-        target = files.resolve_inside(root, path)
-    except files.FileAccessError as e:
-        raise HTTPException(status_code=e.status, detail=e.message) from e
-    if target.is_dir():
-        raise HTTPException(status_code=400, detail="That is a folder; preview a file in it.")
-    return FileResponse(target, headers=_PREVIEW_HEADERS)
 
 
 @app.get("/usage")
