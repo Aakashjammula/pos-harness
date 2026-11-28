@@ -18,11 +18,12 @@ It works with Azure OpenAI, OpenAI, or a local model in LM Studio.
   [deepagents](https://github.com/langchain-ai/deepagents). Runs locally with
   no account and no login.
 - **Tools.** The agent can read, write and edit files, search the folder,
-  run shell commands, search the web (a self-hosted
-  [SearXNG](https://github.com/searxng/searxng)) and drive a browser
-  ([Playwright MCP](https://github.com/microsoft/playwright-mcp)). Both are
-  built-in connectors; more can be added with an `mcp.json` in the data
-  folder.
+  run shell commands, drive a browser
+  ([Playwright MCP](https://github.com/microsoft/playwright-mcp), built in)
+  and search the web through a connector you configure
+  ([Tavily](https://tavily.com) or a self-hosted
+  [SearXNG](https://github.com/searxng/searxng)). More connectors can be
+  added with an `mcp.json` in the data folder.
 - **Skills.** Folders of instructions and scripts (pdf, docx, xlsx, pptx,
   frontend design and more). The agent loads a skill only when a task needs
   it. To add your own, drop a folder into `skills/`.
@@ -86,13 +87,33 @@ POS_MODEL=qwen/qwen3.5-9b
 Load the model in LM Studio first. The app reads the context size from
 LM Studio, and local models cost $0.
 
-**Web search** needs a SearXNG server. With Docker it is included (see
-below). Without, run one and point `SEARXNG_URL` at it (default
-`http://localhost:8888`); Node.js is needed for the connectors:
+**Connectors.** The browser (Playwright) is built in and starts itself with
+`npx` (Node.js needed). Web search is a connector you switch on in `.env`:
+
+- **Tavily:** set `TAVILY_API_KEY`.
+- **SearXNG** (free, self-hosted): run it with Docker (below) and set
+  `SEARXNG_URL=http://localhost:8888`.
+
+More servers can be added in `data/mcp.json`, in Claude Code's `.mcp.json`
+format. Tools that only read run without asking; the rest ask first.
+
+### SearXNG with Docker
+
+pos itself runs on your machine; only SearXNG runs in Docker. From this
+folder:
 
 ```bash
-docker run -d -p 8888:8080 -v ./searxng/settings.yml:/etc/searxng/settings.yml searxng/searxng
+openssl rand -hex 32   # a secret for SearXNG
+docker run -d --name searxng --restart unless-stopped \
+  -p 127.0.0.1:8888:8080 \
+  -e SEARXNG_SECRET=<that secret> \
+  -v ./searxng/settings.yml:/etc/searxng/settings.yml:ro \
+  searxng/searxng
 ```
+
+Then add `SEARXNG_URL=http://localhost:8888` to `.env` and restart pos.
+`searxng/settings.yml` turns on the JSON API the connector needs (without it
+SearXNG answers 403). Stop it with `docker stop searxng`.
 
 [`.env.example`](.env.example) lists every setting.
 
@@ -108,29 +129,8 @@ docker run -d -p 8888:8080 -v ./searxng/settings.yml:/etc/searxng/settings.yml s
 
 The agent works inside the folder you open. Its file tools can't reach
 outside that folder, so the app's own `.env` stays out of reach. Shell
-commands run on your machine and are **not** sandboxed, so only open
-folders you trust it to work in.
-
-## Run with Docker
-
-```bash
-openssl rand -hex 32   # put the result in .env as SEARXNG_SECRET=...
-WORKSPACE=/path/to/your/projects docker compose up --build
-```
-
-Four containers start: the app (the only published port, on 127.0.0.1) and
-three helpers on the compose network only: `playwright` (the browser),
-`searxng` and `mcp-searxng` (web search). The app finds them through
-`PLAYWRIGHT_MCP_URL` and `SEARXNG_MCP_URL`.
-
-- **LM Studio** runs on your machine, not in a container. Turn on "Serve on
-  Local Network" in its server settings, or the container cannot reach it. The
-  app reaches it at `http://host.docker.internal:1234/v1`
-  (`COMPOSE_LMSTUDIO_BASE_URL` changes that).
-- **Workspace.** The agent sees only the `WORKSPACE` folder, mounted at
-  `/workspace`. Chats live in the `pos-data` volume and survive rebuilds.
-- There is no folder picker in a container, and shell commands run inside
-  it, not on your machine.
+commands run in a bubblewrap sandbox on Linux (only the open folder is
+writable, no network) and ask for your approval first.
 
 ## Project layout
 

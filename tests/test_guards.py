@@ -106,3 +106,18 @@ def test_sandbox_keeps_pos_data_read_only(tmp_path, monkeypatch):
     args = sandbox.bwrap_args(str(tmp_path), network=False)
     i = len(args) - 1 - args[::-1].index(str(data.resolve()))
     assert args[i - 2] == "--ro-bind" and args.index("--bind") < i
+
+
+def test_sandbox_hides_pos_data_outside_the_folder(tmp_path, monkeypatch):
+    # In Docker pos's data is /data, outside both home and the open folder:
+    # shell commands must not read the chats there.
+    from pos import db, sandbox
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = tmp_path / "workspace"
+    folder.mkdir()
+    monkeypatch.setattr(db, "DB_DIR", data)
+    args = sandbox.bwrap_args(str(folder), network=False)
+    i = args.index(str(data.resolve()))
+    assert args[i - 1] == "--tmpfs"

@@ -8,8 +8,8 @@ search:
     - json
 
 server:
-  # Set from the SEARXNG_SECRET environment variable (see .env.example).
+  # Overridden by the SEARXNG_SECRET environment variable (see README).
   secret_key: "change-me"
-  # Only pos's own containers talk to this; no rate limiting needed.
+  # Only pos on this machine talks to it (published on 127.0.0.1); no rate limiting.
   limiter: false
   image_proxy: false

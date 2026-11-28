@@ -153,6 +153,9 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
     data = Path(db.DB_DIR).resolve()
     if data.is_dir() and (data == root or root in data.parents):
         args += ["--ro-bind", str(data), str(data)]
+    elif data.is_dir() and data != root and data not in root.parents:
+        # Elsewhere (Docker's /data) it would be readable: hide it.
+        args += ["--tmpfs", str(data)]
     secret_files, secret_dirs = _secrets(root)
     for secret in secret_files:
         args += ["--ro-bind", "/dev/null", str(secret)]

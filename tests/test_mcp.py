@@ -50,7 +50,7 @@ def data_dir(tmp_path, monkeypatch):
 
 
 def test_builtins_load_without_a_file(data_dir):
-    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng"}
+    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng", "tavily"}
 
 
 def test_user_file_adds_and_expands_env(data_dir, monkeypatch):
@@ -72,37 +72,43 @@ def test_user_entry_overrides_builtin(data_dir):
     assert s.command == "x" and not s.enabled
 
 
-def test_searxng_default_url(data_dir, monkeypatch):
+def _builtin(name):
+    return next(c for c in mcp.load_configs() if c.name == name)
+
+
+def test_search_connectors_wait_for_their_settings(data_dir, monkeypatch):
+    # Tavily and SearXNG are offered but only switch on once configured.
     monkeypatch.delenv("SEARXNG_URL", raising=False)
-    s = {c.name: c for c in mcp.load_configs()}["searxng"]
-    assert s.env["SEARXNG_URL"] == "http://localhost:8888"
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    for name, var in (("searxng", "SEARXNG_URL"), ("tavily", "TAVILY_API_KEY")):
+        c = _builtin(name)
+        assert not c.enabled and var in (c.unavailable or "")
 
 
-def test_builtins_use_stdio_without_urls(data_dir, monkeypatch):
-    monkeypatch.delenv("PLAYWRIGHT_MCP_URL", raising=False)
-    monkeypatch.delenv("SEARXNG_MCP_URL", raising=False)
-    by = {c.name: c for c in mcp.load_configs()}
-    assert by["playwright"].command == "npx" and by["playwright"].url is None
-    assert by["searxng"].command == "npx" and by["searxng"].url is None
+def test_search_connectors_switch_on_when_configured(data_dir, monkeypatch):
+    monkeypatch.setenv("SEARXNG_URL", "http://localhost:8888")
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-x")
+    sx, tv = _builtin("searxng"), _builtin("tavily")
+    assert sx.enabled and sx.env["SEARXNG_URL"] == "http://localhost:8888"
+    assert tv.enabled and tv.env["TAVILY_API_KEY"] == "tvly-x"
+    assert tv.tools == ("tavily_search", "tavily_extract")
+    # Tavily's server marks nothing read-only; searching must not ask first.
+    assert set(tv.read_only_tools) == {"tavily_search", "tavily_extract"}
 
 
-def test_builtins_switch_to_http_on_env(data_dir, monkeypatch):
-    monkeypatch.setenv("PLAYWRIGHT_MCP_URL", "http://playwright:8931/mcp")
-    monkeypatch.setenv("SEARXNG_MCP_URL", "http://mcp-searxng:3000/mcp")
-    by = {c.name: c for c in mcp.load_configs()}
-    for name, url in (("playwright", "http://playwright:8931/mcp"), ("searxng", "http://mcp-searxng:3000/mcp")):
-        c = by[name]
-        assert c.url == url and c.command is None and c.builtin and c.enabled
-        assert mcp._connection(c) == {"transport": "streamable_http", "url": url}
-    assert "browser_navigate" in by["playwright"].tools and "browser_file_upload" not in by["playwright"].tools
-    assert by["searxng"].tools == ("searxng_web_search", "web_url_read")
+def test_unconfigured_connector_status_says_what_to_set(started, monkeypatch):
+    r = started(fake(enabled=False, unavailable="set TAVILY_API_KEY in .env"))
+    assert r.statuses()["fake"] == "not configured: set TAVILY_API_KEY in .env"
 
 
-def test_http_switch_is_per_server(data_dir, monkeypatch):
-    monkeypatch.setenv("SEARXNG_MCP_URL", "http://mcp-searxng:3000/mcp")
-    monkeypatch.delenv("PLAYWRIGHT_MCP_URL", raising=False)
-    by = {c.name: c for c in mcp.load_configs()}
-    assert by["searxng"].url and by["playwright"].command == "npx"
+def test_read_only_override(started):
+    r = started(fake(read_only_tools=("write_note",)))
+    assert r.read_only("mcp__fake__write_note")
+
+
+def test_playwright_is_stdio(data_dir):
+    pw = _builtin("playwright")
+    assert pw.command == "npx" and pw.url is None and pw.enabled
 
 
 def test_no_tavily_tool_and_old_chats_still_load(data_dir, monkeypatch):
@@ -138,7 +144,7 @@ def test_no_tavily_tool_and_old_chats_still_load(data_dir, monkeypatch):
 
 def test_broken_json_means_builtins_only(data_dir):
     (data_dir / "mcp.json").write_text("{nope")
-    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng"}
+    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng", "tavily"}
 
 
 def text(out: Any) -> str:
@@ -371,7 +377,6 @@ def test_unstarted_registry_adds_nothing(monkeypatch):
 def test_playwright_writes_only_in_its_own_folder_and_blocks_pos(data_dir, monkeypatch):
     # C1: snapshot/screenshot take a filename relative to the server's cwd;
     # it must not be the repo. I1: the browser must not drive pos's own UI.
-    monkeypatch.delenv("PLAYWRIGHT_MCP_URL", raising=False)
     monkeypatch.setenv("POS_PORT", "8123")
     pw = next(c for c in mcp.load_configs() if c.name == "playwright")
     out = data_dir / "playwright"
@@ -436,3 +441,14 @@ def test_tools_route_shows_server_status(started, monkeypatch):
     monkeypatch.setattr(mcp, "registry", started(fake()))
     body = TestClient(app_mod.app).get("/tools", headers={"host": "localhost:8000"}).json()
     assert body["mcp"] == {"fake": "running"}
+
+
+def test_playwright_uses_an_installed_chromium(data_dir, monkeypatch):
+    # Playwright's default is Google Chrome at a fixed path; use what's installed.
+    monkeypatch.delenv("PLAYWRIGHT_BROWSER_PATH", raising=False)
+    monkeypatch.setattr(mcp.shutil, "which", lambda n: "/usr/bin/chromium" if n == "chromium" else None)
+    pw = _builtin("playwright")
+    assert pw.args[pw.args.index("--browser") + 1] == "chromium"
+    assert pw.args[pw.args.index("--executable-path") + 1] == "/usr/bin/chromium"
+    monkeypatch.setenv("PLAYWRIGHT_BROWSER_PATH", "/opt/my/chrome")
+    assert "/opt/my/chrome" in _builtin("playwright").args

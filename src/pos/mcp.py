@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -50,6 +51,12 @@ class ServerConfig:
     tools: tuple[str, ...] | None = None  # allowlist of the server's own tool names
     builtin: bool = False
     cwd: str | None = None  # stdio only: the directory the server runs in
+    # Tools to treat as read-only even though the server doesn't say so.
+    read_only_tools: tuple[str, ...] = ()
+    # Why a built-in is off until configured, e.g. "set TAVILY_API_KEY in .env".
+    unavailable: str | None = None
+    # Env vars a built-in needs before it can start.
+    needs: tuple[str, ...] = ()
 
 
 BUILTINS = (
@@ -63,13 +70,26 @@ BUILTINS = (
         ),
         builtin=True,
     ),
+    # Search connectors: offered, but each switches on only once configured
+    # (SearXNG: your own instance's URL; Tavily: an API key).
     ServerConfig(
         name="searxng",
         command="npx",
         args=("-y", "mcp-searxng"),
-        env={"SEARXNG_URL": "${SEARXNG_URL:-http://localhost:8888}"},
+        env={"SEARXNG_URL": "${SEARXNG_URL}"},
         tools=("searxng_web_search", "web_url_read"),
         builtin=True,
+        needs=("SEARXNG_URL",),
+    ),
+    ServerConfig(
+        name="tavily",
+        command="npx",
+        args=("-y", "tavily-mcp@latest"),
+        env={"TAVILY_API_KEY": "${TAVILY_API_KEY}"},
+        tools=("tavily_search", "tavily_extract"),
+        read_only_tools=("tavily_search", "tavily_extract"),
+        builtin=True,
+        needs=("TAVILY_API_KEY",),
     ),
 )
 
@@ -95,15 +115,10 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
     )
 
 
-# In Docker the built-ins run as their own containers and pos talks to them
-# over HTTP: setting the variable switches that built-in from stdio `npx`.
-BUILTIN_URL_ENV = {"playwright": "PLAYWRIGHT_MCP_URL", "searxng": "SEARXNG_MCP_URL"}
-
-
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
-    url = os.environ.get(BUILTIN_URL_ENV.get(b.name, ""), "").strip()
-    if url:
-        return replace(b, command=None, args=(), env={}, url=url)
+    missing = [v for v in b.needs if not os.environ.get(v, "").strip()]
+    if missing:
+        return replace(b, enabled=False, unavailable=f"set {', '.join(missing)} in .env")
     b = replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
     if b.name == "playwright":
         # Its snapshot/screenshot tools write files relative to the server's
@@ -116,6 +131,14 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
         port = os.environ.get("POS_PORT", "8000")
         blocked = f"http://localhost:{port};http://127.0.0.1:{port}"
         b = replace(b, cwd=str(out), args=(*b.args, "--output-dir", str(out), "--blocked-origins", blocked))
+        # Playwright looks for Google Chrome at a fixed path by default; use the
+        # Chromium/Chrome this machine has, or PLAYWRIGHT_BROWSER_PATH.
+        exe = os.environ.get("PLAYWRIGHT_BROWSER_PATH") or next(
+            (p for n in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable") if (p := shutil.which(n))),
+            None,
+        )
+        if exe:
+            b = replace(b, args=(*b.args, "--browser", "chromium", "--executable-path", exe))
     return b
 
 
@@ -170,6 +193,12 @@ class _Server:
     tools: list[BaseTool] = field(default_factory=list)
 
 
+def _initial_status(c: ServerConfig) -> str:
+    if c.enabled:
+        return "starting"
+    return f"not configured: {c.unavailable}" if c.unavailable else "disabled"
+
+
 class Registry:
     """Runs the configured servers and serves their tools. Never raises on a bad server."""
 
@@ -190,7 +219,7 @@ class Registry:
         """Starts every enabled server at once; returns when all are up or have failed."""
         if self._thread is not None:
             return
-        self._servers = {c.name: _Server(c, "starting" if c.enabled else "disabled") for c in configs}
+        self._servers = {c.name: _Server(c, _initial_status(c)) for c in configs}
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._loop.run_forever, name="mcp-loop", daemon=True)
         self._thread.start()
@@ -289,7 +318,7 @@ class Registry:
                     n += 1
                     name = base[: NAME_LIMIT - len(f"_{n}")] + f"_{n}"
                 taken.add(name)
-                read_only = (tool.metadata or {}).get("readOnlyHint") is True
+                read_only = (tool.metadata or {}).get("readOnlyHint") is True or tool.name in server.config.read_only_tools
                 built.append((name, self._sync_tool(name, tool, server.config.name), read_only, server.config.name))
         built.sort(key=lambda b: b[0])
         with self._lock:
