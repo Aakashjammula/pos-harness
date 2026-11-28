@@ -153,6 +153,11 @@ MODEL_NAME = os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYM
 # the chat's own local model would take over its cache.
 TITLE_MODEL = os.environ.get("POS_TITLE_MODEL", "").strip()
 
+# Whether the agent's shell commands may use the network (pip install, curl).
+# Off by default: a command that can reach the internet can also send your
+# files somewhere. See sandbox.py.
+SHELL_NETWORK = os.environ.get("POS_SHELL_NETWORK", "").strip().lower() in ("1", "true", "yes")
+
 # Host names the server answers to. Anything else is refused: a web page on
 # another site can point its own domain at 127.0.0.1 ("DNS rebinding") and
 # would otherwise get this API -- files and a shell -- from your browser.

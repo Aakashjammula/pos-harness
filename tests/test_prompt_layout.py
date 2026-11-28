@@ -63,7 +63,7 @@ def test_system_prompt_is_identical_up_to_the_folder_across_folders(tmp_path):
 
 def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch: pytest.MonkeyPatch):
     seen = {}
-    real_fs, real_shell = agent.FilesystemMiddleware, agent.LocalShellBackend
+    real_fs, real_shell = agent.FilesystemMiddleware, agent.SandboxedShellBackend
 
     def fs(*a, **k):
         seen["fs"] = k
@@ -74,7 +74,7 @@ def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch:
         return real_shell(*a, **k)
 
     monkeypatch.setattr(agent, "FilesystemMiddleware", fs)
-    monkeypatch.setattr(agent, "LocalShellBackend", shell)
+    monkeypatch.setattr(agent, "SandboxedShellBackend", shell)
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
     assert seen["fs"]["tool_token_limit_before_evict"] == 6000
     assert seen["shell"]["max_output_bytes"] == 30_000

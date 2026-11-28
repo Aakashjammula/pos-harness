@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend
 from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware, SkillsMiddleware
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -24,6 +24,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from pos import config
 from pos.guards import GuardMiddleware
 from pos.prompt import SYSTEM_PROMPT
+from pos.sandbox import SandboxedShellBackend
 
 # Global skills, shared by every project -- skills/ at the repo root, but
 # mounted at the virtual path below so the agent reaches them without the
@@ -348,10 +349,11 @@ def build_agent(
     # commands on this machine with no isolation -- acceptable only because
     # this is a single-user local app. inherit_env stays False and we pass a
     # curated env instead, so commands get a PATH but not our API keys.
-    project = LocalShellBackend(
+    project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
         max_output_bytes=SHELL_OUTPUT_LIMIT,
+        network=config.SHELL_NETWORK,
     )
     routes = {SKILLS_MOUNT: FilesystemBackend(root_dir=str(SKILLS_DIR))}
     if MEMORY_DIR.is_dir():
