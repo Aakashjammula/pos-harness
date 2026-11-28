@@ -22,6 +22,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pos import config
+from pos.guards import GuardMiddleware
 from pos.prompt import SYSTEM_PROMPT
 
 # Global skills, shared by every project -- skills/ at the repo root, but
@@ -365,6 +366,8 @@ def build_agent(
     middleware = [
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
+        # After path rewriting, so it judges the tool paths the backend will use.
+        GuardMiddleware(),
         FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT),
     ]
     if SKILLS_DIR.is_dir():

@@ -78,3 +78,14 @@ def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch:
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
     assert seen["fs"]["tool_token_limit_before_evict"] == 6000
     assert seen["shell"]["max_output_bytes"] == 30_000
+
+
+def test_guard_runs_right_after_path_rewriting(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from pos.guards import GuardMiddleware
+
+    seen = {}
+    real = agent.create_agent
+    monkeypatch.setattr(agent, "create_agent", lambda *a, **k: seen.update(k) or real(*a, **k))
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
+    kinds = [type(m) for m in seen["middleware"]]
+    assert kinds.index(GuardMiddleware) == kinds.index(agent.RealPathMiddleware) + 1
