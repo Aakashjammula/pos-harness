@@ -155,6 +155,50 @@ def test_turn_records_its_timing(setup):
     assert "ttft_ms" in usage
 
 
+class StreamingModel(BaseChatModel):
+    """Streams three pieces 0.2 s apart, after a 0.5 s wait (the prefill)."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "streaming"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "StreamingModel":
+        return self
+
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        return ChatResult(generations=[ChatGeneration(message=AIMessage("a b c"))])
+
+    def _stream(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any):
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+
+        time.sleep(0.5)
+        for i, piece in enumerate(["a ", "b ", "c"]):
+            if i:
+                time.sleep(0.2)
+            chunk = ChatGenerationChunk(message=AIMessageChunk(content=piece))
+            if run_manager:
+                run_manager.on_llm_new_token(piece, chunk=chunk)
+            yield chunk
+
+
+def test_each_round_records_its_generating_time(setup, monkeypatch):
+    import json as _json
+
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: StreamingModel())
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t5"))
+        return [chunk async for chunk in response.body_iterator]
+
+    done = next(c for c in asyncio.run(scenario()) if c.startswith("event: done"))
+    usage = _json.loads(done.split("data: ", 1)[1])["usage"]
+    gen = usage["rounds"][0]["gen_ms"]
+    # First piece to last: the two 0.2 s gaps, not the 0.5 s wait before them.
+    assert 350 <= gen < 800
+    assert usage["gen_ms"] == gen
+
+
 def test_a_turn_can_be_undone(setup, monkeypatch, tmp_path):
     import json as _json
 

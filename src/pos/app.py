@@ -191,7 +191,7 @@ def _stream_turn(
     stream: GraphRunStream,
     stop: threading.Event,
     seen_results: set[str],
-    out: dict[str, str],
+    out: dict[str, Any],
 ) -> Iterator[str]:
     """Turns one run's stream into server-sent events, until done or stopped.
 
@@ -209,7 +209,8 @@ def _stream_turn(
             under "round" (lost from the graph if it is cut short), and
             "stopped" when this
             returned early -- a stop asked for just as the run finished by
-            itself didn't cut anything short.
+            itself didn't cut anything short -- and "timings", each round's
+            generating milliseconds by message id.
 
     Yields:
         Formatted SSE strings.
@@ -240,6 +241,13 @@ def _stream_turn(
 
         message = item
         out["round"] = ""
+        # When this round's first and last pieces arrived -- thinking, text
+        # or tool-call arguments, all of them output tokens. The time between
+        # is what tok/s is measured over; the wait before the first piece is
+        # the prompt being read, and the tool run after the last isn't the
+        # model's at all.
+        first_piece: float | None = None
+        last_piece: float | None = None
         # The raw events, in the order they arrive, so thinking and answer
         # both stream live. Reading the `.text` or `.reasoning` projection
         # instead would pull the message to its end before the other gets a
@@ -249,6 +257,9 @@ def _stream_turn(
             if stop.is_set():
                 out["stopped"] = "yes"
                 return
+            if event.get("event") == "content-block-delta":
+                last_piece = time.monotonic()
+                first_piece = first_piece or last_piece
             if (progress := _tool_progress(event, drafts)) is not None:
                 yield _sse("activity_progress", progress)
                 continue
@@ -263,6 +274,8 @@ def _stream_turn(
         # Announced from the finished message, whose calls carry their whole
         # arguments. The streamed chunks don't: announcing on the first one,
         # as this used to, sent args of "{" and the UI showed "{" as the path.
+        if first_piece is not None and message.output.id:
+            out.setdefault("timings", {})[message.output.id] = round((last_piece - first_piece) * 1000)
         for call in message.output.tool_calls:
             call_id = call.get("id")
             if call_id and call_id not in seen_calls:
@@ -625,6 +638,7 @@ async def chat_stream(body: ChatBody):
                     [m for m in after.values.get("messages", []) if m.id not in prior_ids],
                     reasoning_effort=body.reasoning_effort.lower(),
                     model_spec=model_spec,
+                    timings=out.get("timings"),
                 )
                 payload["text"] = out["text"]
                 # How long the browser waited for the first word, and for all

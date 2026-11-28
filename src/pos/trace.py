@@ -74,7 +74,12 @@ def _split_delta(delta: int, results: list[ToolMessage | None]) -> list[int]:
     return shares
 
 
-def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str | None = None) -> dict:
+def build_trace(
+    new_messages: list[Any],
+    reasoning_effort: str,
+    model_spec: str | None = None,
+    timings: dict[str, int] | None = None,
+) -> dict:
     """Builds the trace payload for the messages a single turn produced.
 
     Args:
@@ -87,6 +92,9 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
         model_spec: The model as configured, e.g. "openai:gpt-5". Prices
             differ between providers, so the rates come from this rather
             than from the model id the reply reported.
+        timings: Milliseconds each round spent generating (first streamed
+            piece to last), by message id -- what tok/s is measured over.
+            Rounds missing from it get `gen_ms` None.
 
     Returns:
         A dict with `model`, `finish_reason`, `reasoning_effort`, `usage`
@@ -107,6 +115,11 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
     # model id the reply reported -- the same model costs differently on
     # Azure and on OpenAI.
     spec = model_spec or config.MODEL_NAME
+    timings = timings or {}
+    # Whether the provider said anything about its cache. LM Studio's Chat
+    # Completions reports nothing, and "nothing" must read as unknown -- not
+    # as a miss, which a reported 0 is.
+    cache_reported = False
     rounds: list[dict] = []
     for index, msg in enumerate(ai_messages):
         usage = msg.usage_metadata or {}
@@ -124,6 +137,8 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
         # rate, and the thinking itself is stripped from the reply. So this
         # is recorded for visibility only -- cost_usd below must not add it.
         reasoning_tokens += out_details.get("reasoning") or 0
+        round_reported = "cache_read" in details
+        cache_reported = cache_reported or round_reported
         turn_cost += pricing.cost_usd(
             spec,
             round_input,
@@ -143,6 +158,8 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
             "reasoning_tokens": out_details.get("reasoning") or 0,
             "cache_read": details.get("cache_read") or 0,
             "cache_creation": details.get("cache_creation") or 0,
+            "cache_reported": round_reported,
+            "gen_ms": timings.get(msg.id) if msg.id else None,
             "delta": None if previous is None else round_input - previous,
             "tool_calls": len(msg.tool_calls),
             # What the model said in this round, before its tool calls ran.
@@ -214,6 +231,12 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
             "reasoning_tokens": reasoning_tokens,
             "context_tokens": context_tokens,
             "cost_usd": turn_cost,
+            "cache_reported": cache_reported,
+            # The rounds' generating time, summed: tok/s for the whole turn
+            # without the tool runs between rounds. None when no round was timed.
+            "gen_ms": sum(r["gen_ms"] for r in rounds if r["gen_ms"] is not None)
+            if any(r["gen_ms"] is not None for r in rounds)
+            else None,
             # The model's own limit, to compare `context_tokens` against.
             # `model` here is the versioned id the reply reported; the
             # catalogue lookup strips the date to find it.

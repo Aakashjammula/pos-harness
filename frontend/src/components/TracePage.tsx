@@ -13,6 +13,11 @@ interface TracePageProps {
   root?: string | null;
 }
 
+/** Output tokens per second over `ms` of generating, or "" without timing. */
+function tokRate(output: number | undefined, ms: number | null | undefined): string {
+  return ms && output ? (output / (ms / 1000)).toFixed(1) : "";
+}
+
 /** A row in the summary's per-turn / per-round table. */
 interface UsageRow {
   label: string;
@@ -21,7 +26,7 @@ interface UsageRow {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  hit: string; // "96%", or "miss" when nothing was served from cache
+  hit: string; // "96%", "miss" when nothing was served from cache, "—" when unknown
   rate: string; // output tokens per second, blank where we have no timing
   total?: boolean;
 }
@@ -38,9 +43,10 @@ const CARD = "rounded-lg border px-3 py-2 text-[12px] leading-[1.45] w-[230px]";
 const STEP = 110; // vertical gap between nodes on the spine
 
 /** Cache hit rate: read tokens over input tokens, the standard definition.
- * Zero reads is called a miss rather than 0% -- it reads faster. */
-function hitRate(read: number, input: number): string {
-  if (!input) return "—";
+ * Zero reads is called a miss rather than 0% -- it reads faster. A provider
+ * that reports nothing about its cache gets "—": unknown is not a miss. */
+function hitRate(read: number, input: number, reported?: boolean): string {
+  if (!input || reported === false) return "—";
   if (read === 0) return "miss";
   return `${Math.round((read / input) * 100)}%`;
 }
@@ -140,14 +146,22 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
     </div>
   );
   // Per turn, then per round under it. Everything here is provider-reported
-  // except `tok/s`, which needs timing we only have per turn.
+  // except `tok/s`, which pos times itself.
   const usageRows: UsageRow[] = [];
+  let timedOutput = 0;
+  let timedMs = 0;
   traced.forEach((line, i) => {
     const u = line.usage!;
     const rounds = u.rounds ?? [];
-    // Output tokens per second, measured over the generating part only:
-    // total time minus the wait for the first token.
-    const generating = line.latency ? line.latency.total - (line.latency.ttft ?? 0) : 0;
+    // Output tokens per second over the rounds' generating time -- first
+    // streamed piece to last, so neither the prompt read before it nor tool
+    // runs between rounds count. Older turns only have whole-turn timing:
+    // total time minus the wait for the first word.
+    const generating = u.gen_ms ?? (line.latency ? line.latency.total - (line.latency.ttft ?? 0) : 0);
+    if (u.gen_ms && u.output_tokens) {
+      timedOutput += u.output_tokens;
+      timedMs += u.gen_ms;
+    }
     usageRows.push({
       label: `turn ${i + 1}`,
       indented: false,
@@ -155,8 +169,8 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
       output: u.output_tokens ?? 0,
       cacheRead: u.cache_read ?? 0,
       cacheWrite: u.cache_creation ?? 0,
-      hit: hitRate(u.cache_read ?? 0, u.input_tokens ?? 0),
-      rate: generating > 0 && u.output_tokens ? (u.output_tokens / generating).toFixed(1) : "",
+      hit: hitRate(u.cache_read ?? 0, u.input_tokens ?? 0, u.cache_reported),
+      rate: generating > 0 ? tokRate(u.output_tokens, generating) : "",
     });
     rounds.forEach((r, n) => {
       usageRows.push({
@@ -166,10 +180,9 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
         output: r.output_tokens,
         cacheRead: r.cache_read,
         cacheWrite: r.cache_creation,
-        hit: hitRate(r.cache_read, r.input_tokens),
-        // Timing is recorded per turn, not per round -- leave it blank
-        // rather than inventing a number.
-        rate: "",
+        hit: hitRate(r.cache_read, r.input_tokens, r.cache_reported),
+        // Blank on turns recorded before rounds were timed.
+        rate: tokRate(r.output_tokens, r.gen_ms),
       });
     });
   });
@@ -180,8 +193,8 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
     output: totals.output,
     cacheRead: totals.cacheRead,
     cacheWrite: totals.cacheWrite,
-    hit: hitRate(totals.cacheRead, totals.input),
-    rate: "",
+    hit: hitRate(totals.cacheRead, totals.input, traced.some((l) => l.usage?.cache_reported !== false)),
+    rate: tokRate(timedOutput, timedMs),
     total: true,
   });
 
@@ -272,6 +285,7 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
         </div>
       </div>
     );
+    const cacheUnknown = (source?.cache_reported ?? usage?.cache_reported) === false;
     details[roundId] = {
       title: only ? `Turn ${t + 1} — model call` : `Turn ${t + 1} — round ${r + 1}`,
       rows: [
@@ -281,9 +295,14 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
         ["grew by", round.delta == null ? "— (first round)" : fmt(round.delta)],
         ["output tokens", fmt(round.output)],
         ["of which reasoning", fmt(source?.reasoning_tokens ?? usage?.reasoning_tokens)],
-        ["  served from cache", fmt(source?.cache_read ?? usage?.cache_read)],
-        ["  processed fresh", fmt(round.input - (source?.cache_read ?? usage?.cache_read ?? 0))],
-        ["  of that, cached for later", fmt(source?.cache_creation ?? usage?.cache_creation)],
+        ...(cacheUnknown
+          ? ([["  served from cache", "— (not reported by this provider)"]] as [string, string][])
+          : ([
+              ["  served from cache", fmt(source?.cache_read ?? usage?.cache_read)],
+              ["  processed fresh", fmt(round.input - (source?.cache_read ?? usage?.cache_read ?? 0))],
+              ["  of that, cached for later", fmt(source?.cache_creation ?? usage?.cache_creation)],
+            ] as [string, string][])),
+        ["generating time", source?.gen_ms != null ? `${source.gen_ms} ms (${tokRate(round.output, source.gen_ms)} tok/s)` : "—"],
         ...(only
           ? ([
               ["finish_reason", usage?.finish_reason ?? "—"],

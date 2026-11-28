@@ -32,6 +32,11 @@ export interface Round {
   /** What it thought before that, for models that report it. Absent on
    * turns recorded before thinking was kept. */
   reasoning?: string;
+  /** False when the provider said nothing about its cache: unknown, not a
+   * miss. Absent on turns recorded before this was tracked. */
+  cache_reported?: boolean;
+  /** Milliseconds from this round's first streamed piece to its last. */
+  gen_ms?: number | null;
 }
 
 export interface Usage {
@@ -55,6 +60,10 @@ export interface Usage {
   rounds?: Round[];
   ttft_ms?: number | null;
   total_ms?: number;
+  /** Whether any round reported cache use (see Round.cache_reported). */
+  cache_reported?: boolean;
+  /** The rounds' generating time summed, tool runs left out. */
+  gen_ms?: number | null;
   /** The folder snapshot taken before this turn, for undo. */
   snapshot?: string | null;
 }
