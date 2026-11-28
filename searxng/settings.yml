@@ -1,0 +1,15 @@
+# SearXNG settings for pos. Merged over the image's defaults.
+use_default_settings: true
+
+search:
+  # The MCP server asks for JSON; without it SearXNG answers 403.
+  formats:
+    - html
+    - json
+
+server:
+  # Set from the SEARXNG_SECRET environment variable (see .env.example).
+  secret_key: "change-me"
+  # Only pos's own containers talk to this; no rate limiting needed.
+  limiter: false
+  image_proxy: false

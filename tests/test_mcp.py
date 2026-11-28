@@ -78,6 +78,59 @@ def test_searxng_default_url(data_dir, monkeypatch):
     assert s.env["SEARXNG_URL"] == "http://localhost:8888"
 
 
+def test_builtins_use_stdio_without_urls(data_dir, monkeypatch):
+    monkeypatch.delenv("PLAYWRIGHT_MCP_URL", raising=False)
+    monkeypatch.delenv("SEARXNG_MCP_URL", raising=False)
+    by = {c.name: c for c in mcp.load_configs()}
+    assert by["playwright"].command == "npx" and by["playwright"].url is None
+    assert by["searxng"].command == "npx" and by["searxng"].url is None
+
+
+def test_builtins_switch_to_http_on_env(data_dir, monkeypatch):
+    monkeypatch.setenv("PLAYWRIGHT_MCP_URL", "http://playwright:8931/mcp")
+    monkeypatch.setenv("SEARXNG_MCP_URL", "http://mcp-searxng:3000/mcp")
+    by = {c.name: c for c in mcp.load_configs()}
+    for name, url in (("playwright", "http://playwright:8931/mcp"), ("searxng", "http://mcp-searxng:3000/mcp")):
+        c = by[name]
+        assert c.url == url and c.command is None and c.builtin and c.enabled
+        assert mcp._connection(c) == {"transport": "streamable_http", "url": url}
+    assert "browser_navigate" in by["playwright"].tools and "browser_file_upload" not in by["playwright"].tools
+    assert by["searxng"].tools == ("searxng_web_search", "web_url_read")
+
+
+def test_http_switch_is_per_server(data_dir, monkeypatch):
+    monkeypatch.setenv("SEARXNG_MCP_URL", "http://mcp-searxng:3000/mcp")
+    monkeypatch.delenv("PLAYWRIGHT_MCP_URL", raising=False)
+    by = {c.name: c for c in mcp.load_configs()}
+    assert by["searxng"].url and by["playwright"].command == "npx"
+
+
+def test_no_tavily_tool_and_old_chats_still_load(data_dir, monkeypatch):
+    import json as _json
+
+    from fastapi.testclient import TestClient
+
+    from pos.app import app
+
+    monkeypatch.setattr(db, "DB_PATH", data_dir / "checkpoint.db")
+    monkeypatch.setenv("TAVILY_API_KEY", "x")
+    assert not hasattr(agent_mod, "_web_search_tool")
+    assert "tavily_search" not in {t["name"] for t in agent_mod.active_tools()}
+    conn = db.connect()
+    try:
+        conn.execute("INSERT INTO sessions (id, title) VALUES ('old', 'old')")
+        conn.execute(
+            "INSERT INTO turns (thread_id, role, text, tool_calls_json) VALUES ('old', 'assistant', 'done', ?)",
+            (_json.dumps([{"name": "tavily_search", "args": {"query": "q"}}]),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    r = TestClient(app).get("/sessions/old")
+    assert r.status_code == 200
+    assert r.json()["turns"][0]["tool_calls"][0]["name"] == "tavily_search"
+
+
 def test_broken_json_means_builtins_only(data_dir):
     (data_dir / "mcp.json").write_text("{nope")
     assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng"}
@@ -240,7 +293,6 @@ class CallsTool(BaseChatModel):
 def run_agent(tmp_path, registry, tool_name, monkeypatch):
     monkeypatch.setattr(mcp, "registry", registry)
     monkeypatch.setattr(config, "build_model", lambda *a, **k: CallsTool(tool=tool_name))
-    monkeypatch.setattr(agent_mod, "_web_search_tool", lambda: None)
     root = tmp_path / "proj"
     root.mkdir(exist_ok=True)
     agent = agent_mod.build_agent(InMemorySaver(), str(root), "lmstudio:x")
@@ -272,7 +324,6 @@ def test_always_allow_covers_mcp_tool(started, tmp_path, monkeypatch):
     r = started(fake())
     monkeypatch.setattr(mcp, "registry", r)
     monkeypatch.setattr(config, "build_model", lambda *a, **k: CallsTool(tool="mcp__fake__write_note"))
-    monkeypatch.setattr(agent_mod, "_web_search_tool", lambda: None)
     root = tmp_path / "proj"
     root.mkdir()
     agent = agent_mod.build_agent(InMemorySaver(), str(root), "lmstudio:x", always_allow={"mcp__fake__write_note"})
@@ -284,7 +335,6 @@ def test_two_builds_same_tools_and_prompt(started, tmp_path, monkeypatch):
     r = started(fake("b"), fake("a"))
     monkeypatch.setattr(mcp, "registry", r)
     monkeypatch.setattr(config, "build_model", lambda *a, **k: CallsTool())
-    monkeypatch.setattr(agent_mod, "_web_search_tool", lambda: None)
     root = tmp_path / "proj"
     root.mkdir()
 

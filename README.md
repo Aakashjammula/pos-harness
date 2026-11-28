@@ -18,8 +18,11 @@ It works with Azure OpenAI, OpenAI, or a local model in LM Studio.
   [deepagents](https://github.com/langchain-ai/deepagents). Runs locally with
   no account and no login.
 - **Tools.** The agent can read, write and edit files, search the folder,
-  run shell commands, and search the web with
-  [Tavily](https://tavily.com/).
+  run shell commands, search the web (a self-hosted
+  [SearXNG](https://github.com/searxng/searxng)) and drive a browser
+  ([Playwright MCP](https://github.com/microsoft/playwright-mcp)). Both are
+  built-in connectors; more can be added with an `mcp.json` in the data
+  folder.
 - **Skills.** Folders of instructions and scripts (pdf, docx, xlsx, pptx,
   frontend design and more). The agent loads a skill only when a task needs
   it. To add your own, drop a folder into `skills/`.
@@ -83,10 +86,12 @@ POS_MODEL=qwen/qwen3.5-9b
 Load the model in LM Studio first. The app reads the context size from
 LM Studio, and local models cost $0.
 
-**Optional**
+**Web search** needs a SearXNG server. With Docker it is included (see
+below). Without, run one and point `SEARXNG_URL` at it (default
+`http://localhost:8888`); Node.js is needed for the connectors:
 
-```env
-TAVILY_API_KEY=tvly-...   # turns on web search
+```bash
+docker run -d -p 8888:8080 -v ./searxng/settings.yml:/etc/searxng/settings.yml searxng/searxng
 ```
 
 [`.env.example`](.env.example) lists every setting.
@@ -106,19 +111,26 @@ outside that folder, so the app's own `.env` stays out of reach. Shell
 commands run on your machine and are **not** sandboxed, so only open
 folders you trust it to work in.
 
-## Docker
+## Run with Docker
 
 ```bash
+openssl rand -hex 32   # put the result in .env as SEARXNG_SECRET=...
 WORKSPACE=/path/to/your/projects docker compose up --build
 ```
 
-Docker is for running the harness on a server, not for daily use: there is
-no folder picker (it uses `WORKSPACE`), shell commands run inside the
-container, and it only listens on 127.0.0.1 by default. To use LM Studio
-from inside the container, set
-`LMSTUDIO_BASE_URL=http://host.docker.internal:1234/v1`, turn on "Serve on
-Local Network" in LM Studio, and on Linux add
-`extra_hosts: ["host.docker.internal:host-gateway"]` to the service.
+Four containers start: the app (the only published port, on 127.0.0.1) and
+three helpers on the compose network only: `playwright` (the browser),
+`searxng` and `mcp-searxng` (web search). The app finds them through
+`PLAYWRIGHT_MCP_URL` and `SEARXNG_MCP_URL`.
+
+- **LM Studio** runs on your machine, not in a container. Turn on "Serve on
+  Local Network" in its server settings, or the container cannot reach it. The
+  app reaches it at `http://host.docker.internal:1234/v1`
+  (`COMPOSE_LMSTUDIO_BASE_URL` changes that).
+- **Workspace.** The agent sees only the `WORKSPACE` folder, mounted at
+  `/workspace`. Chats live in the `pos-data` volume and survive rebuilds.
+- There is no folder picker in a container, and shell commands run inside
+  it, not on your machine.
 
 ## Project layout
 

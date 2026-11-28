@@ -95,7 +95,7 @@ MEMORY_PROMPT = """<agent_memory>
 </memory_guidelines>"""
 
 # What the agent's shell commands get to see. Inheriting the server's whole
-# environment would hand every command our Azure and Tavily keys (and a web
+# environment would hand every command our Azure keys (and a web
 # tool to send them anywhere), but an empty environment has no PATH, so
 # nothing runs at all -- not even python. So: pass the machinery, keep the
 # secrets.
@@ -123,47 +123,6 @@ def _shell_env() -> dict[str, str]:
 # ours do -- named here only so the UI can display what the agent can
 # actually do.
 FILESYSTEM_TOOLS = ("ls", "read_file", "write_file", "edit_file", "delete", "glob", "grep", "execute")
-
-
-def _web_search_tool():
-    """Real web search, or None when no Tavily key is configured.
-
-    Imported lazily so the package is only loaded when it's actually
-    used, and the key is read here rather than at import time so adding
-    it to `.env` takes effect on the next restart without touching code.
-    """
-    if not os.environ.get("TAVILY_API_KEY"):
-        return None
-    from typing import Literal
-
-    from langchain_core.tools import StructuredTool
-    from langchain_tavily import TavilySearch
-    from pydantic import BaseModel, Field
-
-    tavily = TavilySearch(max_results=3)
-
-    # TavilySearch's own schema has eight optional parameters with long
-    # descriptions: ~1,600 tokens on every model call, about a fifth of the
-    # whole prompt, for options models almost never set. Expose the two that
-    # matter; a domain or date can go in the query itself.
-    class SearchArgs(BaseModel):
-        query: str = Field(description="What to search the web for.")
-        time_range: Literal["day", "week", "month", "year"] | None = Field(
-            default=None, description="Only results from this recent period."
-        )
-
-    def search(query: str, time_range: str | None = None) -> Any:
-        args = {"query": query}
-        if time_range:
-            args["time_range"] = time_range
-        return tavily.invoke(args)
-
-    return StructuredTool.from_function(
-        func=search,
-        name="tavily_search",
-        description="Search the web for current information. Returns the top results with snippets and URLs.",
-        args_schema=SearchArgs,
-    )
 
 
 # Caps on what one tool call can add to the conversation. deepagents'
@@ -331,15 +290,6 @@ def active_tools() -> list[dict]:
         {"name": name, "description": "Filesystem access, scoped to the open folder.", "source": "filesystem"}
         for name in FILESYSTEM_TOOLS
     ]
-    search = _web_search_tool()
-    tools.append({
-        "name": "tavily_search",
-        "description": (
-            "Web search via Tavily." if search else "Web search via Tavily -- set TAVILY_API_KEY in .env to enable."
-        ),
-        "source": "web",
-        "active": search is not None,
-    })
     for t in mcp.registry.tools():
         tools.append({
             "name": t.name,
@@ -482,9 +432,8 @@ def build_agent(
     # Last, so the folder -- the only part that varies -- ends the system prompt.
     middleware.append(FolderMiddleware(folder))
 
-    search = _web_search_tool()
     skills = available_skills()
-    tools = [search] if search else []
+    tools: list = []
     # Sorted by name inside the registry, so two builds list the same tools.
     tools.extend(mcp.registry.tools())
     if skills:

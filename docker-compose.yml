@@ -7,8 +7,13 @@
 #
 #   WORKSPACE=C:/Users/me/projects docker compose up --build
 #
-# One service: the backend serves the built UI as well as the API, so there
-# is no second server to run and no CORS between them.
+# The backend serves the built UI as well as the API, so there is no second
+# server to run and no CORS between them. Three helper containers give the
+# agent its built-in connectors, reachable only inside the compose network:
+# a browser (playwright), and web search (searxng + mcp-searxng).
+#
+# LM Studio on the host: turn on "Serve on Local Network" so it listens beyond
+# 127.0.0.1, or the app cannot reach it from the container.
 
 services:
   app:
@@ -17,11 +22,22 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file:
-      # Azure and Tavily credentials. Never baked into the image.
+      # Provider credentials. Never baked into the image.
       - .env
     environment:
       POS_DATA_DIR: /data
       POS_ROOT_DIR: /workspace
+      # The built-in connectors run as the services below.
+      PLAYWRIGHT_MCP_URL: http://playwright:8931/mcp
+      SEARXNG_MCP_URL: http://mcp-searxng:3000/mcp
+      # The .env value (localhost) is for running outside Docker.
+      LMSTUDIO_BASE_URL: ${COMPOSE_LMSTUDIO_BASE_URL:-http://host.docker.internal:1234/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - playwright
+      - searxng
+      - mcp-searxng
     volumes:
       # The folder the agent works in. Mount a parent directory to be able to
       # switch between projects without editing this file.
@@ -39,6 +55,43 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # Headless, isolated-profile browser. `--allowed-hosts` is the host header
+  # pos uses to reach it; the image's default flags already add --no-sandbox.
+  playwright:
+    image: mcr.microsoft.com/playwright/mcp
+    restart: unless-stopped
+    init: true
+    command:
+      - --headless
+      - --browser=chromium
+      - --no-sandbox
+      - --isolated
+      - --host=0.0.0.0
+      - --port=8931
+      - --allowed-hosts=playwright:8931
+
+  searxng:
+    image: searxng/searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env (see .env.example)}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    # Not published to the host. To look at it, add
+    #   ports: ["127.0.0.1:8888:8080"]
+    # in a docker-compose.override.yml.
+
+  mcp-searxng:
+    image: isokoliuk/mcp-searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_URL: http://searxng:8080
+      MCP_HTTP_PORT: "3000"
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_ALLOWED_HOSTS: mcp-searxng:3000,mcp-searxng
+    depends_on:
+      - searxng
 
 volumes:
   pos-data:

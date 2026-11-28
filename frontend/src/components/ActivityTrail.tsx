@@ -29,7 +29,19 @@ const KINDS: Record<string, { kind: string; verb: string }> = {
   ls: { kind: "look", verb: "Looked through" },
   glob: { kind: "look", verb: "Searched" },
   grep: { kind: "look", verb: "Searched" },
-  tavily_search: { kind: "web", verb: "Searched the web" },
+  tavily_search: { kind: "web", verb: "Searched the web" }, // old chats
+  mcp__searxng__searxng_web_search: { kind: "web", verb: "Searched the web" },
+  mcp__searxng__web_url_read: { kind: "page", verb: "Read" },
+  mcp__playwright__browser_navigate: { kind: "browse", verb: "Opened" },
+  mcp__playwright__browser_navigate_back: { kind: "browse", verb: "Went back" },
+  mcp__playwright__browser_snapshot: { kind: "browse", verb: "Looked at the page" },
+  mcp__playwright__browser_click: { kind: "browse", verb: "Clicked" },
+  mcp__playwright__browser_type: { kind: "browse", verb: "Typed" },
+  mcp__playwright__browser_press_key: { kind: "browse", verb: "Pressed" },
+  mcp__playwright__browser_wait_for: { kind: "browse", verb: "Waited" },
+  mcp__playwright__browser_take_screenshot: { kind: "browse", verb: "Took a screenshot" },
+  mcp__playwright__browser_tabs: { kind: "browse", verb: "Managed tabs" },
+  mcp__playwright__browser_close: { kind: "browse", verb: "Closed the browser" },
   skill: { kind: "skill", verb: "Used skill" },
 };
 
@@ -44,6 +56,11 @@ function subject(call: ToolCall, root?: string | null): string {
   const args = (call.args ?? {}) as Record<string, unknown>;
   if (call.name === "skill" && typeof args.name === "string") {
     return typeof args.file === "string" && args.file ? `${args.name} · ${args.file}` : args.name;
+  }
+  if (call.name.startsWith("mcp__")) {
+    // Connector tools: show the url, query, or what was clicked, not raw JSON.
+    const shown = args.url ?? args.query ?? args.element ?? args.text ?? args.key ?? args.action;
+    return typeof shown === "string" ? shown : "";
   }
   const value = args.file_path ?? args.command ?? args.path ?? args.query ?? args.pattern;
   if (typeof value !== "string") return JSON.stringify(args);
@@ -91,7 +108,14 @@ function summarise(g: Group, root?: string | null): string {
   // One call names what it touched; several are counted, since a row of
   // paths would not fit and the expansion lists them anyway.
   if (g.calls.length === 1) return `${g.verb} ${subject(g.calls[0], root)}`;
-  const noun = g.kind.startsWith("run") ? "commands" : g.kind === "web" ? "searches" : "files";
+  if (g.kind === "browse") return `Used the browser ${g.calls.length} times`;
+  const noun = g.kind.startsWith("run")
+    ? "commands"
+    : g.kind === "web"
+      ? "searches"
+      : g.kind === "page"
+        ? "pages"
+        : "files";
   return `${g.verb} ${g.calls.length} ${noun}`;
 }
 

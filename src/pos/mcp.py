@@ -91,7 +91,15 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
     )
 
 
+# In Docker the built-ins run as their own containers and pos talks to them
+# over HTTP: setting the variable switches that built-in from stdio `npx`.
+BUILTIN_URL_ENV = {"playwright": "PLAYWRIGHT_MCP_URL", "searxng": "SEARXNG_MCP_URL"}
+
+
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
+    url = os.environ.get(BUILTIN_URL_ENV.get(b.name, ""), "").strip()
+    if url:
+        return replace(b, command=None, args=(), env={}, url=url)
     return replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
 
 
