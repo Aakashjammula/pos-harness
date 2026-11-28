@@ -19,6 +19,7 @@ from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, SummarizationMiddleware
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pos import config
@@ -199,6 +200,38 @@ class LabeledMemoryMiddleware(MemoryMiddleware):
             return super()._format_agent_memory(relabeled, template)
         finally:
             self.sources = sources
+
+
+_ANSWER_NUDGE = "Write your reply to the user now, based on what you have already found."
+
+
+def _is_empty(response: Any) -> bool:
+    """A reply with no text and no tool call: the model stopped after thinking."""
+    messages = getattr(response, "result", None) or []
+    last = messages[-1] if messages else None
+    return isinstance(last, AIMessage) and not last.tool_calls and not (last.text or "").strip()
+
+
+class EmptyReplyMiddleware(AgentMiddleware):
+    """Asks once more when a round ends with only thinking.
+
+    Small local models (Spark, Qwen 3.5 9B) sometimes finish their thinking
+    and stop -- no answer, no tool call -- most often after a long tool
+    result. The user then sees nothing. This repeats that one request with a
+    short nudge appended; the nudge is not saved in the chat. Once only, so a
+    model that keeps doing it can't loop.
+    """
+
+    def _nudged(self, request: Any) -> Any:
+        return request.override(messages=[*request.messages, HumanMessage(_ANSWER_NUDGE)])
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        response = handler(request)
+        return handler(self._nudged(request)) if _is_empty(response) else response
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        response = await handler(request)
+        return await handler(self._nudged(request)) if _is_empty(response) else response
 
 
 class FolderMiddleware(AgentMiddleware):
@@ -431,6 +464,8 @@ def build_agent(
             )
         )
     # Last, so the folder -- the only part that varies -- ends the system prompt.
+    # Outside FolderMiddleware, so a retried request still names the folder.
+    middleware.append(EmptyReplyMiddleware())
     middleware.append(FolderMiddleware(folder))
 
     skills = available_skills()
