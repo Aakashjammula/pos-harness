@@ -33,7 +33,9 @@ const KINDS: Record<string, { kind: string; verb: string }> = {
 };
 
 function describe(call: ToolCall): { kind: string; verb: string } {
-  return KINDS[call.name] ?? { kind: call.name, verb: call.name };
+  const known = KINDS[call.name] ?? { kind: call.name, verb: call.name };
+  // Paused for approval: it hasn't happened, so no past tense.
+  return call.awaiting ? { kind: `${known.kind}-ask`, verb: `Asked to ${call.name === "execute" ? "run" : call.name}` } : known;
 }
 
 /** The bit of a call worth showing: a path, or a command. */
@@ -85,7 +87,7 @@ function summarise(g: Group, root?: string | null): string {
   // One call names what it touched; several are counted, since a row of
   // paths would not fit and the expansion lists them anyway.
   if (g.calls.length === 1) return `${g.verb} ${subject(g.calls[0], root)}`;
-  const noun = g.kind === "run" ? "commands" : g.kind === "web" ? "searches" : "files";
+  const noun = g.kind.startsWith("run") ? "commands" : g.kind === "web" ? "searches" : "files";
   return `${g.verb} ${g.calls.length} ${noun}`;
 }
 

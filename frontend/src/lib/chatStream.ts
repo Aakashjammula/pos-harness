@@ -8,6 +8,20 @@ export interface ChatDone {
   reasoning_effort: string;
   usage: Usage;
   tool_calls: ToolCall[];
+  /** Set when the reply paused for the user's approval of a tool call. */
+  approval?: Approval | null;
+}
+
+export interface Approval {
+  tool: string;
+  args: Record<string, unknown>;
+  /** How many calls in this batch wait on the one answer. */
+  count: number;
+}
+
+export interface Resume {
+  decision: "approve" | "reject";
+  always?: boolean;
 }
 
 export interface ChatHandlers {
@@ -33,6 +47,7 @@ export interface ChatRequest {
   folder: string | null;
   reasoning_effort: string;
   model: string | null;
+  resume?: Resume;
 }
 
 /** Parse one SSE block ("event: x\ndata: {...}") into its name and JSON data.

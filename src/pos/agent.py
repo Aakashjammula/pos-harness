@@ -18,7 +18,7 @@ from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware, Skills
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, SummarizationMiddleware
+from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, SummarizationMiddleware
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pos import config
@@ -166,6 +166,9 @@ TOOL_RESULT_TOKEN_LIMIT = 6000
 # Summarize the chat when its messages reach this share of the model's
 # context window, keeping about this much of the most recent history as is.
 SUMMARIZE_AT = 0.65
+# Tools that run only after the user approves (each time, or always in a chat).
+# File writes and edits don't ask: they stay inside the folder.
+NEEDS_APPROVAL = ("execute", "delete")
 KEEP_AFTER_SUMMARY = 0.25
 SHELL_OUTPUT_LIMIT = 30_000
 
@@ -308,6 +311,7 @@ def build_agent(
     model_name: str | None = None,
     reasoning_effort: str | None = None,
     cache_key: str | None = None,
+    always_allow: set[str] | None = None,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -325,6 +329,8 @@ def build_agent(
             model. None leaves the provider's default.
         cache_key: Groups requests for prompt caching (OpenAI only);
             the chat's thread id.
+        always_allow: Tools the user said to stop asking about in this
+            chat. Read on every call, so adding to it takes effect at once.
 
     Returns:
         A compiled LangGraph agent, ready to `.stream_events(...)`.
@@ -394,6 +400,17 @@ def build_agent(
     # no AGENTS.md -- which is most of them.
     middleware.append(
         MemoryMiddleware(backend=backend, sources=MEMORY_SOURCES, system_prompt=MEMORY_PROMPT)
+    )
+    # Shell commands and deletes wait for the user: the run pauses, the UI
+    # shows what the agent wants to do, and the user's answer resumes it.
+    allowed = always_allow if always_allow is not None else set()
+    middleware.append(
+        HumanInTheLoopMiddleware(
+            interrupt_on={
+                tool: {"allowed_decisions": ["approve", "reject"], "when": lambda _req, t=tool: t not in allowed}
+                for tool in NEEDS_APPROVAL
+            }
+        )
     )
     # Long chats would otherwise grow until the model's window overflows and
     # every request fails. Near the limit, older messages are replaced by a

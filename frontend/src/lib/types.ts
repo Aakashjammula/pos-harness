@@ -8,6 +8,8 @@ export interface ToolCall {
   // made several, which `cost_estimated` marks.
   cost_tokens?: number | null;
   cost_estimated?: boolean;
+  /** The reply paused here for the user's approval; the call hasn't run. */
+  awaiting?: boolean;
   /** Set while a call is in flight, cleared when its result arrives. */
   pending?: boolean;
   /** How much of its arguments has streamed so far -- a whole file, for

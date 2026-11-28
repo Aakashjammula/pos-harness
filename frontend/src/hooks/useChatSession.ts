@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { stopChat, streamChat } from "@/lib/chatStream";
+import { stopChat, streamChat, type Approval, type Resume } from "@/lib/chatStream";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
 import { latencyOf, type TranscriptLine, type Usage } from "@/lib/types";
@@ -19,6 +19,8 @@ interface SendOptions {
   folder?: string | null;
   reasoningEffort?: string;
   model?: string | null;
+  /** Answer the approval the last reply paused at, instead of sending text. */
+  resume?: Resume;
 }
 
 /**
@@ -46,6 +48,8 @@ export function useChatSession() {
   const [threadId, setThreadIdState] = useState<string | null>(null);
   // Set when the server refuses because this chat's folder is gone.
   const [folderMissing, setFolderMissing] = useState(false);
+  // A tool call the last reply paused at, waiting for the user's answer.
+  const [pendingApproval, setPendingApproval] = useState<Approval | null>(null);
   // Bumped when a different chat is shown, so per-chat UI state can reset.
   const [chatVersion, setChatVersion] = useState(0);
   // The text of a message the server refused, for the composer to take back.
@@ -75,10 +79,11 @@ export function useChatSession() {
   const sendText = useCallback(
     (text: string, options: SendOptions = {}) => {
       const value = text.trim();
-      if (!value || abortRef.current) return;
+      if ((!value && !options.resume) || abortRef.current) return;
+      setPendingApproval(null);
 
       const youId = nextLineId();
-      addLine("you", value, undefined, youId);
+      if (value) addLine("you", value, undefined, youId);
       const botId = nextLineId();
       // Set by `done` or `error`. A stream that ends with neither lost its
       // connection mid-reply (server restart, network drop).
@@ -115,6 +120,7 @@ export function useChatSession() {
           folder: options.folder ?? null,
           reasoning_effort: options.reasoningEffort ?? "medium",
           model: options.model ?? null,
+          ...(options.resume ? { resume: options.resume } : {}),
         },
         {
           onSession: (id) => {
@@ -160,14 +166,20 @@ export function useChatSession() {
           },
           onDone: (d) => {
             ended = true;
+            // The calls the reply paused at have no result yet: mark them,
+            // so the trail doesn't say they ran.
+            const calls = d.approval
+              ? d.tool_calls.map((c) => (c.result == null && c.name === d.approval!.tool ? { ...c, awaiting: true } : c))
+              : d.tool_calls;
             const usage: Usage = {
               ...d.usage,
               model: d.model,
               finish_reason: d.finish_reason,
               reasoning_effort: d.reasoning_effort,
-              tool_calls: d.tool_calls,
+              tool_calls: calls,
             };
             patchLine(botId, (l) => ({ ...l, text: d.text, usage, latency: latencyOf(d.usage) }));
+            setPendingApproval(d.approval ?? null);
           },
           onTitle: (_title, titleUsage) => {
             setHistoryVersion((v) => v + 1); // the sidebar's row label just changed
@@ -242,6 +254,7 @@ export function useChatSession() {
     setReplying(false);
     setActivity(null);
     setFolderMissing(false);
+    setPendingApproval(null);
     setChatVersion((v) => v + 1);
   }, [setThreadId]);
 
@@ -253,6 +266,7 @@ export function useChatSession() {
       abortRef.current = null;
       setReplying(false);
       setFolderMissing(false);
+      setPendingApproval(null);
       setChatVersion((v) => v + 1);
       setThreadId(id);
       setLines(
@@ -284,6 +298,7 @@ export function useChatSession() {
   const takeRefusedDraft = useCallback(() => setRefusedDraft(null), []);
 
   return {
+    pendingApproval,
     chatVersion,
     folderMissing,
     clearFolderMissing,

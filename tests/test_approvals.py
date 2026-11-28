@@ -1,0 +1,104 @@
+"""Shell commands and deletes wait for the user's approval."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+
+from pos import app as app_mod
+from pos import config, db
+
+
+class ShellAsker(BaseChatModel):
+    """Asks to run `echo approved-run > proof.txt`, then answers "done"."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "shell-asker"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "ShellAsker":
+        return self
+
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        if isinstance(messages[-1], ToolMessage):
+            msg = AIMessage("done")
+        else:
+            msg = AIMessage("", tool_calls=[{"name": "execute", "args": {"command": "echo approved-run > proof.txt"}, "id": f"c{len(messages)}"}])
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+@pytest.fixture
+def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    data = tmp_path / "data"
+    monkeypatch.setattr(db, "DB_DIR", data)
+    monkeypatch.setattr(db, "DB_PATH", data / "checkpoint.db")
+    monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: ShellAsker())
+    app_mod.app.state.checkpointer = InMemorySaver()
+    app_mod._ALWAYS_ALLOW.clear()
+    root = tmp_path / "project"
+    root.mkdir()
+    return root
+
+
+def send(folder: Path, thread_id: str | None, message: str = "", resume: dict | None = None) -> list[tuple[str, dict]]:
+    async def go():
+        body = app_mod.ChatBody(message=message, folder=str(folder), thread_id=thread_id, model="lmstudio:x", resume=resume)
+        response = await app_mod.chat_stream(body)
+        return [c async for c in response.body_iterator]
+
+    out = []
+    for block in asyncio.run(go()):
+        lines = dict(line.split(": ", 1) for line in block.strip().splitlines() if ": " in line)
+        if "event" in lines:
+            out.append((lines["event"], json.loads(lines["data"])))
+    return out
+
+
+def done(events):
+    return next(d for e, d in events if e == "done")
+
+
+def test_shell_command_waits_for_approval(folder):
+    events = send(folder, None, "make proof")
+    payload = done(events)
+    assert payload["approval"]["tool"] == "execute"
+    assert payload["approval"]["args"]["command"].startswith("echo approved-run")
+    assert not (folder / "proof.txt").exists()  # nothing ran yet
+
+
+def test_approve_runs_it(folder):
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    payload = done(send(folder, thread, resume={"decision": "approve"}))
+    assert (folder / "proof.txt").exists()
+    assert payload.get("approval") is None and payload["text"] == "done"
+
+
+def test_reject_skips_it(folder):
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    done(send(folder, thread, resume={"decision": "reject"}))
+    assert not (folder / "proof.txt").exists()
+
+
+def test_always_allow_stops_asking_in_that_chat(folder):
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    send(folder, thread, resume={"decision": "approve", "always": True})
+    (folder / "proof.txt").unlink()
+    payload = done(send(folder, thread, "again"))
+    assert payload.get("approval") is None
+    assert (folder / "proof.txt").exists()
+
+
+def test_resume_without_a_pending_approval_is_refused(folder):
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    send(folder, thread, resume={"decision": "approve"})
+    events = send(folder, thread, resume={"decision": "approve"})
+    assert events[-1][0] == "error"

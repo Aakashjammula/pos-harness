@@ -44,7 +44,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -52,6 +52,7 @@ from langchain.messages import AIMessage, ToolMessage
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command
 from pydantic import BaseModel
 
 from pos import agent as agent_mod
@@ -82,10 +83,23 @@ PROGRESS_EVERY_CHARS = 1024
 _PARTIAL_PATH = re.compile(r'"(?:file_path|path)"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
-class ChatBody(BaseModel):
-    """Request body for POST /chat/stream."""
+class ResumeBody(BaseModel):
+    """The user's answer to an approval request (see `approval` in `done`)."""
 
-    message: str
+    decision: Literal["approve", "reject"]
+    # Stop asking about this tool for the rest of the chat.
+    always: bool = False
+
+
+class ChatBody(BaseModel):
+    """Request body for POST /chat/stream.
+
+    Either a new `message`, or `resume` with the user's answer to the
+    approval the last reply stopped at.
+    """
+
+    message: str = ""
+    resume: ResumeBody | None = None
     thread_id: str | None = None
     folder: str | None = None
     reasoning_effort: str = "medium"
@@ -155,6 +169,8 @@ def _caused_by_stop(error: BaseException | None) -> bool:
 
 # Replies in flight, by thread id. Single user, one process: a dict will do.
 _RUNS: dict[str, _Run] = {}
+# Tools the user said "always allow" for, by chat. In memory: a restart asks again.
+_ALWAYS_ALLOW: dict[str, set[str]] = {}
 # One lock per chat around "wait for the previous run, start the next", so
 # two requests for one chat can't both see it idle and both start.
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -395,8 +411,10 @@ app.frontend("/", directory=str(STATIC_DIR), fallback="index.html", check_dir=Fa
 async def chat_stream(body: ChatBody):
     """Streams one reply as server-sent events."""
     text = body.message.strip()
-    if not text:
+    if not text and body.resume is None:
         raise HTTPException(status_code=422, detail="message is empty")
+    if body.resume is not None and body.thread_id is None:
+        raise HTTPException(status_code=422, detail="resume needs the chat's thread_id")
 
     new_session = body.thread_id is None
     thread_id = body.thread_id or str(uuid.uuid4())
@@ -434,7 +452,7 @@ async def chat_stream(body: ChatBody):
             if previous is not None:
                 await _wait_for_run(previous)
 
-            if new_session:
+            if new_session and body.resume is None:
                 # Named from the first message right away -- no model call
                 # (see titles.from_message). POS_TITLE_MODEL may refine it later.
                 provisional = titles.from_message(text)
@@ -443,11 +461,12 @@ async def chat_stream(body: ChatBody):
                     (thread_id, body.folder, provisional),
                 )
                 conn.commit()
-            conn.execute(
-                "INSERT INTO turns (thread_id, role, text) VALUES (?, 'user', ?)",
-                (thread_id, text),
-            )
-            conn.commit()
+            if text:
+                conn.execute(
+                    "INSERT INTO turns (thread_id, role, text) VALUES (?, 'user', ?)",
+                    (thread_id, text),
+                )
+                conn.commit()
 
             # Checked again here: waiting on a previous run can take seconds,
             # and a folder deleted meanwhile would be half-recreated by the
@@ -468,6 +487,7 @@ async def chat_stream(body: ChatBody):
                     root_dir=root_dir,
                     model_name=body.model,
                     cache_key=thread_id,
+                    always_allow=_ALWAYS_ALLOW.setdefault(thread_id, set()),
                     # LM Studio only for now: OpenAI/Azure never received it
                     # (the stream_events kwarg below is ignored), and a model
                     # without reasoning would reject it.
@@ -482,16 +502,31 @@ async def chat_stream(body: ChatBody):
             # Messages the thread already had, so we can tell which ones
             # THIS call adds (see the backend design discussion: a fresh
             # thread's state is `{}`, not a "messages": [] key).
-            prior_messages = (await asyncio.to_thread(agent.get_state, cfg)).values.get("messages", [])
+            state = await asyncio.to_thread(agent.get_state, cfg)
+            prior_messages = state.values.get("messages", [])
             prior_count = len(prior_messages)
+            pending = state.interrupts[0].value["action_requests"] if state.interrupts else []
+            if body.resume is not None and not pending:
+                yield _sse("error", {"message": "Nothing in this chat is waiting for approval."})
+                return
 
             stop = threading.Event()
             # @-mentions become real paths for the tools, with small files
             # attached. The transcript keeps what was typed (stored above).
-            agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
+            if body.resume is not None:
+                if body.resume.always and body.resume.decision == "approve":
+                    _ALWAYS_ALLOW[thread_id].update(a["name"] for a in pending)
+                agent_input: Any = Command(resume={"decisions": [{"type": body.resume.decision}] * len(pending)})
+            elif pending:
+                # A new message while an approval waits: decline what was
+                # waiting, passing the message on as the user's reason.
+                agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
+            else:
+                agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
+                agent_input = {"messages": [{"role": "user", "content": agent_text}]}
             try:
                 stream = agent.stream_events(
-                    {"messages": [{"role": "user", "content": agent_text}]},
+                    agent_input,
                     version="v3",
                     config={**cfg, "callbacks": [_StopHandler(stop)]},
                 )
@@ -541,11 +576,11 @@ async def chat_stream(body: ChatBody):
                     await asyncio.to_thread(
                         agent.update_state, cfg, {"messages": [AIMessage(content=out["round"])]}, as_node="model"
                     )
-                # A stopped run has no output; the checkpoint holds every step
-                # that finished before it was stopped.
-                final_state = (await asyncio.to_thread(agent.get_state, cfg)).values if stopped else stream.output
+                # From the checkpoint, which holds every finished step -- also
+                # for a run that was stopped or paused for approval.
+                after = await asyncio.to_thread(agent.get_state, cfg)
                 payload = trace_mod.build_trace(
-                    final_state["messages"][prior_count:],
+                    after.values.get("messages", [])[prior_count:],
                     reasoning_effort=body.reasoning_effort.lower(),
                     model_spec=model_spec,
                 )
@@ -558,6 +593,10 @@ async def chat_stream(body: ChatBody):
                 payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
                 if stopped:
                     payload["finish_reason"] = "stopped"
+                if after.interrupts:
+                    asked = after.interrupts[0].value["action_requests"]
+                    payload["finish_reason"] = "approval"
+                    payload["approval"] = {"tool": asked[0]["name"], "args": asked[0]["args"], "count": len(asked)}
                 save = db.connect()
                 try:
                     save.execute(

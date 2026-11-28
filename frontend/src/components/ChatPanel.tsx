@@ -417,6 +417,8 @@ export function ChatPanel({
                           line.text
                         ) : line.usage?.finish_reason === "stopped" && !finalText(line).trim() ? (
                           <span className="text-[13.5px] italic text-text-faint">Stopped.</span>
+                        ) : line.usage?.finish_reason === "approval" && !finalText(line).trim() ? (
+                          <span className="text-[13.5px] italic text-text-faint">Paused for your approval.</span>
                         ) : line.usage && !finalText(line).trim() ? (
                           // A finished turn with nothing to say. Seen with Qwen
                           // on LM Studio: a round that ends inside its thinking.

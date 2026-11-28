@@ -12,6 +12,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TracePage } from "@/components/TracePage";
 import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
+import { ApprovalCard } from "@/components/ApprovalCard";
 
 const LEVELS = ["Low", "Medium", "High"];
 
@@ -241,7 +242,19 @@ export default function Home() {
           chatVersion={session.chatVersion}
           onDraftTaken={session.takeRefusedDraft}
           notice={
-            readOnly && !noticeDismissed && workspace.folderPath ? (
+            session.pendingApproval && !session.replying && !readOnly ? (
+              <ApprovalCard
+                approval={session.pendingApproval}
+                onAnswer={(decision, always) =>
+                  session.sendText("", {
+                    folder: workspace.folderPath,
+                    reasoningEffort: level,
+                    model,
+                    resume: { decision, always },
+                  })
+                }
+              />
+            ) : readOnly && !noticeDismissed && workspace.folderPath ? (
               <FolderMissingNotice
                 folder={workspace.folderPath}
                 busy={recreating}
