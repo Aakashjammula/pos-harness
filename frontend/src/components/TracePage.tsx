@@ -52,7 +52,7 @@ function hitRate(read: number, input: number, reported?: boolean): string {
 }
 
 function fmt(n: number | undefined): string {
-  return n == null ? "—" : n.toLocaleString();
+  return n == null ? "—" : n.toLocaleString("en-US");
 }
 
 /** Tool results run to thousands of characters; the node shows a taste and
@@ -331,7 +331,7 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
         const cost =
           call.cost_tokens == null
             ? null
-            : `${call.cost_estimated ? "~" : "+"}${call.cost_tokens.toLocaleString()} tok`;
+            : `${call.cost_estimated ? "~" : "+"}${call.cost_tokens.toLocaleString("en-US")} tok`;
 
         place(
           callId,
@@ -353,7 +353,7 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
               "cost",
               call.cost_tokens == null
                 ? "—"
-                : `${call.cost_tokens.toLocaleString()} tokens${call.cost_estimated ? " (share of a batched round)" : ""}`,
+                : `${call.cost_tokens.toLocaleString("en-US")} tokens${call.cost_estimated ? " (share of a batched round)" : ""}`,
             ],
             ["round", String((call.round ?? 0) + 1)],
           ],
@@ -484,10 +484,10 @@ export function TracePage({ lines, onBack, root }: TracePageProps) {
                           <td className={`py-0.5 pr-2 whitespace-nowrap ${r.indented ? "pl-3 text-text-faint" : ""}`}>
                             {r.label}
                           </td>
-                          <td className="py-0.5 px-1 text-right">{r.input.toLocaleString()}</td>
-                          <td className="py-0.5 px-1 text-right">{r.output.toLocaleString()}</td>
-                          <td className="py-0.5 px-1 text-right">{r.cacheRead.toLocaleString()}</td>
-                          <td className="py-0.5 px-1 text-right">{r.cacheWrite.toLocaleString()}</td>
+                          <td className="py-0.5 px-1 text-right">{r.input.toLocaleString("en-US")}</td>
+                          <td className="py-0.5 px-1 text-right">{r.output.toLocaleString("en-US")}</td>
+                          <td className="py-0.5 px-1 text-right">{r.cacheRead.toLocaleString("en-US")}</td>
+                          <td className="py-0.5 px-1 text-right">{r.cacheWrite.toLocaleString("en-US")}</td>
                           <td className={`py-0.5 px-1 text-right ${r.hit === "miss" ? "text-danger" : ""}`}>
                             {r.hit}
                           </td>

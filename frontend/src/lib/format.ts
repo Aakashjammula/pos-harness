@@ -48,16 +48,16 @@ export function formatUsageDetail(usage?: Usage, latency?: Latency): string {
     lines.push(latency.ttft != null ? `first word after ${(latency.ttft / 1000).toFixed(2)}s` : "no answer text");
   }
   if (usage?.input_tokens != null) {
-    lines.push(`input ${usage.input_tokens.toLocaleString()} tokens (all rounds)`);
+    lines.push(`input ${usage.input_tokens.toLocaleString("en-US")} tokens (all rounds)`);
     lines.push(
       usage.cache_reported === false
         ? "cache use not reported by this provider"
-        : `from cache ${(usage.cache_read ?? 0).toLocaleString()}`
+        : `from cache ${(usage.cache_read ?? 0).toLocaleString("en-US")}`
     );
   }
   if (usage?.output_tokens != null) {
     const thinking = usage.reasoning_tokens ?? 0;
-    lines.push(`output ${usage.output_tokens.toLocaleString()} = ${(usage.output_tokens - thinking).toLocaleString()} answer + ${thinking.toLocaleString()} thinking`);
+    lines.push(`output ${usage.output_tokens.toLocaleString("en-US")} = ${(usage.output_tokens - thinking).toLocaleString("en-US")} answer + ${thinking.toLocaleString("en-US")} thinking`);
   }
   if (usage?.cost_usd != null) lines.push(`cost $${usage.cost_usd.toFixed(4)}`);
   return lines.join("\n");

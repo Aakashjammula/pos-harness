@@ -32,7 +32,7 @@ export function ContextMeter({ used, window: limit, costUsd }: ContextMeterProps
         onClick={() => setOpen((v) => !v)}
         aria-label="Context window usage"
         aria-expanded={open}
-        title={used != null && limit ? `${used.toLocaleString()} / ${limit.toLocaleString()} tokens` : "Context window"}
+        title={used != null && limit ? `${used.toLocaleString("en-US")} / ${limit.toLocaleString("en-US")} tokens` : "Context window"}
         className="flex h-7 w-7 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-border hover:text-text"
       >
         <svg viewBox="0 0 16 16" className="h-[15px] w-[15px] -rotate-90">

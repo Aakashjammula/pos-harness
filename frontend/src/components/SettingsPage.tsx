@@ -284,7 +284,7 @@ function General({ models, model, onModelChange, levels, level, onLevelChange }:
       )}
       {selected && (
         <>
-          <Row label="Context window">{selected.context_window?.toLocaleString() ?? "unknown"}</Row>
+          <Row label="Context window">{selected.context_window?.toLocaleString("en-US") ?? "unknown"}</Row>
           <Row label="Price per 1M tokens" hint={selected.known ? undefined : "No rates found: costs show as $0."}>
             ${selected.rates.short.input} in · ${selected.rates.short.output} out
           </Row>

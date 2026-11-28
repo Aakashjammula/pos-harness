@@ -194,7 +194,7 @@ function GroupRow({
               {call.cost_tokens != null && (
                 <span className="font-mono text-[10.5px] text-text-faint">
                   {call.cost_estimated ? "~" : "+"}
-                  {call.cost_tokens.toLocaleString()} tokens of context
+                  {call.cost_tokens.toLocaleString("en-US")} tokens of context
                 </span>
               )}
             </div>
