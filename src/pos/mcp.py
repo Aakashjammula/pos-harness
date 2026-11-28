@@ -18,10 +18,12 @@ import threading
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from langchain_core.tools import BaseTool, StructuredTool
+from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 from mcp.client.stdio import get_default_environment
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED
 
 from pos import db
 
@@ -152,6 +154,7 @@ class Registry:
         self._stop: asyncio.Event | None = None
         self._tasks: list[asyncio.Task] = []
         self._tools: list[BaseTool] = []
+        self._lock = threading.RLock()
         self._read_only: dict[str, bool] = {}
         self._server_of: dict[str, str] = {}
 
@@ -250,9 +253,10 @@ class Registry:
                 read_only = (tool.metadata or {}).get("readOnlyHint") is True
                 built.append((name, self._sync_tool(name, tool, server.config.name), read_only, server.config.name))
         built.sort(key=lambda b: b[0])
-        self._tools = [b[1] for b in built]
-        self._read_only = {b[0]: b[2] for b in built}
-        self._server_of = {b[0]: b[3] for b in built}
+        with self._lock:
+            self._tools = [b[1] for b in built]
+            self._read_only = {b[0]: b[2] for b in built}
+            self._server_of = {b[0]: b[3] for b in built}
 
     def _sync_tool(self, name: str, tool: BaseTool, server: str) -> BaseTool:
 
@@ -301,15 +305,19 @@ class Registry:
         A timeout leaves the server alone (it may only be slow); any other
         failure means the session is gone, so the server is marked failed and
         its tools leave the list."""
+        if isinstance(e, ToolException) or (isinstance(e, McpError) and e.error.code != CONNECTION_CLOSED):
+            # The server answered, with an error (bad arguments, a failing tool): it is alive.
+            return f"Error: {e}"[:2000], None
         if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
             msg = f"Error: {tool} timed out after {CALL_TIMEOUT:g}s."
         else:
             msg = f"Error: {tool} failed ({_reason(e)}). The {server} connector is unavailable."
-            srv = self._servers.get(server)
-            if srv is not None and srv.status == "running":
-                srv.status = f"failed: {_reason(e)}"
-                logger.warning("MCP server %r: %s", server, srv.status)
-                self._build_tools()
+            with self._lock:
+                srv = self._servers.get(server)
+                if srv is not None and srv.status == "running":
+                    srv.status = f"failed: {_reason(e)}"
+                    logger.warning("MCP server %r: %s", server, srv.status)
+                    self._build_tools()
         return msg, None
 
     def tools(self) -> list[BaseTool]:

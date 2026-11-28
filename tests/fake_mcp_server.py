@@ -63,5 +63,11 @@ def getenv(name: str) -> str:
     return os.environ.get(name, "")
 
 
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def boom() -> str:
+    """Always fails (an isError result)."""
+    raise ValueError("kaboom")
+
+
 if __name__ == "__main__":
     server.run("stdio")

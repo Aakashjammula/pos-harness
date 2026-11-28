@@ -190,6 +190,17 @@ def test_killed_server_async_call_does_not_raise(started):
     assert text(asyncio.run(tool.ainvoke({})))
 
 
+@pytest.mark.parametrize("call", [("echo", {"text": 123}), ("boom", {})])
+def test_tool_errors_return_message_and_server_stays_up(started, call):
+    r = started(fake())
+    name, args = call
+    out = text(get(r, name).invoke(args))
+    assert out and "unavailable" not in out
+    assert r.statuses()["fake"] == "running"
+    assert len(r.tools()) >= 5
+    assert text(get(r, "echo").invoke({"text": "still"})) == "echo:still"
+
+
 def test_secrets_in_parent_env_do_not_reach_servers(started, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
     r = started(fake(env={"MY_VAR": "1"}))  # configured env must not drag the rest along
