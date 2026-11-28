@@ -1,0 +1,127 @@
+"""Connector routes: check, add, remove and sign in to MCP servers.
+
+  POST   /mcp/check                 probe a URL the way claude.ai does
+  GET    /mcp/servers               every connector, with its status
+  POST   /mcp/servers               add a custom connector
+  DELETE /mcp/servers/{name}        remove one you added
+  POST   /mcp/servers/{name}/login  start signing in; returns the page to open
+  GET    /mcp/oauth/callback        where that page sends the browser back
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from pos import mcp, mcp_auth
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+def _restart() -> None:
+    mcp.registry.stop()
+    try:
+        mcp.registry.start(mcp.load_configs())
+    except Exception:  # noqa: BLE001 -- connectors never take the app down
+        logger.exception("MCP connectors failed to restart")
+
+
+def _restart_soon() -> None:
+    asyncio.get_running_loop().create_task(asyncio.to_thread(_restart))
+
+
+class CheckBody(BaseModel):
+    url: str
+
+
+@router.post("/mcp/check")
+async def check(body: CheckBody):
+    url = body.url.strip()
+    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        raise HTTPException(status_code=400, detail="Use an https:// address.")
+    return await mcp_auth.check(url)
+
+
+@router.get("/mcp/servers")
+def servers():
+    statuses = mcp.registry.statuses()
+    user = mcp.user_servers()
+    builtins = {b.name for b in mcp.BUILTINS}
+    names = sorted(set(statuses) | set(user) | builtins)
+    return {
+        "servers": [
+            {
+                "name": n,
+                "builtin": n in builtins and n not in user,
+                "status": statuses.get(n, "not started"),
+                **({"url": user[n]["url"], "auth": user[n]["auth"], "headers": user[n]["headers"]} if n in user else {}),
+            }
+            for n in names
+        ]
+    }
+
+
+class AddBody(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    url: str
+    auth: str = "none"  # "oauth" | "none"
+    headers: dict[str, str] = Field(default_factory=dict, max_length=4)
+
+
+@router.post("/mcp/servers")
+async def add(body: AddBody):
+    try:
+        key = mcp.add_server(body.name, body.url.strip(), body.headers or None, "oauth" if body.auth == "oauth" else "none")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    _restart_soon()
+    return {"name": key}
+
+
+@router.delete("/mcp/servers/{name}")
+async def remove(name: str):
+    if not mcp.remove_server(name):
+        raise HTTPException(status_code=404, detail="Only connectors you added can be removed; built-ins can be switched off.")
+    _restart_soon()
+    return {"ok": True}
+
+
+@router.post("/mcp/servers/{name}/login")
+async def login(name: str):
+    server = mcp.user_servers().get(name)
+    if not server or server["auth"] != "oauth":
+        raise HTTPException(status_code=404, detail="No connector by that name signs in with OAuth.")
+    try:
+        url, task = await mcp_auth.start_login(name, server["url"])
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
+
+    async def finish() -> None:
+        try:
+            await task
+        except Exception:  # noqa: BLE001 -- shown as the connector's status
+            logger.exception("Sign-in to %s failed", name)
+            return
+        await asyncio.to_thread(_restart)
+
+    asyncio.get_running_loop().create_task(finish())
+    return {"url": url}
+
+
+@router.get("/mcp/oauth/callback")
+def oauth_callback(code: str = "", state: str = "", error: str = ""):
+    ok = bool(code) and mcp_auth.complete(code, state)
+    message = "Signed in. You can close this tab and go back to pos." if ok else (
+        f"Sign-in didn't finish ({html.escape(error) or 'unknown or expired request'}). Close this tab and try again from pos."
+    )
+    return HTMLResponse(
+        f"<!doctype html><meta charset=utf-8><title>pos</title>"
+        f"<body style='font-family:system-ui;padding:3rem;background:#111;color:#eee'><p>{message}</p>"
+        f"<script>setTimeout(()=>window.close(),1500)</script></body>"
+    )

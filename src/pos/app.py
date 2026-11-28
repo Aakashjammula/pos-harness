@@ -68,6 +68,7 @@ from pos import models as models_mod
 from pos import pricing
 from pos import prompt
 from pos import routes_files
+from pos import routes_mcp
 from pos import sandbox
 from pos import snapshots
 from pos import titles
@@ -453,6 +454,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 http_headers.add_security_headers(app)
 http_headers.add_host_guard(app)
 app.include_router(routes_files.router)
+app.include_router(routes_mcp.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client

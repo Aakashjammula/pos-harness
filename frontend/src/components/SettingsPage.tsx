@@ -11,6 +11,8 @@ import {
   type ToolInfo,
   type UiSettings,
 } from "@/lib/tools";
+import { AddConnector } from "./AddConnector";
+import { listServers, removeServer, startLogin, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph, shortName } from "./ToolGraph";
@@ -152,6 +154,11 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
     return () => window.removeEventListener("keydown", onKey);
   }, [onBack]);
 
+  // Connectors restart after a change; poll a few times so the new state shows
+  // (a sign-in finishes whenever the user completes it in the other tab).
+  const reloadSoon = () => {
+    [1500, 5000, 10000, 20000, 40000].forEach((ms) => setTimeout(reload, ms));
+  };
   // Saving restarts the connectors; their new state shows a few seconds later.
   const update = async (changes: Partial<UiSettings>) => {
     setSettings(await saveSettings(changes));
@@ -221,9 +228,19 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
             {view.tab === "safety" && <Safety sandbox={data?.sandbox} />}
             {view.tab === "plugins" &&
               (view.plugin ? (
-                <PluginDetail name={view.plugin} data={data} settings={settings} onUpdate={update} />
+                <PluginDetail
+                  name={view.plugin}
+                  data={data}
+                  settings={settings}
+                  onUpdate={update}
+                  onReload={reloadSoon}
+                  onRemoved={() => {
+                    reloadSoon();
+                    go({ tab: "plugins" });
+                  }}
+                />
               ) : (
-                <Plugins data={data} settings={settings} onUpdate={update} onOpen={(p) => go({ tab: "plugins", plugin: p })} />
+                <Plugins data={data} settings={settings} onUpdate={update} onReload={reloadSoon} onOpen={(p) => go({ tab: "plugins", plugin: p })} />
               ))}
             {view.tab === "skills" && <Skills skills={data?.skills} />}
             {view.tab === "tools" && (
@@ -328,6 +345,7 @@ function statusBadge(status: string) {
   if (status === "starting") return <Badge>Starting…</Badge>;
   if (status === "disabled") return <Badge>Off</Badge>;
   if (status.startsWith("not configured")) return <Badge>Not set up</Badge>;
+  if (status === "needs sign-in") return <Badge tone="warn">Sign in needed</Badge>;
   return <Badge tone="warn">Failed</Badge>;
 }
 
@@ -351,12 +369,47 @@ function EnabledSwitch({ name, status, settings, onUpdate }: { name: string; sta
   );
 }
 
-function Plugins({ data, settings, onUpdate, onOpen }: PluginProps & { onOpen: (name: string) => void }) {
+/** User-added connectors' details (URL, sign-in), refreshed with the list. */
+function useServers(data: ToolData | null): ServerInfo[] {
+  const [servers, setServers] = useState<ServerInfo[]>([]);
+  useEffect(() => {
+    listServers().then(setServers).catch(() => {});
+  }, [data]);
+  return servers;
+}
+
+function Plugins({ data, settings, onUpdate, onOpen, onReload }: PluginProps & { onOpen: (name: string) => void; onReload: () => void }) {
   const [q, setQ] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const servers = useServers(data);
+  const custom = new Map(servers.filter((s) => s.url).map((s) => [s.name, s]));
   const connectors = useConnectors(data).filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()));
   return (
     <>
-      <Title sub="Connectors give the agent tools from outside: a browser, web search, your own MCP servers.">Plugins</Title>
+      <div className="flex items-start justify-between gap-3">
+        <Title sub="Connectors give the agent tools from outside: a browser, web search, your own MCP servers.">Plugins</Title>
+        <div className="relative">
+          <button type="button" onClick={() => setMenu((v) => !v)} className="rounded-lg bg-text px-3 py-1.5 text-[13px] font-medium text-bg">
+            Add ▾
+          </button>
+          {menu && (
+            <div className="absolute right-0 z-10 mt-1 w-[210px] overflow-hidden rounded-lg border border-border bg-bg py-1 shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(false);
+                  setAdding(true);
+                }}
+                className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
+              >
+                Add custom connector
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+      {adding && <AddConnector onClose={() => setAdding(false)} onAdded={onReload} />}
       <SearchBox value={q} onChange={setQ} />
       {!data && <p className="text-[13px] text-text-faint">Loading…</p>}
       <div className="overflow-hidden rounded-xl border border-border">
@@ -373,7 +426,7 @@ function Plugins({ data, settings, onUpdate, onOpen }: PluginProps & { onOpen: (
             <div className="grid min-w-0 flex-1 gap-0.5">
               <span className="text-[13.5px] font-medium capitalize text-text">{c.name}</span>
               <span className="truncate text-[12px] text-text-faint">
-                Connector ·{" "}
+                {custom.has(c.name) ? `Custom connector · ${custom.get(c.name)?.url}` : "Connector"} ·{" "}
                 {c.status === "running"
                   ? `${c.tools.length} tool${c.tools.length === 1 ? "" : "s"}`
                   : c.status.replace(/^not configured: /, "")}
@@ -386,22 +439,35 @@ function Plugins({ data, settings, onUpdate, onOpen }: PluginProps & { onOpen: (
         ))}
       </div>
       <p className="mt-4 text-[12px] text-text-faint">
-        Add your own in data/mcp.json (Claude Code&apos;s .mcp.json format). Tavily and SearXNG switch on with TAVILY_API_KEY / SEARXNG_URL in .env.
+        Tavily and SearXNG switch on with TAVILY_API_KEY / SEARXNG_URL in .env. Connectors you add are kept in data/mcp.json.
       </p>
     </>
   );
 }
 
-function PluginDetail({ name, data, settings, onUpdate }: PluginProps & { name: string }) {
+function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: PluginProps & { name: string; onReload: () => void; onRemoved: () => void }) {
   const c = useConnectors(data).find((x) => x.name === name);
+  const info = useServers(data).find((s) => s.name === name && s.url);
+  const [note, setNote] = useState<string | null>(null);
   if (!c) return <p className="text-[13px] text-text-faint">{data ? "Not found." : "Loading…"}</p>;
+  const signIn = async () => {
+    setNote(null);
+    try {
+      const page = await startLogin(name);
+      if (page) window.open(page, "_blank", "noopener");
+      setNote("Finish signing in in the new tab; this page updates when it's done.");
+      onReload();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "Sign-in failed.");
+    }
+  };
   return (
     <>
       <div className="mb-5 flex items-center gap-3">
         <Initial name={c.name} />
         <div className="grid flex-1 gap-0.5">
           <h2 className="m-0 text-[16px] font-semibold capitalize text-text">{c.name}</h2>
-          <span className="text-[12px] text-text-faint">Connector · built in</span>
+          <span className="text-[12px] text-text-faint">{info ? `Custom connector · ${info.url}` : "Connector · built in"}</span>
         </div>
         {statusBadge(c.status)}
       </div>
@@ -419,6 +485,29 @@ function PluginDetail({ name, data, settings, onUpdate }: PluginProps & { name: 
         </Row>
       )}
       {c.status.startsWith("failed") && <Row label="Error">{c.status.replace(/^failed: /, "")}</Row>}
+      {info?.auth === "oauth" && (
+        <Row label="Sign-in" hint={c.status === "needs sign-in" ? "Sign in to use its tools." : "Signed in with the server's own login."}>
+          <button type="button" onClick={signIn} className="rounded-lg border border-border px-2.5 py-1 text-[12.5px] text-text hover:bg-surface-sunken">
+            {c.status === "needs sign-in" ? "Sign in" : "Sign in again"}
+          </button>
+        </Row>
+      )}
+      {info && info.headers && info.headers.length > 0 && <Row label="Request headers">{info.headers.join(", ")}</Row>}
+      {info && (
+        <Row label="Remove" hint="Deletes it and its sign-in from pos.">
+          <button
+            type="button"
+            onClick={async () => {
+              await removeServer(name);
+              onRemoved();
+            }}
+            className="rounded-lg border border-border px-2.5 py-1 text-[12.5px] text-danger hover:bg-surface-sunken"
+          >
+            Remove
+          </button>
+        </Row>
+      )}
+      {note && <p className="text-[12.5px] text-text-muted">{note}</p>}
       <h3 className="mb-2 mt-6 text-[13px] font-semibold text-text">Tools ({c.tools.length})</h3>
       <div className="overflow-hidden rounded-xl border border-border">
         {c.tools.map((t) => (

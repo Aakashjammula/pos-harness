@@ -57,6 +57,9 @@ class ServerConfig:
     unavailable: str | None = None
     # Env vars a built-in needs before it can start.
     needs: tuple[str, ...] = ()
+    # "oauth": signs in through the server's OAuth (see mcp_auth); "none": open
+    # or authenticated by `headers` (an API key).
+    auth: str = "none"
 
 
 BUILTINS = (
@@ -112,6 +115,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
         headers={k: expand(str(v)) for k, v in raw.get("headers", {}).items()},
         enabled=bool(raw.get("enabled", True)),
         tools=tuple(allow) if allow is not None else None,
+        auth="oauth" if raw.get("auth") == "oauth" else "none",
     )
 
 
@@ -171,6 +175,60 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
     return b
 
 
+_NAME = re.compile(r"[^a-z0-9_-]+")
+
+
+def _user_file() -> dict[str, Any]:
+    path = db.DB_DIR / "mcp.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    data.setdefault("mcpServers", {})
+    return data
+
+
+def _write_user_file(data: dict[str, Any]) -> None:
+    db.DB_DIR.mkdir(parents=True, exist_ok=True)
+    (db.DB_DIR / "mcp.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def server_name(label: str) -> str:
+    """A connector's display name as a config key: "My Server" -> "my-server"."""
+    return _NAME.sub("-", label.strip().lower()).strip("-")[:40] or "connector"
+
+
+def add_server(name: str, url: str, headers: dict[str, str] | None = None, auth: str = "none") -> str:
+    """Adds a remote server (Plugins → Add custom connector) to data/mcp.json."""
+    key = server_name(name)
+    if key in {b.name for b in BUILTINS}:
+        raise ValueError(f"{key} is a built-in connector; pick another name.")
+    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        raise ValueError("Use an https:// address (or http://localhost for a server on this machine).")
+    data = _user_file()
+    data["mcpServers"][key] = {"type": "http", "url": url, **({"headers": headers} if headers else {}), "auth": auth}
+    _write_user_file(data)
+    return key
+
+
+def remove_server(name: str) -> bool:
+    """Removes a user-added server and its sign-in; built-ins are only switched off."""
+    from pos import mcp_auth
+
+    data = _user_file()
+    removed = data["mcpServers"].pop(name, None) is not None
+    if removed:
+        _write_user_file(data)
+        mcp_auth.forget(name)
+    return removed
+
+
+def user_servers() -> dict[str, dict[str, Any]]:
+    """What data/mcp.json holds, headers hidden (they may carry API keys)."""
+    return {k: {"url": v.get("url"), "auth": v.get("auth", "none"), "headers": sorted((v.get("headers") or {}).keys())}
+            for k, v in _user_file()["mcpServers"].items()}
+
+
 def load_configs() -> list[ServerConfig]:
     """Built-ins plus `mcp.json` in the data dir; a user entry replaces a built-in of the same name."""
     configs = {b.name: _expand_builtin(b) for b in BUILTINS}
@@ -197,6 +255,10 @@ def _connection(c: ServerConfig) -> dict[str, Any]:
         conn: dict[str, Any] = {"transport": "streamable_http", "url": c.url}
         if c.headers:
             conn["headers"] = dict(c.headers)
+        if c.auth == "oauth":
+            from pos import mcp_auth
+
+            conn["auth"] = mcp_auth.provider(c.name, c.url)
         return conn
     if not c.command:
         raise ValueError("needs a command or a url")
@@ -278,6 +340,11 @@ class Registry:
         await asyncio.gather(*(self._start_one(s) for s in self._servers.values() if s.config.enabled))
 
     async def _start_one(self, server: _Server) -> None:
+        from pos import mcp_auth
+
+        if server.config.auth == "oauth" and not mcp_auth.signed_in(server.config.name):
+            server.status = "needs sign-in"
+            return
         for wait in (0.0, *RETRY_DELAYS):
             if wait:
                 await asyncio.sleep(wait)
