@@ -11,7 +11,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
 /**
  * One short line under a reply, e.g.
- * "8.3s · 13.1k in · 99% cached · 49 answer + 180 thinking · 27 tok/s".
+ * "8.3s · 13.1k in · 99% cached · 49 out · 180 think · 27 tok/s".
  *
  * Thinking is split out of the output: on a thinking model it is often most
  * of it. "cached" only appears when the provider reports cache use, and
@@ -28,11 +28,8 @@ export function formatUsageLine(usage?: Usage, latency?: Latency): string {
     }
     const thinking = usage.reasoning_tokens ?? 0;
     const answer = usage.output_tokens - thinking;
-    parts.push(
-      thinking > 0
-        ? `${formatTokens(answer)} answer + ${formatTokens(thinking)} thinking`
-        : `${formatTokens(usage.output_tokens)} out`
-    );
+    parts.push(`${formatTokens(answer)} out`);
+    if (thinking > 0) parts.push(`${formatTokens(thinking)} think`);
     if (usage.gen_ms && usage.output_tokens) {
       parts.push(`${Math.round(usage.output_tokens / (usage.gen_ms / 1000))} tok/s`);
     }
