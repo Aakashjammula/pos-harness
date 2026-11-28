@@ -79,3 +79,30 @@ def test_grep_through_a_symlink_to_a_secret_is_dropped(tmp_path):
     raw = "/notes.txt:\n  1: API_KEY=sk-123\n/a.py:\n  2: KEY = 1"
     out = GuardMiddleware(str(tmp_path)).wrap_tool_call(request, lambda r: ToolMessage(raw, tool_call_id="c1"))
     assert "sk-123" not in out.content and "/a.py:" in out.content
+
+
+@pytest.mark.parametrize("tool", ["write_file", "edit_file", "read_file", "delete"])
+def test_pos_data_folder_is_off_limits(tool, tmp_path, monkeypatch):
+    # With the open folder at home (the default root), pos's own data dir is
+    # inside it: writing data/mcp.json there would add a connector that runs
+    # unsandboxed on the next start, and checkpoint.db holds every chat.
+    from pos import db
+
+    data = tmp_path / "pos-harness" / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(db, "DB_DIR", data)
+    guard = GuardMiddleware(str(tmp_path))
+    request = SimpleNamespace(tool_call={"name": tool, "args": {"file_path": "/pos-harness/data/mcp.json"}, "id": "c1"})
+    out = guard.wrap_tool_call(request, lambda r: "fine")
+    assert isinstance(out, ToolMessage) and "Refused" in out.content
+
+
+def test_sandbox_keeps_pos_data_read_only(tmp_path, monkeypatch):
+    from pos import db, sandbox
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(db, "DB_DIR", data)
+    args = sandbox.bwrap_args(str(tmp_path), network=False)
+    i = len(args) - 1 - args[::-1].index(str(data.resolve()))
+    assert args[i - 2] == "--ro-bind" and args.index("--bind") < i

@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 
 START_TIMEOUT = 10.0  # seconds, per server
 CALL_TIMEOUT = 120.0  # seconds, per tool call
+# Waits before a failed start is tried again: in Docker a helper container
+# may still be booting when pos starts (`depends_on` is not readiness).
+RETRY_DELAYS = (2.0, 5.0)
+PING_EVERY = 15.0  # seconds between liveness pings
 NAME_LIMIT = 64
 
 
@@ -45,6 +49,7 @@ class ServerConfig:
     enabled: bool = True
     tools: tuple[str, ...] | None = None  # allowlist of the server's own tool names
     builtin: bool = False
+    cwd: str | None = None  # stdio only: the directory the server runs in
 
 
 BUILTINS = (
@@ -54,8 +59,7 @@ BUILTINS = (
         args=("-y", "@playwright/mcp@latest", "--headless", "--isolated"),
         tools=(
             "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_press_key",
-            "browser_wait_for", "browser_navigate_back", "browser_take_screenshot", "browser_tabs",
-            "browser_close",
+            "browser_wait_for", "browser_navigate_back", "browser_tabs", "browser_close",
         ),
         builtin=True,
     ),
@@ -100,7 +104,19 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
     url = os.environ.get(BUILTIN_URL_ENV.get(b.name, ""), "").strip()
     if url:
         return replace(b, command=None, args=(), env={}, url=url)
-    return replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
+    b = replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
+    if b.name == "playwright":
+        # Its snapshot/screenshot tools write files relative to the server's
+        # cwd -- which would be pos's own checkout (memory/, data/, .env) --
+        # so it runs in a scratch folder of its own. And the browser may not
+        # open pos itself: a web page driving pos's UI could approve its own
+        # tool calls.
+        out = db.DB_DIR / "playwright"
+        out.mkdir(parents=True, exist_ok=True)
+        port = os.environ.get("POS_PORT", "8000")
+        blocked = f"http://localhost:{port};http://127.0.0.1:{port}"
+        b = replace(b, cwd=str(out), args=(*b.args, "--output-dir", str(out), "--blocked-origins", blocked))
+    return b
 
 
 def load_configs() -> list[ServerConfig]:
@@ -129,6 +145,8 @@ def _connection(c: ServerConfig) -> dict[str, Any]:
     if not c.command:
         raise ValueError("needs a command or a url")
     conn = {"transport": "stdio", "command": c.command, "args": list(c.args)}
+    if c.cwd:
+        conn["cwd"] = c.cwd
     if c.env:
         # Only the SDK's safe basics plus what this server was given: never the app's secrets.
         conn["env"] = {**get_default_environment(), **c.env}
@@ -198,17 +216,21 @@ class Registry:
         await asyncio.gather(*(self._start_one(s) for s in self._servers.values() if s.config.enabled))
 
     async def _start_one(self, server: _Server) -> None:
-        ready: asyncio.Future = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(self._hold(server, ready))
-        self._tasks.append(task)
-        try:
-            await asyncio.wait_for(asyncio.shield(ready), START_TIMEOUT)
-            server.status = "running"
-        except asyncio.TimeoutError:
-            server.status = f"failed: no answer within {START_TIMEOUT:g}s"
-            task.cancel()
-        except Exception as e:  # the reason is shown in Settings
-            server.status = f"failed: {_reason(e)}"
+        for wait in (0.0, *RETRY_DELAYS):
+            if wait:
+                await asyncio.sleep(wait)
+            ready: asyncio.Future = asyncio.get_running_loop().create_future()
+            task = asyncio.create_task(self._hold(server, ready))
+            self._tasks.append(task)
+            try:
+                await asyncio.wait_for(asyncio.shield(ready), START_TIMEOUT)
+                server.status = "running"
+                return
+            except asyncio.TimeoutError:
+                server.status = f"failed: no answer within {START_TIMEOUT:g}s"
+                task.cancel()
+            except Exception as e:  # the reason is shown in Settings
+                server.status = f"failed: {_reason(e)}"
         if server.status != "running":
             logger.warning("MCP server %r: %s", server.config.name, server.status)
 
@@ -225,7 +247,14 @@ class Registry:
                 if not ready.done():
                     ready.set_result(None)
                 assert self._stop is not None
-                await self._stop.wait()
+                # A server that dies on its own goes unnoticed until the next
+                # call, so ping it now and then; a failed ping ends the session
+                # and the except below takes its tools out of the prompt.
+                while not self._stop.is_set():
+                    try:
+                        await asyncio.wait_for(self._stop.wait(), PING_EVERY)
+                    except asyncio.TimeoutError:
+                        await asyncio.wait_for(session.send_ping(), START_TIMEOUT)
         except asyncio.CancelledError:
             server.tools = []
             raise
@@ -234,7 +263,9 @@ class Registry:
             if not ready.done():
                 ready.set_exception(e if isinstance(e, Exception) else RuntimeError(repr(e)))
             elif server.status == "running":
+                # Died on its own after starting: its tools leave the prompt.
                 server.status = f"failed: {_reason(e)}"
+                self._build_tools()
 
     async def _shutdown(self) -> None:
         if self._stop is not None:
@@ -331,6 +362,13 @@ class Registry:
     def tools(self) -> list[BaseTool]:
         """Tools of running, enabled servers, sorted by final name."""
         return list(self._tools)
+
+    def snapshot(self) -> tuple[list[BaseTool], dict[str, bool]]:
+        """The tools and which are read-only, read together: a tool list and an
+        approval list taken at different moments could let a writing tool
+        that appeared in between run without asking."""
+        with self._lock:
+            return list(self._tools), dict(self._read_only)
 
     def read_only(self, name: str) -> bool:
         """Whether the server marked this tool `readOnlyHint: true` (anything else asks first)."""

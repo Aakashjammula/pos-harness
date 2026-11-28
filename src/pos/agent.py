@@ -239,10 +239,9 @@ def _must_ask(tool: str, always_allowed: set[str]) -> bool:
     return tool not in always_allowed
 
 
-def _mcp_needs_approval() -> list[str]:
+def _mcp_needs_approval(read_only: dict[str, bool]) -> list[str]:
     """MCP tools that are not marked read-only: they ask like the shell does."""
-    reg = mcp.registry
-    return [t.name for t in reg.tools() if not reg.read_only(t.name)]
+    return [name for name, ro in read_only.items() if not ro]
 
 
 def available_skills() -> list[dict]:
@@ -409,11 +408,13 @@ def build_agent(
     # Shell commands and deletes wait for the user: the run pauses, the UI
     # shows what the agent wants to do, and the user's answer resumes it.
     allowed = always_allow if always_allow is not None else set()
+    # One reading of the connectors for both the tool list and the approvals.
+    mcp_tools, mcp_read_only = mcp.registry.snapshot()
     middleware.append(
         HumanInTheLoopMiddleware(
             interrupt_on={
                 tool: {"allowed_decisions": ["approve", "reject"], "when": lambda _req, t=tool: _must_ask(t, allowed)}
-                for tool in (*NEEDS_APPROVAL, *_mcp_needs_approval())
+                for tool in (*NEEDS_APPROVAL, *_mcp_needs_approval(mcp_read_only))
             }
         )
     )
@@ -435,7 +436,7 @@ def build_agent(
     skills = available_skills()
     tools: list = []
     # Sorted by name inside the registry, so two builds list the same tools.
-    tools.extend(mcp.registry.tools())
+    tools.extend(mcp_tools)
     if skills:
         tools.append(skills_mod.make_skill_tool(SKILLS_DIR))
     # The middleware each append their own instructions (file tools, memory)

@@ -146,6 +146,13 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
         if path.is_dir():
             args += ["--ro-bind", str(path), str(path)]
     args += ["--bind", str(root), str(root)]
+    # pos's own data (chats, connector config) stays read-only even when the
+    # open folder contains it; mounted after the folder so it wins.
+    from pos import db
+
+    data = Path(db.DB_DIR).resolve()
+    if data.is_dir() and (data == root or root in data.parents):
+        args += ["--ro-bind", str(data), str(data)]
     secret_files, secret_dirs = _secrets(root)
     for secret in secret_files:
         args += ["--ro-bind", "/dev/null", str(secret)]

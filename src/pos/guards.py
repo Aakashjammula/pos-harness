@@ -57,6 +57,25 @@ def _resolves_to_secret(root: str | None, path: str) -> bool:
     return is_secret_path(str(real))
 
 
+def _in_data_dir(root: str | None, path: str) -> bool:
+    """Whether `path` lands in pos's own data folder (chats, connector config).
+
+    Only possible when the open folder contains it -- the default root is the
+    home folder. Written there, `mcp.json` would add a connector that runs
+    unsandboxed on the next start.
+    """
+    from pos import db
+
+    if not root:
+        return False
+    try:
+        real = (Path(root) / path.strip().lstrip("/")).resolve()
+        data = Path(db.DB_DIR).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return real == data or data in real.parents
+
+
 def _check(request: Any, root: str | None = None) -> ToolMessage | None:
     call = request.tool_call
     name = call.get("name")
@@ -68,6 +87,8 @@ def _check(request: Any, root: str | None = None) -> ToolMessage | None:
     # can lead to .env.
     if is_secret_path(path) or _resolves_to_secret(root, path):
         return _refusal(request, f"Refused: {path} holds secrets (keys, passwords) and is off limits to tools.")
+    if _in_data_dir(root, path):
+        return _refusal(request, f"Refused: {path} is pos's own data (chats, connector settings) and is off limits.")
     normalized = "/" + path.strip().strip("/")
     if name == "delete" and normalized in ("/", "/."):
         return _refusal(request, "Refused: that would delete the whole folder.")

@@ -106,6 +106,11 @@ def test_http_switch_is_per_server(data_dir, monkeypatch):
 
 
 def test_no_tavily_tool_and_old_chats_still_load(data_dir, monkeypatch):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import app as app_mod
+
+    app_mod.app.state.checkpointer = InMemorySaver()
     import json as _json
 
     from fastapi.testclient import TestClient
@@ -213,8 +218,8 @@ def test_session_persists_between_calls(started):
     assert (text(first), text(second)) == ("1", "2")
 
 
-def get(r: mcp.Registry, name: str):
-    return next(t for t in r.tools() if t.name == f"mcp__fake__{name}")
+def get(r: mcp.Registry, name: str, server: str = "fake"):
+    return next(t for t in r.tools() if t.name == f"mcp__{server}__{name}")
 
 
 def test_slow_call_returns_error_and_is_cancelled(started, monkeypatch):
@@ -232,7 +237,6 @@ def test_killed_server_fails_calls_softly_and_leaves_tools(started):
     assert isinstance(text(out), str) and text(out)
     assert r.statuses()["fake"].startswith("failed")
     assert r.tools() == []
-    # a stale reference still answers with an error, never raises
 
 
 def test_killed_server_async_call_does_not_raise(started):
@@ -359,3 +363,76 @@ def test_active_tools_lists_mcp(started, monkeypatch):
 def test_unstarted_registry_adds_nothing(monkeypatch):
     monkeypatch.setattr(mcp, "registry", mcp.Registry())
     assert not [t for t in agent_mod.active_tools() if t["name"].startswith("mcp__")]
+
+
+# -- final review fixes ------------------------------------------------------
+
+
+def test_playwright_writes_only_in_its_own_folder_and_blocks_pos(data_dir, monkeypatch):
+    # C1: snapshot/screenshot take a filename relative to the server's cwd;
+    # it must not be the repo. I1: the browser must not drive pos's own UI.
+    monkeypatch.delenv("PLAYWRIGHT_MCP_URL", raising=False)
+    monkeypatch.setenv("POS_PORT", "8123")
+    pw = next(c for c in mcp.load_configs() if c.name == "playwright")
+    out = data_dir / "playwright"
+    assert pw.cwd == str(out) and out.is_dir()
+    assert "--output-dir" in pw.args and pw.args[pw.args.index("--output-dir") + 1] == str(out)
+    blocked = pw.args[pw.args.index("--blocked-origins") + 1]
+    assert "http://localhost:8123" in blocked and "http://127.0.0.1:8123" in blocked
+    assert "browser_take_screenshot" not in pw.tools
+
+
+def test_server_runs_in_its_cwd(started, tmp_path):
+    r = started(fake(cwd=str(tmp_path)))
+    assert text(get(r, "cwd").invoke({})) == str(tmp_path)
+
+
+def test_failed_start_is_retried(started, tmp_path, monkeypatch):
+    # I3: in Docker a helper container may not be ready yet when pos starts.
+    flag = tmp_path / "attempts"
+    monkeypatch.setattr(mcp, "RETRY_DELAYS", (0.1, 0.1))
+    r = started(fake("flaky", "--fail-first", str(flag)))
+    assert r.statuses()["flaky"] == "running"
+
+
+def test_dead_session_drops_its_tools_without_a_call(started, monkeypatch):
+    # I3: a server that dies on its own (not during a call) must leave the prompt.
+    monkeypatch.setattr(mcp, "PING_EVERY", 0.2)
+    import os
+    import signal
+    import time
+
+    r = started(fake("a"), fake("b"))
+    os.kill(int(text(get(r, "pid", "a").invoke({}))), signal.SIGKILL)
+    for _ in range(50):
+        if not any(t.name.startswith("mcp__a__") for t in r.tools()):
+            break
+        time.sleep(0.1)
+    assert not any(t.name.startswith("mcp__a__") for t in r.tools())
+    assert r.statuses()["a"].startswith("failed")
+    assert any(t.name.startswith("mcp__b__") for t in r.tools())
+
+
+def test_names_are_capped_and_collisions_numbered(started):
+    long = "s" * 70
+    r = started(fake(long), fake(long[:60] + "x" * 10))
+    names = [t.name for t in r.tools()]
+    assert all(len(n) <= mcp.NAME_LIMIT for n in names)
+    assert len(names) == len(set(names))
+
+
+def test_snapshot_gives_tools_and_their_approval_together(started):
+    r = started(fake())
+    tools, read_only = r.snapshot()
+    assert {t.name for t in tools} == set(read_only)
+    assert read_only["mcp__fake__echo"] is True and read_only["mcp__fake__write_note"] is False
+
+
+def test_tools_route_shows_server_status(started, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from pos import app as app_mod
+
+    monkeypatch.setattr(mcp, "registry", started(fake()))
+    body = TestClient(app_mod.app).get("/tools", headers={"host": "localhost:8000"}).json()
+    assert body["mcp"] == {"fake": "running"}

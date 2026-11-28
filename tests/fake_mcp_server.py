@@ -14,6 +14,13 @@ from mcp.types import ToolAnnotations
 if "--sleep" in sys.argv:
     time.sleep(float(sys.argv[sys.argv.index("--sleep") + 1]))
 
+if "--fail-first" in sys.argv:
+    # Exits on the first start only, like a helper container not ready yet.
+    flag = sys.argv[sys.argv.index("--fail-first") + 1]
+    if not os.path.exists(flag):
+        open(flag, "w").close()
+        sys.exit(1)
+
 server = FastMCP("fake")
 _count = 0
 
@@ -67,6 +74,18 @@ def getenv(name: str) -> str:
 def boom() -> str:
     """Always fails (an isError result)."""
     raise ValueError("kaboom")
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def pid() -> int:
+    """This server's process id."""
+    return os.getpid()
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def cwd() -> str:
+    """The directory this server runs in."""
+    return os.getcwd()
 
 
 if __name__ == "__main__":

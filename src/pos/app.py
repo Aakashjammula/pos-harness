@@ -982,6 +982,8 @@ def list_tools():
         "model": config.MODEL_NAME,
         # Shown as a warning banner when shell commands aren't sandboxed.
         "sandbox": {**dataclasses.asdict(sandbox.status()), "required": config.REQUIRE_SANDBOX},
+        # Each connector's state ("running", "failed: <why>", "disabled").
+        "mcp": mcp.registry.statuses(),
     }
 
 
