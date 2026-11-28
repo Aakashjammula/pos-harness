@@ -66,3 +66,25 @@ def test_normal_files_pass_through():
 def test_grep_drops_matches_inside_secret_files():
     raw = "/src/app.py:3: KEY = load()\n/.env:1: KEY=sk-123\n/a/.env.local:2: KEY=x"
     assert run("grep", {"pattern": "KEY"}, result=raw) == "/src/app.py:3: KEY = load()"
+
+
+def test_grep_content_mode_drops_secret_files_lines():
+    raw = "/.env:\n  1: API_KEY=sk-123\n/a.py:\n  2: x = 1\n/sub/.env.local:\n  3: T=t"
+    assert run("grep", {"pattern": "."}, result=raw) == "/a.py:\n  2: x = 1"
+
+
+def test_symlink_to_a_secret_is_refused(tmp_path):
+    (tmp_path / ".env").write_text("API_KEY=sk-123\n")
+    (tmp_path / "notes.txt").symlink_to(tmp_path / ".env")
+    request = SimpleNamespace(tool_call={"name": "read_file", "args": {"file_path": "/notes.txt"}, "id": "c1"})
+    out = GuardMiddleware(str(tmp_path)).wrap_tool_call(request, lambda r: ToolMessage("API_KEY=sk-123", tool_call_id="c1"))
+    assert "secret" in out.content.lower()
+
+
+def test_grep_through_a_symlink_to_a_secret_is_dropped(tmp_path):
+    (tmp_path / ".env").write_text("API_KEY=sk-123\n")
+    (tmp_path / "notes.txt").symlink_to(tmp_path / ".env")
+    request = SimpleNamespace(tool_call={"name": "grep", "args": {"pattern": "KEY"}, "id": "c1"})
+    raw = "/notes.txt:\n  1: API_KEY=sk-123\n/a.py:\n  2: KEY = 1"
+    out = GuardMiddleware(str(tmp_path)).wrap_tool_call(request, lambda r: ToolMessage(raw, tool_call_id="c1"))
+    assert "sk-123" not in out.content and "/a.py:" in out.content

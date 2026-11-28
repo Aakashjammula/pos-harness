@@ -391,7 +391,7 @@ def build_agent(
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
         # After path rewriting, so it judges the tool paths the backend will use.
-        GuardMiddleware(),
+        GuardMiddleware(folder),
         FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT),
     ]
     if SKILLS_DIR.is_dir():
