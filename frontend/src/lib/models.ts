@@ -16,6 +16,11 @@ export interface ModelInfo {
   context_window: number | null;
   max_output: number | null;
   reasoning: boolean;
+  /** The thinking levels it offers, in its provider's words ("off"/"on",
+   * "low".."high"); empty when there is nothing to choose. */
+  thinking: string[];
+  /** The level it uses when not told, or null if unknown. */
+  thinking_default: string | null;
   /** False when neither the catalogue nor .env knew this model -- its rates
    * are zero, so costs will read $0.0000. */
   known: boolean;

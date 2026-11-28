@@ -23,12 +23,15 @@ import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 import { ApprovalCard } from "@/components/ApprovalCard";
 
-const LEVELS = ["Low", "Medium", "High"];
+/** "minimal" -> "Minimal": the picker's label for a provider's level. */
+const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
 
 export default function Home() {
   const session = useChatSession();
   const workspace = useWorkspaceFolder();
-  const [level, setLevel] = useState(LEVELS[2]);
+  // The level last picked. Shown only while the selected model has it; any
+  // other model gets its own default (see `levels` below).
+  const [level, setLevel] = useState("");
   const [showSettings, setShowSettings] = useState(false);
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   // The chat awaiting a delete confirmation; null when no dialog is open.
@@ -43,6 +46,13 @@ export default function Home() {
   // from the backend's .env; everything else is looked up there.
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [model, setModel] = useState("");
+  // The selected model's own thinking levels (Spark: Off/On; gpt-5:
+  // Minimal..High; gpt-4.1: none, so no picker). A level picked under
+  // another model falls back to this one's default instead of being sent.
+  const selected = models.find((m) => m.name === model);
+  const levels = (selected?.thinking ?? []).map(levelLabel);
+  const fallbackLevel = selected?.thinking_default ?? selected?.thinking?.[0] ?? "";
+  const effectiveLevel = levels.includes(level) ? level : fallbackLevel ? levelLabel(fallbackLevel) : "";
   // Set when the backend has no usable provider credentials.
   const [configError, setConfigError] = useState<string | null>(null);
   // Shown when the agent's shell commands can't be sandboxed here.
@@ -120,8 +130,8 @@ export default function Home() {
 
   const handleSendText = useCallback(
     (text: string) =>
-      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: level, model }),
-    [session, workspace.folderPath, level, model]
+      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: effectiveLevel, model }),
+    [session, workspace.folderPath, effectiveLevel, model]
   );
 
   // Opening a past chat also switches to the folder it belongs to -- otherwise
@@ -228,8 +238,8 @@ export default function Home() {
           models={models}
           model={model}
           onModelChange={setModel}
-          levels={LEVELS}
-          level={level}
+          levels={levels}
+          level={effectiveLevel}
           onLevelChange={setLevel}
           onBack={() => setShowSettings(false)}
         />
@@ -248,8 +258,8 @@ export default function Home() {
           model={model}
           models={models.filter((m) => !m.error).map((m) => m.name)}
           onModelChange={setModel}
-          levels={LEVELS}
-          level={level}
+          levels={levels}
+          level={effectiveLevel}
           onLevelChange={setLevel}
           folderName={workspace.folderName}
           folderPath={workspace.folderPath}
@@ -276,7 +286,7 @@ export default function Home() {
                 onAnswer={(decision, always) =>
                   session.sendText("", {
                     folder: workspace.folderPath,
-                    reasoningEffort: level,
+                    reasoningEffort: effectiveLevel,
                     model,
                     resume: { decision, always },
                   })

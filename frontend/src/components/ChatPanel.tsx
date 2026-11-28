@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine } from "@/lib/types";
-import { formatUsageLine } from "@/lib/format";
+import { formatUsageDetail, formatUsageLine } from "@/lib/format";
 import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
 import { FolderIcon } from "./icons";
@@ -448,7 +448,7 @@ export function ChatPanel({
                     <div
                       className={`-mt-2.5 mb-4 font-mono text-[11px] text-text-faint ${isYou ? "text-right" : ""}`}
                     >
-                      {statsLine}
+                      <span title={formatUsageDetail(line.usage, line.latency)}>{statsLine}</span>
                       {line.usage?.snapshot && onUndo && !replying && !readOnly && (
                         <>
                           {" · "}
@@ -643,7 +643,9 @@ export function ChatPanel({
               ) : (
                 <span className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-text">{model}</span>
               )}
-              <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
+              {levels.length > 0 && (
+                <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
+              )}
               <ContextMeter used={contextUsed} window={contextWindow} costUsd={chatCostUsd} />
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where

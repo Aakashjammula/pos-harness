@@ -66,6 +66,10 @@ class ModelInfo:
         long_threshold: Where the second tier starts. None when there is
             only one tier.
         reasoning: Whether it accepts a reasoning effort.
+        thinking: The thinking levels it offers, in the provider's own
+            words ("off"/"on" for LM Studio, "low".."high" for OpenAI).
+            Empty when there is nothing to choose.
+        thinking_default: The level it uses when not told; None if unknown.
     """
 
     name: str
@@ -75,6 +79,43 @@ class ModelInfo:
     long: Rates | None = None
     long_threshold: int | None = None
     reasoning: bool = False
+    thinking: tuple[str, ...] = ()
+    thinking_default: str | None = None
+
+
+def _effort_levels(entry: dict[str, Any]) -> tuple[tuple[str, ...], str | None]:
+    """A models.dev entry's effort levels and the one OpenAI defaults to.
+
+    Only the "effort" kind: other kinds (a token budget) aren't offered.
+    """
+    for option in entry.get("reasoning_options") or []:
+        if option.get("type") == "effort" and option.get("values"):
+            values = tuple(str(v) for v in option["values"])
+            return values, "medium" if "medium" in values else values[len(values) // 2]
+    return (), None
+
+
+def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | None:
+    """What to send as `reasoning_effort` for the level the user chose.
+
+    None means "send nothing": the model's own default. That is also the
+    answer for a level this model doesn't have -- one saved while another
+    model was picked -- rather than a value the provider would reject or,
+    like LM Studio, quietly treat as something else.
+
+    Args:
+        provider: The model's provider, e.g. "lmstudio".
+        info: What is known about the model (its `thinking` levels).
+        chosen: The level from the picker.
+    """
+    level = (chosen or "").lower()
+    if level not in info.thinking:
+        return None
+    if provider == "lmstudio":
+        # LM Studio takes OpenAI's effort words: "none" is off, and "on" is
+        # what it does unasked (any other word logs a warning and means on).
+        return "none" if level == "off" else None
+    return level
 
 
 def _fetch() -> dict[str, Any] | None:
@@ -182,6 +223,7 @@ def lookup(provider: str, name: str) -> ModelInfo:
 
     limit = entry.get("limit") or {}
     cost = entry.get("cost") or {}
+    levels, level_default = _effort_levels(entry)
     short = _rates(cost)
 
     # A second tier appears once the prompt passes a size, which is how the
@@ -201,6 +243,8 @@ def lookup(provider: str, name: str) -> ModelInfo:
         long=long_rates,
         long_threshold=threshold,
         reasoning=bool(entry.get("reasoning")),
+        thinking=levels,
+        thinking_default=level_default,
     )
 
 
@@ -285,14 +329,22 @@ def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
 _FREE = Rates(input=0.0, cached=0.0, cache_write=0.0, output=0.0)
 
 
+def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+    request = urllib.request.Request(f"{host}{path}", headers={"User-Agent": "pos-harness"})
+    with urllib.request.urlopen(request, timeout=5) as response:
+        return json.loads(response.read())
+
+
 def lmstudio_info(name: str) -> ModelInfo:
     """What LM Studio itself says about one of its models.
 
     A local model is in no catalogue -- it is whatever file the user
     downloaded -- so the server running it is the only source. Its native
-    REST API (`/api/v0/models`, beside the OpenAI-compatible `/v1`) reports
-    both the context length the model is loaded with and the most it
-    supports; the loaded one is what a conversation actually has to fit in.
+    REST API (`/api/v1/models`) reports the context length the model is
+    loaded with (what a conversation actually has to fit in) and its
+    thinking options, e.g. `{"allowed_options": ["off", "on"]}`. Older LM
+    Studio only has `/api/v0/models`, which gives the context but nothing
+    about thinking.
 
     Not cached: the user can reload a model with a different context length
     at any time, and the call is local and near-instant.
@@ -309,19 +361,32 @@ def lmstudio_info(name: str) -> ModelInfo:
         return info
     # base_url ends in /v1; the native API lives at the same host.
     host = config.LMSTUDIO_BASE_URL.rstrip("/").removesuffix("/v1")
-    request = urllib.request.Request(f"{host}/api/v0/models", headers={"User-Agent": "pos-harness"})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            payload = json.loads(response.read())
+        payload = _lmstudio_get(host, "/api/v1/models")
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        payload = None
+    if payload is not None:
+        entry = next((m for m in payload.get("models") or [] if m.get("key") == name), None)
+        if entry is None:
+            return info
+        loaded = next((i.get("config") or {} for i in entry.get("loaded_instances") or []), {})
+        thinking = (entry.get("capabilities") or {}).get("reasoning") or {}
+        return dataclasses.replace(
+            info,
+            context_window=loaded.get("context_length") or entry.get("max_context_length"),
+            reasoning=bool(thinking),
+            thinking=tuple(str(o) for o in thinking.get("allowed_options") or ()),
+            thinking_default=thinking.get("default"),
+        )
+
+    try:
+        payload = _lmstudio_get(host, "/api/v0/models")
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         logger.warning("Could not ask LM Studio about %s: %s", name, e)
         return info
-
     entry = next((m for m in payload.get("data", []) if m.get("id") == name), None)
     if entry is None:
         return info
-    # Not `reasoning`: LM Studio's capabilities list only says "tool_use".
-    # (build_model still passes reasoning_effort through; LM Studio honors it.)
     return dataclasses.replace(
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),

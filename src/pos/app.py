@@ -105,7 +105,7 @@ class ChatBody(BaseModel):
     resume: ResumeBody | None = None
     thread_id: str | None = None
     folder: str | None = None
-    reasoning_effort: str = "medium"
+    reasoning_effort: str = ""  # a level from /models; "" = the model's own default
     model: str | None = None
 
 
@@ -517,12 +517,14 @@ async def chat_stream(body: ChatBody):
                     model_name=body.model,
                     cache_key=thread_id,
                     always_allow=always_allowed,
-                    # LM Studio only for now: OpenAI/Azure never received it
-                    # (the stream_events kwarg below is ignored), and a model
-                    # without reasoning would reject it.
-                    reasoning_effort=body.reasoning_effort.lower()
-                    if config.split_model(model_spec)[0] == "lmstudio"
-                    else None,
+                    # Only a level this model has, in its provider's words; a
+                    # model without thinking, or a level saved under another
+                    # model, gets nothing and so its own default.
+                    reasoning_effort=models_mod.effort_to_send(
+                        config.split_model(model_spec)[0],
+                        await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec)),
+                        body.reasoning_effort,
+                    ),
                 )
             except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
                 yield _sse("error", {"message": errors.explain(e, model_spec)})
@@ -1012,6 +1014,9 @@ def list_models():
             "context_window": plan.context_window,
             "max_output": info.max_output,
             "reasoning": info.reasoning,
+            # The levels the picker may offer, and which to preselect.
+            "thinking": list(info.thinking),
+            "thinking_default": info.thinking_default,
             "known": plan.known,
             "rates": {
                 "short": dataclasses.asdict(plan.short),

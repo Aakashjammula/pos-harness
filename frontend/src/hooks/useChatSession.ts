@@ -118,7 +118,7 @@ export function useChatSession() {
           message: value,
           thread_id: threadIdRef.current,
           folder: options.folder ?? null,
-          reasoning_effort: options.reasoningEffort ?? "medium",
+          reasoning_effort: options.reasoningEffort ?? "",
           model: options.model ?? null,
           ...(options.resume ? { resume: options.resume } : {}),
         },
@@ -282,7 +282,12 @@ export function useChatSession() {
                 reasoning_effort: turn.reasoning_effort ?? undefined,
                 // The API returns these beside `usage`, not inside it; the
                 // trace view reads them off usage, so fold them in here.
-                tool_calls: turn.tool_calls ?? undefined,
+                // A turn that paused for approval never ran the calls it
+                // has no result for -- they were asked, as onDone marks them.
+                tool_calls:
+                  turn.finish_reason === "approval"
+                    ? turn.tool_calls?.map((c) => (c.result == null ? { ...c, awaiting: true } : c))
+                    : (turn.tool_calls ?? undefined),
               }
             : undefined,
           latency: latencyOf(turn.usage),
