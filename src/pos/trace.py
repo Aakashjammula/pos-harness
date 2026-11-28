@@ -99,6 +99,14 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
 
     input_tokens = output_tokens = total_tokens = 0
     cache_read = cache_creation = reasoning_tokens = 0
+    # Priced per round: a long-context tier applies to one request's input,
+    # so summing a turn's rounds first billed a 5-round turn of small
+    # prompts as if it were one huge prompt.
+    cost = 0.0
+    # Prices are per provider, so they follow the configured spec, not the
+    # model id the reply reported -- the same model costs differently on
+    # Azure and on OpenAI.
+    spec = model_spec or config.MODEL_NAME
     rounds: list[dict] = []
     for index, msg in enumerate(ai_messages):
         usage = msg.usage_metadata or {}
@@ -116,6 +124,13 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
         # rate, and the thinking itself is stripped from the reply. So this
         # is recorded for visibility only -- cost_usd below must not add it.
         reasoning_tokens += out_details.get("reasoning") or 0
+        cost += pricing.cost_usd(
+            spec,
+            round_input,
+            usage.get("output_tokens") or 0,
+            details.get("cache_read") or 0,
+            details.get("cache_creation") or 0,
+        )
 
         # How much bigger this round's prompt was than the last one's. On the
         # first round there is nothing to compare against: its input is the
@@ -161,11 +176,6 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
     # stands. A turn with 11 rounds bills ~121k while the thread is ~17k.
     context_tokens = (final.usage_metadata or {}).get("input_tokens") or 0 if final else 0
 
-    # Prices are per provider, so they follow the configured spec, not the
-    # model id the reply reported -- the same model costs differently on
-    # Azure and on OpenAI.
-    spec = model_spec or config.MODEL_NAME
-
     # A round's tool calls are paid for by the *next* round, which is the one
     # that has to carry their results. One tool in a round gets the whole
     # delta exactly; several share it, split by result size.
@@ -203,9 +213,7 @@ def build_trace(new_messages: list[Any], reasoning_effort: str, model_spec: str 
             "cache_creation": cache_creation,
             "reasoning_tokens": reasoning_tokens,
             "context_tokens": context_tokens,
-            "cost_usd": pricing.cost_usd(
-                spec, input_tokens, output_tokens, cache_read, cache_creation
-            ),
+            "cost_usd": cost,
             # The model's own limit, to compare `context_tokens` against.
             # `model` here is the versioned id the reply reported; the
             # catalogue lookup strips the date to find it.

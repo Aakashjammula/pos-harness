@@ -1,0 +1,39 @@
+"""A turn's cost is the sum of its rounds, each priced on its own input."""
+
+from __future__ import annotations
+
+import pytest
+from langchain_core.messages import AIMessage
+
+from pos import models, pricing, trace
+
+
+@pytest.fixture
+def tiered(monkeypatch: pytest.MonkeyPatch):
+    # $1/M input below 1,000 tokens per call, $10/M at or above; output free.
+    plan = pricing.Plan(
+        short=models.Rates(input=1.0, cached=0.0, cache_write=0.0, output=0.0),
+        long=models.Rates(input=10.0, cached=0.0, cache_write=0.0, output=0.0),
+        long_threshold=1000,
+        context_window=None,
+        known=True,
+    )
+    monkeypatch.setattr(pricing, "plan_for", lambda *a, **k: plan)
+
+
+def round_(input_tokens: int) -> AIMessage:
+    return AIMessage(
+        "",
+        usage_metadata={"input_tokens": input_tokens, "output_tokens": 0, "total_tokens": input_tokens},
+    )
+
+
+def test_rounds_under_the_threshold_are_not_billed_as_long_context(tiered):
+    payload = trace.build_trace([round_(800), round_(900)], reasoning_effort="low", model_spec="openai:x")
+    # 1,700 tokens at the short rate -- not at the long rate because the sum passed 1,000.
+    assert payload["usage"]["cost_usd"] == pytest.approx(1700 * 1.0 / 1_000_000)
+
+
+def test_a_round_over_the_threshold_is_billed_long(tiered):
+    payload = trace.build_trace([round_(800), round_(1200)], reasoning_effort="low", model_spec="openai:x")
+    assert payload["usage"]["cost_usd"] == pytest.approx((800 * 1.0 + 1200 * 10.0) / 1_000_000)
