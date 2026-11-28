@@ -233,16 +233,6 @@ export default function Home() {
       />
       {showTrace ? (
         <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
-      ) : showSettings ? (
-        <SettingsPage
-          models={models}
-          model={model}
-          onModelChange={setModel}
-          levels={levels}
-          level={effectiveLevel}
-          onLevelChange={setLevel}
-          onBack={() => setShowSettings(false)}
-        />
       ) : (
         <ChatPanel
           lines={session.lines}
@@ -308,6 +298,17 @@ export default function Home() {
               />
             ) : null
           }
+        />
+      )}
+      {showSettings && (
+        <SettingsPage
+          models={models}
+          model={model}
+          onModelChange={setModel}
+          levels={levels}
+          level={effectiveLevel}
+          onLevelChange={setLevel}
+          onBack={() => setShowSettings(false)}
         />
       )}
       {showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (

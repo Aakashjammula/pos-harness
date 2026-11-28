@@ -1,6 +1,8 @@
 "use client";
 
+import { useEffect, useMemo, useState } from "react";
 import type { ModelInfo } from "@/lib/models";
+import { fetchTools, type SandboxInfo, type SkillInfo, type ToolInfo } from "@/lib/tools";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph } from "./ToolGraph";
@@ -16,120 +18,260 @@ interface SettingsPageProps {
   onBack: () => void;
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+type Tab = "general" | "usage" | "prompt" | "safety" | "plugins" | "tools";
+
+const NAV: (Tab | "-")[] = ["general", "usage", "-", "prompt", "safety", "-", "plugins", "tools"];
+const LABELS: Record<Tab, string> = {
+  general: "General",
+  usage: "Usage",
+  prompt: "System prompt",
+  safety: "Safety",
+  plugins: "Plugins",
+  tools: "Tools",
+};
+
+/** One labelled line of a settings panel: label (and hint) left, control right. */
+function Row({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between gap-3">
-      <span className="text-text-faint">{label}</span>
-      <span className="font-mono text-[11.5px] text-text-muted">{value}</span>
+    <div className="flex items-center justify-between gap-4 border-b border-border py-3 last:border-b-0">
+      <div className="grid gap-0.5">
+        <span className="text-[13.5px] text-text">{label}</span>
+        {hint && <span className="text-[12px] text-text-faint">{hint}</span>}
+      </div>
+      <div className="shrink-0 text-[13px] text-text-muted">{children}</div>
     </div>
   );
 }
 
-function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
-  return (
-    <section className="grid gap-3 rounded-xl border border-border p-4">
-      <div className="grid gap-0.5">
-        <h3 className="m-0 text-[14px] font-semibold text-text">{title}</h3>
-        {description && <p className="m-0 text-[12.5px] text-text-muted">{description}</p>}
-      </div>
-      {children}
-    </section>
-  );
+function Heading({ children }: { children: React.ReactNode }) {
+  return <h3 className="m-0 mb-1 text-[14px] font-semibold text-text">{children}</h3>;
 }
 
-/**
- * Provider keys, tools, and accounts all lived here, backed by the server.
- * They're gone along with the backend that served them (it's being rebuilt
- * from scratch -- see the UI/backend replan). What's left is the one thing
- * that's purely local: your default model and reasoning level.
- */
-export function SettingsPage({
-  models,
-  model,
-  onModelChange,
-  levels,
-  level,
-  onLevelChange,
-  onBack,
-}: SettingsPageProps) {
-  const selected = models.find((m) => m.name === model);
-  return (
-    <div className="flex h-screen flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-3.5 border-b border-border px-6 py-3.5">
-        <button
-          type="button"
-          onClick={onBack}
-          className="rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-text-muted hover:bg-surface-sunken hover:text-text"
-        >
-          ← Back
-        </button>
-        <div className="text-[14.5px] font-semibold">Settings</div>
-      </div>
+/** Settings as a window over the chat, menu on the left (like claude.ai). */
+export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onBack }: SettingsPageProps) {
+  const [tab, setTab] = useState<Tab>("general");
+  const [query, setQuery] = useState("");
+  const [data, setData] = useState<{ tools: ToolInfo[]; skills: SkillInfo[]; sandbox?: SandboxInfo; mcp?: Record<string, string> } | null>(null);
 
-      <div className="flex-1 overflow-y-auto px-6 pt-5 pb-10">
-        <div className="grid max-w-[620px] gap-4">
-          <Section
-            title="Model"
-            description="Names come from POS_MODELS in the backend's .env, each able to name its own provider. Rates and limits are looked up."
-          >
-            {models.filter((m) => !m.error).length > 1 ? (
-              <Dropdown
-                value={model}
-                options={models.filter((m) => !m.error).map((m) => m.name)}
-                onChange={onModelChange}
-                triggerClassName="text-text"
-              />
-            ) : (
-              <span className="text-[13px] font-medium text-text">{model || "—"}</span>
+  useEffect(() => {
+    fetchTools().then(setData).catch(() => setData(null));
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onBack();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onBack]);
+
+  const shown = NAV.filter((t) => t === "-" || !query || LABELS[t].toLowerCase().includes(query.toLowerCase()));
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-6" onClick={onBack}>
+      <div
+        className="flex h-[min(760px,92vh)] w-[min(1020px,96vw)] flex-col overflow-hidden rounded-xl border border-border bg-bg shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
+          <div className="text-[14.5px] font-semibold">Settings</div>
+          <button type="button" onClick={onBack} aria-label="Close" className="rounded-md px-2 py-1 text-text-muted hover:bg-surface-sunken hover:text-text">
+            ✕
+          </button>
+        </div>
+        <div className="flex min-h-0 flex-1">
+          <nav className="flex w-[200px] shrink-0 flex-col gap-0.5 border-r border-border p-3">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search"
+              className="mb-2 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-[13px] text-text outline-none placeholder:text-text-faint"
+            />
+            {shown.map((t, i) =>
+              t === "-" ? (
+                <div key={`sep-${i}`} className="mx-2 my-2 border-t border-border" />
+              ) : (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTab(t)}
+                  className={`rounded-lg px-2.5 py-1.5 text-left text-[13.5px] ${
+                    tab === t ? "bg-surface-sunken font-medium text-text" : "text-text-muted hover:bg-surface-sunken hover:text-text"
+                  }`}
+                >
+                  {LABELS[t]}
+                </button>
+              )
             )}
-            {models.some((m) => m.error) && (
-              <ul className="m-0 grid list-none gap-1 p-0 text-[11.5px] text-text-faint">
-                {models
-                  .filter((m) => m.error)
-                  .map((m) => (
-                    <li key={m.name}>{m.error}</li>
-                  ))}
-              </ul>
+          </nav>
+          <div className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
+            {tab === "general" && (
+              <General models={models} model={model} onModelChange={onModelChange} levels={levels} level={level} onLevelChange={onLevelChange} />
             )}
-            {selected && (
-              <div className="grid gap-1 text-[12px]">
-                <Row label="context window" value={selected.context_window?.toLocaleString() ?? "unknown"} />
-                <Row label="max output" value={selected.max_output?.toLocaleString() ?? "unknown"} />
-                <Row label="input / 1M" value={`$${selected.rates.short.input}`} />
-                <Row label="output / 1M" value={`$${selected.rates.short.output}`} />
-                <Row label="cached input / 1M" value={`$${selected.rates.short.cached}`} />
-                {selected.rates.long_threshold && (
-                  <Row
-                    label={`above ${selected.rates.long_threshold.toLocaleString()} tokens`}
-                    value={`$${selected.rates.long.input} in / $${selected.rates.long.output} out`}
-                  />
-                )}
-                {!selected.known && (
-                  <p className="m-0 text-[11.5px] text-danger">
-                    No rates found for this name, so costs will show as $0. Set the prices in .env, or use
-                    the model&apos;s own name as the deployment name.
-                  </p>
-                )}
-              </div>
+            {tab === "usage" && (
+              <>
+                <Heading>Usage</Heading>
+                <p className="mt-0 text-[12.5px] text-text-faint">Tokens, cost and activity, from your own stored chats.</p>
+                <UsageDashboard />
+              </>
             )}
-          </Section>
-          <Section title="Reasoning level" description="How much the model thinks before answering.">
-            <Dropdown value={level} options={levels} onChange={onLevelChange} triggerClassName="text-text" />
-          </Section>
-          <Section title="Usage" description="Tokens, cost and activity, from your own stored chats.">
-            <UsageDashboard />
-          </Section>
-          <Section
-            title="System prompt"
-            description="The instructions the agent starts every chat with. Edit it in backend/src/pos/prompt.py."
-          >
-            <SystemPromptView />
-          </Section>
-          <Section title="Tools" description="What the agent can currently do. Keys are set in the backend's .env.">
-            <ToolGraph />
-          </Section>
+            {tab === "prompt" && (
+              <>
+                <Heading>System prompt</Heading>
+                <p className="mt-0 text-[12.5px] text-text-faint">What every chat starts with. Edit it in src/pos/prompt.py.</p>
+                <SystemPromptView />
+              </>
+            )}
+            {tab === "safety" && <Safety sandbox={data?.sandbox} />}
+            {tab === "plugins" && <Plugins data={data} />}
+            {tab === "tools" && (
+              <>
+                <Heading>Tools</Heading>
+                <p className="mt-0 text-[12.5px] text-text-faint">Everything the agent can call right now.</p>
+                <ToolGraph />
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+function General({ models, model, onModelChange, levels, level, onLevelChange }: Omit<SettingsPageProps, "onBack">) {
+  const usable = models.filter((m) => !m.error);
+  const selected = models.find((m) => m.name === model);
+  return (
+    <>
+      <Heading>Model</Heading>
+      <Row label="Default model">
+        {usable.length > 1 ? (
+          <Dropdown value={model} options={usable.map((m) => m.name)} onChange={onModelChange} triggerClassName="text-text" />
+        ) : (
+          model || "—"
+        )}
+      </Row>
+      {levels.length > 0 && (
+        <Row label="Thinking" hint="Only the levels this model has.">
+          <Dropdown value={level} options={levels} onChange={onLevelChange} triggerClassName="text-text" />
+        </Row>
+      )}
+      {selected && (
+        <>
+          <Row label="Context window">{selected.context_window?.toLocaleString() ?? "unknown"}</Row>
+          <Row label="Price per 1M tokens" hint={selected.known ? undefined : "No rates found: costs show as $0."}>
+            ${selected.rates.short.input} in · ${selected.rates.short.output} out · ${selected.rates.short.cached} cached
+          </Row>
+        </>
+      )}
+      {models.some((m) => m.error) && (
+        <ul className="mt-3 grid list-none gap-1 p-0 text-[12px] text-text-faint">
+          {models.filter((m) => m.error).map((m) => (
+            <li key={m.name}>{m.error}</li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
+  return (
+    <>
+      <Heading>Safety</Heading>
+      <Row label="Shell sandbox" hint={sandbox && !sandbox.ok ? sandbox.reason : "Only the open folder is writable; secrets and other folders are hidden."}>
+        {sandbox ? (sandbox.ok ? "On (bubblewrap)" : sandbox.required ? "Off — commands refused" : "Off — every command asks") : "—"}
+      </Row>
+      <Row label="Asks before" hint="'Always allow in this chat' skips the question for that chat.">
+        shell commands, deletes, browser actions
+      </Row>
+      <Row label="Never reachable" hint="For file tools and shell commands alike.">
+        .env, keys, ~/.ssh, pos&apos;s own data
+      </Row>
+    </>
+  );
+}
+
+type Filter = "all" | "connectors" | "skills";
+
+function Plugins({ data }: { data: { tools: ToolInfo[]; skills: SkillInfo[]; mcp?: Record<string, string> } | null }) {
+  const [filter, setFilter] = useState<Filter>("all");
+  const [q, setQ] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+
+  const connectors = useMemo(() => {
+    const byServer = new Map<string, ToolInfo[]>();
+    for (const t of data?.tools ?? []) {
+      if (t.source.startsWith("mcp:")) {
+        const s = t.source.slice(4);
+        byServer.set(s, [...(byServer.get(s) ?? []), t]);
+      }
+    }
+    const names = new Set([...Object.keys(data?.mcp ?? {}), ...byServer.keys()]);
+    return [...names].sort().map((name) => ({ name, status: data?.mcp?.[name] ?? "running", tools: byServer.get(name) ?? [] }));
+  }, [data]);
+
+  const match = (s: string) => !q || s.toLowerCase().includes(q.toLowerCase());
+  const showConnectors = filter !== "skills" ? connectors.filter((c) => match(c.name)) : [];
+  const showSkills = filter !== "connectors" ? (data?.skills ?? []).filter((s) => match(s.name) || match(s.description)) : [];
+
+  return (
+    <>
+      <div className="mb-3 flex items-center gap-2">
+        <input
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Search"
+          className="min-w-0 flex-1 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-[13px] text-text outline-none placeholder:text-text-faint"
+        />
+        <div className="flex rounded-lg border border-border p-0.5">
+          {(["all", "connectors", "skills"] as Filter[]).map((f) => (
+            <button
+              key={f}
+              type="button"
+              onClick={() => setFilter(f)}
+              className={`rounded-md px-2.5 py-1 text-[12.5px] capitalize ${filter === f ? "bg-surface-sunken text-text" : "text-text-muted hover:text-text"}`}
+            >
+              {f}
+            </button>
+          ))}
+        </div>
+      </div>
+      {!data && <p className="text-[13px] text-text-faint">Loading…</p>}
+      {showConnectors.length > 0 && <Heading>Connectors</Heading>}
+      {showConnectors.map((c) => {
+        const ok = c.status === "running";
+        return (
+          <div key={c.name} className="border-b border-border py-3">
+            <button type="button" onClick={() => setOpen(open === c.name ? null : c.name)} className="flex w-full items-center justify-between gap-3 text-left">
+              <div className="grid gap-0.5">
+                <span className="text-[13.5px] font-medium text-text">{c.name}</span>
+                <span className="text-[12px] text-text-faint">
+                  Connector · {ok ? `${c.tools.length} tool${c.tools.length === 1 ? "" : "s"}` : c.status}
+                </span>
+              </div>
+              <span className={`text-[12px] ${ok ? "text-text-muted" : "text-text-faint"}`}>{ok ? "● running" : "○ off"}</span>
+            </button>
+            {open === c.name && c.tools.length > 0 && (
+              <ul className="mt-2 grid list-none gap-1 p-0 pl-2 text-[12px]">
+                {c.tools.map((t) => (
+                  <li key={t.name} className="text-text-muted">
+                    <span className="font-mono">{t.name.replace(`mcp__${c.name}__`, "")}</span>
+                    <span className="text-text-faint"> — {t.description.split("\n")[0].slice(0, 90)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      })}
+      {showSkills.length > 0 && <div className="mt-5"><Heading>Skills</Heading></div>}
+      {showSkills.map((s) => (
+        <div key={s.name} className="border-b border-border py-3">
+          <div className="text-[13.5px] font-medium text-text">{s.name}</div>
+          <div className="text-[12px] text-text-faint">Skill · {s.description.slice(0, 140)}</div>
+        </div>
+      ))}
+      <p className="mt-4 text-[12px] text-text-faint">
+        Add connectors in data/mcp.json (Claude Code&apos;s .mcp.json format). Tavily and SearXNG switch on with TAVILY_API_KEY / SEARXNG_URL in .env.
+      </p>
+    </>
   );
 }

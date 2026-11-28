@@ -25,6 +25,8 @@ export async function fetchTools(): Promise<{
   skills: SkillInfo[];
   model: string;
   sandbox?: SandboxInfo;
+  /** Each connector's state: "running", "failed: …", "not configured: …". */
+  mcp?: Record<string, string>;
 }> {
   const res = await fetch(`${API_URL}/tools`);
   if (!res.ok) throw new Error(`GET /tools failed: ${res.status}`);
