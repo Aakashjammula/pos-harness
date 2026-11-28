@@ -58,6 +58,7 @@ from pos import config
 from pos import db
 from pos import errors
 from pos import files
+from pos import folders
 from pos import fs
 from pos import http_headers
 from pos import models as models_mod
@@ -341,19 +342,6 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
     return merged
 
 
-def _resolve_root_dir(folder: str | None) -> str | None:
-    """The agent's filesystem root for one request.
-
-    `folder` is whatever the client sent -- normally a real absolute path
-    from POST /fs/pick, but a client could still send nothing or a stale
-    path, so it's validated rather than trusted outright. None here means
-    "use agent.build_agent's own default".
-    """
-    if folder and Path(folder).is_dir():
-        return folder
-    return None
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Opens the checkpointer once, for the server's lifetime.
@@ -393,9 +381,18 @@ async def chat_stream(body: ChatBody):
 
     new_session = body.thread_id is None
     thread_id = body.thread_id or str(uuid.uuid4())
-    root_dir = _resolve_root_dir(body.folder)
+    root_dir = body.folder
 
     async def events() -> AsyncIterator[str]:
+        # The agent can write, delete and run commands, so it only ever runs
+        # in the folder the user chose. A missing folder is refused -- never
+        # swapped for a default, which once meant the whole home folder.
+        try:
+            folders.require_folder(body.folder)
+        except folders.FolderError as e:
+            yield _sse("error", {"message": e.message, "code": e.code})
+            return
+
         yield _sse("session", {"id": thread_id})
 
         # No point calling a provider we know isn't set up; say what to fix
@@ -431,9 +428,26 @@ async def chat_stream(body: ChatBody):
             )
             conn.commit()
 
+            # Checked again here: waiting on a previous run can take seconds,
+            # and a folder deleted meanwhile would be half-recreated by the
+            # agent's first file write. (A deletion during the run itself
+            # still can't send the agent anywhere else.)
+            try:
+                folders.require_folder(body.folder)
+            except folders.FolderError as e:
+                yield _sse("error", {"message": e.message, "code": e.code})
+                return
             try:
                 agent = agent_mod.build_agent(
-                    app.state.checkpointer, root_dir=root_dir, model_name=body.model
+                    app.state.checkpointer,
+                    root_dir=root_dir,
+                    model_name=body.model,
+                    # LM Studio only for now: OpenAI/Azure never received it
+                    # (the stream_events kwarg below is ignored), and a model
+                    # without reasoning would reject it.
+                    reasoning_effort=body.reasoning_effort.lower()
+                    if config.split_model(body.model or config.MODEL_NAME)[0] == "lmstudio"
+                    else None,
                 )
             except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
                 yield _sse("error", {"message": errors.explain(e, body.model or config.MODEL_NAME)})
@@ -600,7 +614,9 @@ def list_sessions(folder: str | None = None):
             rows = conn.execute(
                 "SELECT id, folder, title, created_at FROM sessions ORDER BY created_at DESC"
             ).fetchall()
-        return [dict(r) for r in rows]
+        # Whether each chat can still run: a folder deleted or moved since
+        # leaves the chat readable but read-only until it's recreated.
+        return [{**dict(r), "folder_exists": folders.folder_exists(r["folder"])} for r in rows]
     finally:
         conn.close()
 
@@ -649,6 +665,34 @@ def delete_session(session_id: str):
     return {"deleted": session_id}
 
 
+@app.post("/sessions/{session_id}/recreate-folder")
+def recreate_session_folder(session_id: str):
+    """Recreates a chat's folder, empty, so the chat can run again.
+
+    Only ever the path stored for this chat: the request carries no path,
+    so this can't be used to make folders anywhere else.
+    """
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT folder FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    folder = row["folder"]
+    if not folder or not Path(folder).is_absolute():
+        raise HTTPException(status_code=409, detail="This chat has no folder to recreate.")
+    path = Path(folder)
+    # is_symlink() too: a dangling link isn't "existing", but mkdir can't replace it.
+    if (path.exists() or path.is_symlink()) and not path.is_dir():
+        raise HTTPException(status_code=409, detail="A file now sits where this chat's folder was.")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise HTTPException(status_code=409, detail=f"Couldn't recreate the folder: {e.strerror or e}") from e
+    return {"folder": folder}
+
+
 @app.post("/fs/pick")
 def pick_folder():
     """Opens the native OS folder dialog; blocks until it's closed.
@@ -669,14 +713,14 @@ def pick_folder():
 def _open_folder(folder: str) -> str:
     """The folder a file-panel request names, or a 400.
 
-    The panel only ever asks about the folder the user opened, so an absent
-    or vanished one is the client's mistake, not a reason to fall back to
-    POS_ROOT_DIR the way chat does.
+    Same rule as chat (see `folders.require_folder`): the panel only ever
+    asks about the folder the user opened, so an absent or vanished one is
+    refused.
     """
-    root = _resolve_root_dir(folder)
-    if root is None:
-        raise HTTPException(status_code=400, detail="Open a folder first.")
-    return root
+    try:
+        return folders.require_folder(folder)
+    except folders.FolderError as e:
+        raise HTTPException(status_code=400, detail="Open a folder first.") from e
 
 
 @app.get("/fs/tree")

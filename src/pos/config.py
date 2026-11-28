@@ -280,9 +280,10 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     Args:
         spec: A model spec, e.g. "openai:gpt-5" or "lmstudio:qwen3-30b".
         **kwargs: Passed through to the model's constructor. For `lmstudio`,
-            `use_responses_api`, `output_version` and `reasoning_effort`
-            are dropped first -- LM Studio's server implements
-            `/v1/chat/completions`, not the Responses API those select.
+            `use_responses_api` and `output_version` are dropped first --
+            LM Studio's server implements `/v1/chat/completions`, not the
+            Responses API those select. `reasoning_effort` is kept: LM
+            Studio honors it there ("none" turns thinking off).
 
     Returns:
         A LangChain chat model, ready to `.invoke(...)`.
@@ -291,7 +292,6 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     if provider == "lmstudio":
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        kwargs.pop("reasoning_effort", None)
         return ChatLMStudio(
             model=name,
             base_url=LMSTUDIO_BASE_URL,

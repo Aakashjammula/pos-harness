@@ -100,6 +100,8 @@ export function Sidebar({
           groups.map(([folder, items]) => {
             const key = folder || "__other__";
             const isOpen = expanded.has(folder);
+            // Every chat in a group shares its folder, so one answers for all.
+            const missing = folder !== "" && items[0]?.folder_exists === false;
             return (
               <div key={key}>
                 <div className="flex items-center justify-between gap-1 px-2 py-1">
@@ -115,8 +117,9 @@ export function Sidebar({
                     <span className="shrink-0 text-[10px] leading-none">{isOpen ? "▾" : "▸"}</span>
                     <span className="truncate">{folder ? basename(folder) : "Other"}</span>
                     <span className="shrink-0 text-text-faint">({items.length})</span>
+                    {missing && <span className="shrink-0 text-[11px] italic text-text-faint">folder missing</span>}
                   </button>
-                  {folder && (
+                  {folder && !missing && (
                     <button
                       type="button"
                       onClick={() => onNewChatInFolder(folder)}

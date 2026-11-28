@@ -6,6 +6,8 @@ export interface SessionSummary {
   folder: string | null;
   title: string | null;
   created_at: string;
+  /** False when the chat's folder was deleted or moved: readable, not runnable. */
+  folder_exists: boolean;
 }
 
 export async function fetchSessions(folder?: string | null): Promise<SessionSummary[]> {
@@ -37,4 +39,14 @@ export async function fetchSession(id: string): Promise<{ turns: StoredTurn[] }>
 export async function deleteSession(id: string): Promise<void> {
   const res = await fetch(`${API_URL}/sessions/${id}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`DELETE /sessions/${id} failed: ${res.status}`);
+}
+
+/** Recreates a chat's folder (empty) at the path stored for it. */
+export async function recreateFolder(id: string): Promise<{ folder: string }> {
+  const res = await fetch(`${API_URL}/sessions/${id}/recreate-folder`, { method: "POST" });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Couldn't recreate the folder (HTTP ${res.status}).`);
+  }
+  return res.json();
 }

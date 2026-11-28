@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine } from "@/lib/types";
 import { formatUsageLine } from "@/lib/format";
 import { Dropdown } from "./Dropdown";
@@ -42,6 +42,13 @@ interface ChatPanelProps {
   onOpenFile: (path: string) => void;
   filesOpen: boolean;
   onToggleFiles: () => void;
+  /** The chat's folder is gone: show the transcript, refuse new messages. */
+  readOnly: boolean;
+  /** Shown above the composer, e.g. the missing-folder notice. */
+  notice?: ReactNode;
+  /** Text of a refused message to put back in the composer; cleared via onDraftTaken. */
+  restoreDraft?: string | null;
+  onDraftTaken?: () => void;
 }
 
 /** What "/" offers at the start of the box. */
@@ -113,11 +120,23 @@ export function ChatPanel({
   onOpenFile,
   filesOpen,
   onToggleFiles,
+  readOnly,
+  notice,
+  restoreDraft,
+  onDraftTaken,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [textValue, setTextValue] = useState("");
+
+  // A message the server refused comes back to the box it was typed in.
+  useEffect(() => {
+    if (restoreDraft == null) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-shot handoff from the session
+    setTextValue(restoreDraft);
+    onDraftTaken?.();
+  }, [restoreDraft, onDraftTaken]);
   // A message sent while a reply was still running; it goes when that ends.
   const [queued, setQueued] = useState<string | null>(null);
   // The "/" or "@" popup, its file results, and the highlighted row.
@@ -215,7 +234,7 @@ export function ChatPanel({
   // Locked until a folder is open. While the saved folder is still being
   // restored we lock too, but stay quiet about it -- otherwise every reload
   // flashes "open a folder" for a moment before the real one appears.
-  const locked = !folderName;
+  const locked = !folderName || readOnly;
   const settled = folderReady;
 
   useEffect(() => {
@@ -469,11 +488,12 @@ export function ChatPanel({
         {/* which folder this chat runs in -- required before you can chat at all.
             Clicking this opens the real native OS folder dialog (backend-driven,
             via POST /fs/pick) -- not a browser picker, which can't give a real path. */}
+        {notice && <div className="mx-auto max-w-[720px]">{notice}</div>}
         <div className="mx-auto mb-2 flex max-w-[720px] items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenFolder}
-            disabled={folderPicking}
+            disabled={folderPicking || readOnly}
             title={folderName ?? "Open a folder to start chatting"}
             className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors disabled:cursor-wait ${
               locked && settled
@@ -572,7 +592,9 @@ export function ChatPanel({
             placeholder={
               !settled
                 ? ""
-                : locked
+                : readOnly
+                  ? "Read-only: this chat's folder no longer exists."
+                  : locked
                   ? "Open a folder to start chatting…"
                   : replying
                     ? "Replying… (type to queue a message, Esc to stop)"

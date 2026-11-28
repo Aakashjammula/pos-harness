@@ -320,8 +320,8 @@ def lmstudio_info(name: str) -> ModelInfo:
     entry = next((m for m in payload.get("data", []) if m.get("id") == name), None)
     if entry is None:
         return info
-    # Not `reasoning`: LM Studio's capabilities list only says "tool_use",
-    # and build_model drops reasoning_effort for it regardless.
+    # Not `reasoning`: LM Studio's capabilities list only says "tool_use".
+    # (build_model still passes reasoning_effort through; LM Studio honors it.)
     return dataclasses.replace(
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),

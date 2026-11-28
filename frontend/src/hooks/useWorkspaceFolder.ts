@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { API_URL } from "@/lib/config";
 
-const STORAGE_KEY = "pos.folderPath.v1";
+// Older versions remembered the folder here. Every visit now starts with no
+// folder, so this key is only ever cleared.
+const LEGACY_STORAGE_KEY = "pos.folderPath.v1";
 
 /**
  * Like Codex/Claude Code: work happens inside a folder you explicitly
@@ -12,29 +14,21 @@ const STORAGE_KEY = "pos.folderPath.v1";
  * back a folder's name, never a real path -- deliberately, for security --
  * which is no use to the agent's filesystem tool.
  *
- * The chosen folder is remembered in this browser, so a reload keeps your
- * folder instead of resetting. `ready` is false until that restore has
- * run, so the UI can avoid flashing the "no folder open" state first.
+ * The folder is not remembered: every visit, and every New chat, starts
+ * with none, so a chat never silently runs in a folder chosen for another.
  */
 export function useWorkspaceFolder() {
   const [folderPath, setFolderPath] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const ready = true;
 
-  // Read on mount rather than in useState's initializer: this component is
-  // prerendered on the server, where localStorage doesn't exist, and reading
-  // it during that first render would mismatch on hydration.
   useEffect(() => {
-    let saved: string | null = null;
     try {
-      saved = localStorage.getItem(STORAGE_KEY);
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
     } catch {
-      // private mode / blocked storage: just start with no folder open
+      // blocked storage: nothing to clear
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- restoring persisted state on mount
-    if (saved) setFolderPath(saved);
-    setReady(true); // unblocks first paint once the restore has settled
   }, []);
 
   const folderName = folderPath ? folderPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || folderPath : null;
@@ -43,12 +37,6 @@ export function useWorkspaceFolder() {
    * chat that belongs to a different folder). */
   const setFolder = useCallback((path: string | null) => {
     setFolderPath(path);
-    try {
-      if (path) localStorage.setItem(STORAGE_KEY, path);
-      else localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // storage blocked: the folder still works for this session
-    }
   }, []);
 
   const openFolder = useCallback(async () => {

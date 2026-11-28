@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
-import { deleteSession, fetchSession, fetchSessions, type SessionSummary } from "@/lib/sessions";
+import { deleteSession, fetchSession, fetchSessions, recreateFolder, type SessionSummary } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
@@ -11,6 +11,7 @@ import { SettingsPage } from "@/components/SettingsPage";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TracePage } from "@/components/TracePage";
 import { FilePanel, type OpenRequest } from "@/components/FilePanel";
+import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 
 const LEVELS = ["Low", "Medium", "High"];
 
@@ -32,6 +33,13 @@ export default function Home() {
   const [model, setModel] = useState("");
   // Set when the backend has no usable provider credentials.
   const [configError, setConfigError] = useState<string | null>(null);
+  // The open chat's folder is gone (known from the sidebar's folder_exists,
+  // or learned when a send is refused). `noticeDismissed` = "Keep read-only".
+  const [openedMissing, setOpenedMissing] = useState(false);
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+  const [recreating, setRecreating] = useState(false);
+  const [recreateError, setRecreateError] = useState<string | null>(null);
+  const readOnly = openedMissing || session.folderMissing;
 
   // Every folder's chats, not just the open one -- the sidebar groups them
   // by folder, so picking a chat also says which folder it belongs to.
@@ -98,6 +106,9 @@ export default function Home() {
         const { turns } = await fetchSession(summary.id);
         workspace.setFolder(summary.folder);
         session.loadHistory(summary.id, turns);
+        setOpenedMissing(!summary.folder_exists);
+        setNoticeDismissed(false);
+        setRecreateError(null);
       } catch {
         // leave the current transcript alone if the reload fails
       }
@@ -109,6 +120,7 @@ export default function Home() {
     (folder: string) => {
       workspace.setFolder(folder);
       session.newChat();
+      setOpenedMissing(false);
     },
     [session, workspace]
   );
@@ -128,22 +140,42 @@ export default function Home() {
     if (!summary) return;
     try {
       await deleteSession(summary.id);
-      if (summary.id === session.threadId) session.newChat();
+      if (summary.id === session.threadId) {
+        session.newChat();
+        setOpenedMissing(false);
+      }
       await refreshSessions();
     } catch {
       // leave the list alone if the delete failed
     }
   }, [pendingDelete, session, refreshSessions]);
 
-  // A new chat belongs to the folder you're in; with no folder open there's
-  // nowhere to put it, so ask for one instead of starting a chat that can't run.
+  // Every new chat asks for its folder: nothing carries over from the last
+  // one, so a chat never runs in a folder picked for another.
   const handleNewChat = useCallback(() => {
-    if (!workspace.folderPath) {
-      workspace.openFolder();
-      return;
-    }
     session.newChat();
+    setOpenedMissing(false);
+    workspace.setFolder(null);
+    workspace.openFolder();
   }, [session, workspace]);
+
+  const handleRecreateFolder = useCallback(async () => {
+    const id = session.threadId;
+    if (!id) return;
+    setRecreating(true);
+    setRecreateError(null);
+    try {
+      await recreateFolder(id);
+      setOpenedMissing(false);
+      session.clearFolderMissing();
+      setNoticeDismissed(false);
+      await refreshSessions();
+    } catch (e) {
+      setRecreateError((e as Error).message);
+    } finally {
+      setRecreating(false);
+    }
+  }, [session, refreshSessions]);
 
   return (
     <div className="flex min-h-screen items-stretch max-[900px]:flex-col">
@@ -200,9 +232,29 @@ export default function Home() {
           onOpenFile={handleOpenFile}
           filesOpen={showFiles}
           onToggleFiles={() => setShowFiles((v) => !v)}
+          readOnly={readOnly}
+          restoreDraft={session.refusedDraft}
+          onDraftTaken={session.takeRefusedDraft}
+          notice={
+            readOnly && !noticeDismissed && workspace.folderPath ? (
+              <FolderMissingNotice
+                folder={workspace.folderPath}
+                busy={recreating}
+                error={recreateError}
+                onRecreate={handleRecreateFolder}
+                onKeepReadOnly={() => setNoticeDismissed(true)}
+                canRecreate={session.threadId !== null}
+                onChooseFolder={() => {
+                  session.clearFolderMissing();
+                  workspace.setFolder(null);
+                  workspace.openFolder();
+                }}
+              />
+            ) : null
+          }
         />
       )}
-      {showFiles && !showTrace && !showSettings && workspace.folderPath && (
+      {showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (
         <FilePanel
           key={workspace.folderPath}
           folder={workspace.folderPath}

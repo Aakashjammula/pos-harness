@@ -233,6 +233,7 @@ def build_agent(
     checkpointer: BaseCheckpointSaver,
     root_dir: str | None = None,
     model_name: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -246,6 +247,8 @@ def build_agent(
             didn't carry a usable one.
         model_name: Which model to call. On Azure this is the deployment
             name. Falls back to `config.MODEL_NAME`.
+        reasoning_effort: "none", "low", "medium" or "high"; set on the
+            model. None leaves the provider's default.
 
     Returns:
         A compiled LangGraph agent, ready to `.stream_events(...)`.
@@ -262,6 +265,9 @@ def build_agent(
         model_name or config.MODEL_NAME,
         use_responses_api=True,
         output_version="responses/v1",
+        # Set on the model itself: passed only to stream_events it never
+        # reaches the request (checked against LM Studio).
+        **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
     )
 
     # The project folder stays sandboxed (virtual_mode), and the global

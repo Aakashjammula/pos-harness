@@ -43,3 +43,8 @@ packages = ["src/pos"]
 # installed -- agent.py looks in both places. The built UI needs no entry
 # here: it lives in src/pos/static/ and is picked up as package data.
 force-include = { "skills" = "pos/skills", "memory" = "pos/memory" }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

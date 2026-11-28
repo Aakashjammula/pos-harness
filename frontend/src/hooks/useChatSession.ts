@@ -44,6 +44,10 @@ export function useChatSession() {
   const [filesVersion, setFilesVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [threadId, setThreadIdState] = useState<string | null>(null);
+  // Set when the server refuses because this chat's folder is gone.
+  const [folderMissing, setFolderMissing] = useState(false);
+  // The text of a message the server refused, for the composer to take back.
+  const [refusedDraft, setRefusedDraft] = useState<string | null>(null);
   const threadIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -52,9 +56,9 @@ export function useChatSession() {
     setThreadIdState(id);
   }, []);
 
-  const addLine = useCallback((who: TranscriptLine["who"], text: string, usage?: Usage) => {
+  const addLine = useCallback((who: TranscriptLine["who"], text: string, usage?: Usage, id = nextLineId()) => {
     setLines((prev) => {
-      const next = [...prev, { id: nextLineId(), who, text, usage }];
+      const next = [...prev, { id, who, text, usage }];
       const turns = next.filter((l) => l.who === "you" || l.who === "bot").length;
       setLineCountLabel(turns ? `${turns}${turns === 1 ? " message" : " messages"}` : "");
       return next;
@@ -71,7 +75,8 @@ export function useChatSession() {
       const value = text.trim();
       if (!value || abortRef.current) return;
 
-      addLine("you", value);
+      const youId = nextLineId();
+      addLine("you", value, undefined, youId);
       const botId = nextLineId();
       setLines((prev) => [...prev, { id: botId, who: "bot", text: "" }]);
 
@@ -167,7 +172,17 @@ export function useChatSession() {
               patchLine(botId, (l) => ({ ...l, usage: { ...l.usage, ...titleUsage } }));
             }
           },
-          onError: (message) => {
+          onError: (message, code) => {
+            if (code === "folder_missing") {
+              // Not a failed reply: the chat becomes read-only and the
+              // notice above the composer explains it.
+              // Nothing was sent or stored, so take the message back out of
+              // the transcript and hand its text back to the composer.
+              setLines((prev) => prev.filter((l) => l.id !== botId && l.id !== youId));
+              setRefusedDraft(value);
+              setFolderMissing(true);
+              return;
+            }
             // Drop the empty bubble if nothing had arrived; keep partial text if it had.
             setLines((prev) => prev.filter((l) => l.id !== botId || l.text !== ""));
             addLine("error", message);
@@ -211,6 +226,7 @@ export function useChatSession() {
     setLineCountLabel("");
     setReplying(false);
     setActivity(null);
+    setFolderMissing(false);
   }, [setThreadId]);
 
   /** Loads a past session's stored turns into the transcript, and makes
@@ -220,6 +236,7 @@ export function useChatSession() {
       abortRef.current?.abort();
       abortRef.current = null;
       setReplying(false);
+      setFolderMissing(false);
       setThreadId(id);
       setLines(
         turns.map((turn) => ({
@@ -245,7 +262,14 @@ export function useChatSession() {
     [setThreadId]
   );
 
+  const clearFolderMissing = useCallback(() => setFolderMissing(false), []);
+  const takeRefusedDraft = useCallback(() => setRefusedDraft(null), []);
+
   return {
+    folderMissing,
+    clearFolderMissing,
+    refusedDraft,
+    takeRefusedDraft,
     lines,
     lineCountLabel,
     replying,
