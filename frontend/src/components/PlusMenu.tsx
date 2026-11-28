@@ -5,12 +5,14 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 
 interface PlusMenuProps {
   onAddFile: () => void;
+  /** Opens the file chooser: images for the model, documents into uploads/. */
+  onUpload: () => void;
   disabled?: boolean;
 }
 
 /** The composer's "+" button: a menu of things to add to the message, not a
  * direct action -- room for more than just files (tools now, more later). */
-export function PlusMenu({ onAddFile, disabled }: PlusMenuProps) {
+export function PlusMenu({ onAddFile, onUpload, disabled }: PlusMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -32,8 +34,19 @@ export function PlusMenu({ onAddFile, disabled }: PlusMenuProps) {
       {open && (
         <div
           role="menu"
-          className="absolute bottom-full left-0 z-10 mb-1.5 min-w-[170px] overflow-hidden rounded-lg border border-border bg-bg py-1 shadow-[var(--shadow)]"
+          className="absolute bottom-full left-0 z-10 mb-1.5 min-w-[230px] overflow-hidden rounded-lg border border-border bg-bg py-1 shadow-[var(--shadow)]"
         >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onUpload();
+              setOpen(false);
+            }}
+            className="flex w-full items-center justify-between gap-4 px-3 py-1.5 text-left text-[13px] text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
+          >
+            Upload or add files <span className="text-[11.5px] text-text-faint">Ctrl+U</span>
+          </button>
           <button
             type="button"
             role="menuitem"

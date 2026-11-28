@@ -21,6 +21,8 @@ export interface ModelInfo {
   thinking: string[];
   /** The level it uses when not told, or null if unknown. */
   thinking_default: string | null;
+  /** Accepts images in a message. */
+  vision?: boolean;
   /** False when neither the catalogue nor .env knew this model -- its rates
    * are zero, so costs will read $0.0000. */
   known: boolean;

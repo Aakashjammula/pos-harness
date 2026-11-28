@@ -481,8 +481,10 @@ def test_visible_browser_gets_the_display(data_dir, monkeypatch):
     monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    monkeypatch.setenv("XAUTHORITY", "/run/user/1000/xauth_x")
     mcp.save_settings({"browser_visible": True})
     env = _builtin("playwright").env
+    assert env["XAUTHORITY"] == "/run/user/1000/xauth_x"
     assert env["WAYLAND_DISPLAY"] == "wayland-1" and env["DISPLAY"] == ":0" and env["XDG_RUNTIME_DIR"]
     mcp.save_settings({"browser_visible": False})
     assert "DISPLAY" not in _builtin("playwright").env

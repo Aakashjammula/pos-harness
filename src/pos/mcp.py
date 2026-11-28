@@ -115,6 +115,10 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
     )
 
 
+# What a visible browser needs to reach the desktop: the display, X's login
+# cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
+_DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
+
 SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "disabled": []}
 
 
@@ -144,7 +148,7 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
             # A window you can watch (Settings → Plugins). It needs the
             # desktop's display: servers otherwise get only the SDK's
             # minimal environment (HOME, PATH, USER...).
-            display = {k: os.environ[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR") if os.environ.get(k)}
+            display = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
             b = replace(b, args=tuple(a for a in b.args if a != "--headless"), env={**b.env, **display})
         # Its snapshot/screenshot tools write files relative to the server's
         # cwd -- which would be pos's own checkout (memory/, data/, .env) --

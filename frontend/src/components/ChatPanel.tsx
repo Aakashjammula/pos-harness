@@ -10,12 +10,17 @@ import { ContextMeter } from "./ContextMeter";
 import { Markdown } from "./Markdown";
 import { ActivityTrail, ThinkingRow } from "./ActivityTrail";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
-import { searchFiles } from "@/lib/files";
+import { readBase64, searchFiles, uploadDocument } from "@/lib/files";
+import { fetchTools } from "@/lib/tools";
+import type { ImageAttachment } from "@/lib/chatStream";
 
 interface ChatPanelProps {
   lines: TranscriptLine[];
   lineCountLabel: string;
-  onSendText: (text: string) => void;
+  onSendText: (text: string, images?: ImageAttachment[]) => void;
+  /** The selected model accepts images. */
+  vision: boolean;
+  onOpenSettings: () => void;
   replying: boolean; // a reply is still streaming in
   stopping: boolean; // Stop was pressed; the reply is winding down
   onStop: () => void;
@@ -58,10 +63,23 @@ interface ChatPanelProps {
 }
 
 /** What "/" offers at the start of the box. */
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+interface Attachment {
+  id: string;
+  file: File;
+  image: boolean; // sent to the model; otherwise copied into uploads/
+  url: string | null; // preview, for images
+}
+
 const COMMANDS: MenuItem[] = [
   { key: "new", label: "/new", detail: "Start a new chat in this folder", icon: "+" },
+  { key: "clear", label: "/clear", detail: "Clear the conversation (starts a new chat)", icon: "⌫" },
+  { key: "upload", label: "/upload", detail: "Attach files or images (Ctrl+U)", icon: "⇪" },
   { key: "files", label: "/files", detail: "Show or hide the file panel", icon: "▤" },
   { key: "model", label: "/model", detail: "Switch model", icon: "◇" },
+  { key: "trace", label: "/trace", detail: "Every step of this chat, with tokens and cost", icon: "≋" },
+  { key: "settings", label: "/settings", detail: "Open settings", icon: "⚙" },
   { key: "help", label: "/help", detail: "What / and @ can do", icon: "?" },
 ];
 
@@ -101,6 +119,8 @@ export function ChatPanel({
   lines,
   lineCountLabel,
   onSendText,
+  vision,
+  onOpenSettings,
   replying,
   stopping,
   onStop,
@@ -157,13 +177,42 @@ export function ChatPanel({
   const [fileItems, setFileItems] = useState<MenuItem[]>([]);
   const [menuActive, setMenuActive] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
+  // Files added to the next message: images go to the model, documents are
+  // copied into the folder's uploads/ and mentioned.
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  // Skills run as commands too, like Claude Code: "/pdf fill this form".
+  const [skillCommands, setSkillCommands] = useState<MenuItem[]>([]);
+  useEffect(() => {
+    fetchTools()
+      .then(({ skills }) =>
+        setSkillCommands((skills ?? []).map((sk) => ({ key: `skill:${sk.name}`, label: `/${sk.name}`, detail: sk.description.slice(0, 80), icon: "✦" })))
+      )
+      .catch(() => {});
+  }, []);
+
+  function addFiles(files: FileList | File[]) {
+    setAttachError(null);
+    const added = Array.from(files).map((file) => ({
+      id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`,
+      file,
+      image: IMAGE_TYPES.includes(file.type),
+      url: IMAGE_TYPES.includes(file.type) ? URL.createObjectURL(file) : null,
+    }));
+    setAttachments((prev) => [...prev, ...added].slice(0, 8));
+  }
+  function removeAttachment(id: string) {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+  }
 
   const menuItems: MenuItem[] = useMemo(() => {
     if (!menu) return [];
-    if (menu.kind === "command") return COMMANDS.filter((c) => c.label.startsWith(`/${menu.query}`));
+    if (menu.kind === "command") return [...COMMANDS, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
     if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : "" }));
     return fileItems;
-  }, [menu, models, model, fileItems]);
+  }, [menu, models, model, fileItems, skillCommands]);
 
   // Files come from the server, a moment after typing pauses.
   const fileQuery = menu?.kind === "file" ? menu.query : null;
@@ -207,9 +256,18 @@ export function ChatPanel({
       return;
     }
     if (menu.kind === "command") {
-      setTextValue("");
       setMenu(null);
-      if (item.key === "new") onNewChat();
+      if (item.key.startsWith("skill:")) {
+        // Leaves "/pdf " in the box for the request; sent as an instruction.
+        setTextValue(`${item.label} `);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+        return;
+      }
+      setTextValue("");
+      if (item.key === "new" || item.key === "clear") onNewChat();
+      else if (item.key === "upload") fileInputRef.current?.click();
+      else if (item.key === "trace") onOpenTrace();
+      else if (item.key === "settings") onOpenSettings();
       else if (item.key === "files") onToggleFiles();
       else if (item.key === "help") setShowHelp(true);
       else if (item.key === "model") setMenu({ kind: "model", query: "", start: 0 });
@@ -248,6 +306,18 @@ export function ChatPanel({
   const locked = !folderName || readOnly;
   const settled = folderReady;
 
+  // Ctrl+U opens the file chooser, as in Claude.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && !locked) {
+        e.preventDefault();
+        fileInputRef.current?.click();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   useEffect(() => {
     const el = transcriptRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -271,9 +341,50 @@ export function ChatPanel({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [textValue]);
 
-  function handleSend() {
-    const value = textValue.trim();
-    if (!value || locked) return;
+  async function handleSend() {
+    let value = textValue.trim();
+    if ((!value && !attachments.length) || locked || sending) return;
+    // "/pdf do X" runs the pdf skill, the way Claude Code runs a skill.
+    const skill = /^\/([\w-]+)\s*([\s\S]*)$/.exec(value);
+    if (skill && skillCommands.some((c) => c.label === `/${skill[1]}`)) {
+      value = `Use the "${skill[1]}" skill for this. ${skill[2]}`.trim();
+    }
+    if (attachments.length) {
+      const images = attachments.filter((a) => a.image);
+      const docs = attachments.filter((a) => !a.image);
+      if (images.length && !vision) {
+        setAttachError(`${model} can't see images. Switch to a vision model (e.g. Qwen 3.5 4B), or remove the images.`);
+        return;
+      }
+      if (replying) {
+        setAttachError("Wait for the reply to finish before sending attachments.");
+        return;
+      }
+      if (docs.length && !folderPath) {
+        setAttachError("Open a folder first: documents are copied into it for the agent to read.");
+        return;
+      }
+      setSending(true);
+      try {
+        const paths = await Promise.all(docs.map((d) => uploadDocument(folderPath!, d.file)));
+        const imageData: ImageAttachment[] = await Promise.all(
+          images.map(async (im) => ({ name: im.file.name || "image.png", mime: im.file.type, data: await readBase64(im.file) }))
+        );
+        const mentions = paths.map((p) => `@${p}`).join(" ");
+        const message = [value || (docs.length ? "I've attached these files." : ""), mentions].filter(Boolean).join("\n\n");
+        setTextValue("");
+        attachments.forEach((a) => a.url && URL.revokeObjectURL(a.url));
+        setAttachments([]);
+        setAttachError(null);
+        onSendText(message, imageData);
+        setLevelChanged(false);
+      } catch (e) {
+        setAttachError(e instanceof Error ? e.message : "Upload failed.");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     setTextValue("");
     // Mid-reply, a message waits its turn rather than being dropped -- or,
     // as when this button turned into Stop under the cursor, cutting the
@@ -420,7 +531,17 @@ export function ChatPanel({
                             so when the trail has already shown the earlier
                             rounds only the last one belongs here. */}
                         {isYou ? (
-                          line.text
+                          <>
+                            {line.images && line.images.length > 0 && (
+                              <div className="mb-1.5 flex flex-wrap gap-1.5">
+                                {line.images.map((src, n) => (
+                                  // eslint-disable-next-line @next/next/no-img-element -- the user's own image, as a data: URL
+                                  <img key={n} src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
+                                ))}
+                              </div>
+                            )}
+                            {line.text}
+                          </>
                         ) : line.usage?.finish_reason === "stopped" && !finalText(line).trim() ? (
                           <span className="text-[13.5px] italic text-text-faint">Stopped.</span>
                         ) : line.usage?.finish_reason === "approval" && !finalText(line).trim() ? (
@@ -554,7 +675,48 @@ export function ChatPanel({
             </div>
           </div>
         )}
-        <div className="relative mx-auto max-w-[720px] rounded-[26px] border border-border bg-surface-sunken px-4 pt-3.5 pb-2.5">
+        <div
+          className="relative mx-auto max-w-[720px] rounded-[26px] border border-border bg-surface-sunken px-4 pt-3.5 pb-2.5"
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length || locked) return;
+            e.preventDefault();
+            addFiles(e.dataTransfer.files);
+          }}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          {attachments.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {attachments.map((a) => (
+                <div key={a.id} className="group relative flex items-center gap-2 rounded-lg border border-border bg-bg px-2 py-1.5 text-[12px] text-text-muted">
+                  {a.url ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- a local preview, not a page asset
+                    <img src={a.url} alt={a.file.name} className="h-10 w-10 rounded object-cover" />
+                  ) : (
+                    <span className="flex h-10 w-10 items-center justify-center rounded bg-surface-sunken text-[10px] uppercase text-text-faint">
+                      {a.file.name.split(".").pop()?.slice(0, 4) || "file"}
+                    </span>
+                  )}
+                  <span className="max-w-[140px] truncate">{a.file.name || "pasted image"}</span>
+                  <button type="button" aria-label={`Remove ${a.file.name}`} onClick={() => removeAttachment(a.id)} className="text-text-faint hover:text-text">
+                    ✕
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {attachError && <div className="mb-2 text-[12px] text-danger">{attachError}</div>}
           {menu && (
             <ComposerMenu
               title={menu.kind === "file" ? "Files" : menu.kind === "model" ? "Model" : "Commands"}
@@ -568,6 +730,13 @@ export function ChatPanel({
           <textarea
             ref={textareaRef}
             value={textValue}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (files.length) {
+                e.preventDefault();
+                addFiles(files);
+              }
+            }}
             onChange={(e) => updateText(e.target.value, e.target.selectionStart)}
             onKeyDown={(e) => {
               // Enter that confirms an IME composition (Japanese, Chinese,
@@ -629,6 +798,7 @@ export function ChatPanel({
           <div className="mt-2 flex items-center justify-between">
             <PlusMenu
               onAddFile={mentionFile}
+              onUpload={() => fileInputRef.current?.click()}
               disabled={locked}
             />
             <div className="flex items-center gap-1">

@@ -50,6 +50,14 @@ export interface ChatRequest {
   reasoning_effort: string;
   model: string | null;
   resume?: Resume;
+  /** Images for a vision model: base64 data without the data: prefix. */
+  images?: ImageAttachment[];
+}
+
+export interface ImageAttachment {
+  name: string;
+  mime: string;
+  data: string;
 }
 
 /** Parse one SSE block ("event: x\ndata: {...}") into its name and JSON data.

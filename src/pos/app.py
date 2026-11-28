@@ -54,7 +54,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pos import agent as agent_mod
 from pos import config
@@ -95,6 +95,14 @@ class ResumeBody(BaseModel):
     always: bool = False
 
 
+class ImageIn(BaseModel):
+    """An image attached to a message, sent to the model as an image block."""
+
+    name: str = "image"
+    mime: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
+    data: str = Field(max_length=14_000_000)  # base64, about 10 MB of image
+
+
 class ChatBody(BaseModel):
     """Request body for POST /chat/stream.
 
@@ -108,6 +116,7 @@ class ChatBody(BaseModel):
     folder: str | None = None
     reasoning_effort: str = ""  # a level from /models; "" = the model's own default
     model: str | None = None
+    images: list[ImageIn] = Field(default_factory=list, max_length=8)
 
 
 class StopBody(BaseModel):
@@ -456,7 +465,7 @@ app.frontend("/", directory=str(STATIC_DIR), fallback="index.html", check_dir=Fa
 async def chat_stream(body: ChatBody):
     """Streams one reply as server-sent events."""
     text = body.message.strip()
-    if not text and body.resume is None:
+    if not text and not body.images and body.resume is None:
         raise HTTPException(status_code=422, detail="message is empty")
     if body.resume is not None and body.thread_id is None:
         raise HTTPException(status_code=422, detail="resume needs the chat's thread_id")
@@ -509,10 +518,13 @@ async def chat_stream(body: ChatBody):
                     (thread_id, body.folder, provisional),
                 )
                 conn.commit()
-            if text:
+            if text or body.images:
+                # The transcript notes attached images by name; the images
+                # themselves live in the chat's checkpoint with the message.
+                shown = "\n".join([text, *(f"[image: {im.name}]" for im in body.images)]).strip()
                 conn.execute(
                     "INSERT INTO turns (thread_id, role, text) VALUES (?, 'user', ?)",
-                    (thread_id, text),
+                    (thread_id, shown),
                 )
                 conn.commit()
 
@@ -526,6 +538,9 @@ async def chat_stream(body: ChatBody):
                 yield _sse("error", {"message": e.message, "code": e.code})
                 return
             model_spec = body.model or config.MODEL_NAME
+            if body.images and not (await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))).vision:
+                yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
+                return
             # "Always allow in this chat", saved so it survives a restart.
             always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
             try:
@@ -580,7 +595,14 @@ async def chat_stream(body: ChatBody):
                 agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
             else:
                 agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
-                agent_input = {"messages": [{"role": "user", "content": agent_text}]}
+                if body.images:
+                    # LangChain's standard blocks: the text, then each image.
+                    agent_input = {"messages": [{"role": "user", "content": [
+                        {"type": "text", "text": agent_text},
+                        *({"type": "image", "base64": im.data, "mime_type": im.mime} for im in body.images),
+                    ]}]}
+                else:
+                    agent_input = {"messages": [{"role": "user", "content": agent_text}]}
             # The folder as it was before this turn, so the turn can be undone.
             # Best effort: a folder git can't snapshot just has no undo.
             # Not for an approval answer: that continues the turn whose
@@ -1056,6 +1078,7 @@ def list_models():
             "context_window": plan.context_window,
             "max_output": info.max_output,
             "reasoning": info.reasoning,
+            "vision": info.vision,
             # The levels the picker may offer, and which to preselect.
             "thinking": list(info.thinking),
             "thinking_default": info.thinking_default,

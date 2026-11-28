@@ -83,6 +83,8 @@ export interface TranscriptLine {
   id: string;
   who: "you" | "bot" | "system" | "error";
   text: string;
+  /** Images sent with your message, as data: URLs for the thumbnails. */
+  images?: string[];
   /** Tool calls seen while the reply is still streaming. Replaced by
    * `usage.tool_calls` once the turn finishes. */
   liveCalls?: ToolCall[];

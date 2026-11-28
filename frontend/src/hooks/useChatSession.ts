@@ -5,6 +5,7 @@ import { stopChat, streamChat, type Approval, type Resume } from "@/lib/chatStre
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
 import { latencyOf, type TranscriptLine, type Usage } from "@/lib/types";
+import type { ImageAttachment } from "@/lib/chatStream";
 
 // What the status line says while a call is still being written.
 const VERBS: Record<string, string> = { write_file: "Writing", edit_file: "Editing", read_file: "Reading" };
@@ -21,6 +22,8 @@ interface SendOptions {
   model?: string | null;
   /** Answer the approval the last reply paused at, instead of sending text. */
   resume?: Resume;
+  /** Images to send with the message (vision models only). */
+  images?: ImageAttachment[];
 }
 
 /**
@@ -79,11 +82,18 @@ export function useChatSession() {
   const sendText = useCallback(
     (text: string, options: SendOptions = {}) => {
       const value = text.trim();
-      if ((!value && !options.resume) || abortRef.current) return;
+      const images = options.images ?? [];
+      if ((!value && !images.length && !options.resume) || abortRef.current) return;
       setPendingApproval(null);
 
       const youId = nextLineId();
-      if (value) addLine("you", value, undefined, youId);
+      if (value || images.length) {
+        addLine("you", value, undefined, youId);
+        if (images.length) {
+          const urls = images.map((im) => `data:${im.mime};base64,${im.data}`);
+          setLines((prev) => prev.map((l) => (l.id === youId ? { ...l, images: urls } : l)));
+        }
+      }
       const botId = nextLineId();
       // Set by `done` or `error`. A stream that ends with neither lost its
       // connection mid-reply (server restart, network drop).
@@ -121,6 +131,7 @@ export function useChatSession() {
           reasoning_effort: options.reasoningEffort ?? "",
           model: options.model ?? null,
           ...(options.resume ? { resume: options.resume } : {}),
+          ...(images.length ? { images } : {}),
         },
         {
           onSession: (id) => {

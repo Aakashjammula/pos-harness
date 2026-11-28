@@ -83,3 +83,27 @@ export async function searchFiles(folder: string, q: string, signal?: AbortSigna
   if (!res.ok) return [];
   return ((await res.json()) as { entries: FileEntry[] }).entries;
 }
+
+/** A file's bytes as base64, without the data: prefix. */
+export function readBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Copies a document into the open folder's uploads/; returns its path there. */
+export async function uploadDocument(folder: string, file: File): Promise<string> {
+  const res = await fetch(`${API_URL}/fs/upload`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ folder, name: file.name, data: await readBase64(file) }),
+  });
+  if (!res.ok) {
+    const detail = await res.json().then((d) => d.detail).catch(() => null);
+    throw new Error(typeof detail === "string" ? detail : `Upload failed (${res.status})`);
+  }
+  return (await res.json()).path;
+}

@@ -22,6 +22,7 @@ import { TracePage } from "@/components/TracePage";
 import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 import { ApprovalCard } from "@/components/ApprovalCard";
+import type { ImageAttachment } from "@/lib/chatStream";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
@@ -129,8 +130,8 @@ export default function Home() {
   const chatCostUsd = session.lines.reduce((sum, l) => sum + (l.usage?.cost_usd ?? 0), 0) || undefined;
 
   const handleSendText = useCallback(
-    (text: string) =>
-      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: effectiveLevel, model }),
+    (text: string, images?: ImageAttachment[]) =>
+      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: effectiveLevel, model, images }),
     [session, workspace.folderPath, effectiveLevel, model]
   );
 
@@ -235,6 +236,7 @@ export default function Home() {
         <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
       ) : (
         <ChatPanel
+          vision={!!selected?.vision}
           lines={session.lines}
           lineCountLabel={session.lineCountLabel}
           onSendText={handleSendText}
@@ -260,6 +262,7 @@ export default function Home() {
           folderError={workspace.error}
           configError={configError}
           onOpenTrace={() => setShowTrace(true)}
+          onOpenSettings={() => setShowSettings(true)}
           onOpenFile={handleOpenFile}
           filesOpen={showFiles}
           onToggleFiles={() => setShowFiles((v) => !v)}

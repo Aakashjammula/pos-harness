@@ -7,12 +7,18 @@ folder, never a secret file.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import dataclasses
+import re
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from pos import files, folders, fs
+from pos.guards import is_secret_name
 
 router = APIRouter()
 
@@ -45,6 +51,46 @@ def _open_folder(folder: str) -> str:
         return folders.require_folder(folder)
     except folders.FolderError as e:
         raise HTTPException(status_code=400, detail="Open a folder first.") from e
+
+
+class UploadBody(BaseModel):
+    folder: str
+    name: str
+    data: str = Field(max_length=28_000_000)  # base64, about 20 MB
+
+
+def _safe_upload_name(name: str) -> str:
+    """Just the file name, with nothing that could walk out of uploads/."""
+    base = Path(name.replace("\\", "/")).name.strip().lstrip(".")
+    base = re.sub(r"[^A-Za-z0-9._ -]", "_", base)[:120]
+    return base or "file"
+
+
+@router.post("/fs/upload")
+def fs_upload(body: UploadBody):
+    """Saves an attached document into the folder's uploads/, for the agent.
+
+    The agent reads files where they are, so a document from elsewhere is
+    copied in and then mentioned in the message. Never overwrites: a second
+    report.pdf becomes report-2.pdf.
+    """
+    root = Path(_open_folder(body.folder))
+    if is_secret_name(Path(body.name).name):
+        raise HTTPException(status_code=400, detail="That looks like a secrets file; it isn't uploaded.")
+    try:
+        raw = base64.b64decode(body.data, validate=True)
+    except (binascii.Error, ValueError) as e:
+        raise HTTPException(status_code=400, detail="Not valid file data.") from e
+    name = _safe_upload_name(body.name)
+    uploads = root / "uploads"
+    uploads.mkdir(exist_ok=True)
+    stem, suffix = Path(name).stem, Path(name).suffix
+    target, n = uploads / name, 1
+    while target.exists():
+        n += 1
+        target = uploads / f"{stem}-{n}{suffix}"
+    target.write_bytes(raw)
+    return {"path": target.relative_to(root).as_posix()}
 
 
 @router.get("/fs/tree")

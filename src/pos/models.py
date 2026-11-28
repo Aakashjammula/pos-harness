@@ -81,6 +81,7 @@ class ModelInfo:
     reasoning: bool = False
     thinking: tuple[str, ...] = ()
     thinking_default: str | None = None
+    vision: bool = False  # accepts images in a message
 
 
 def _effort_levels(entry: dict[str, Any]) -> tuple[tuple[str, ...], str | None]:
@@ -245,6 +246,7 @@ def lookup(provider: str, name: str) -> ModelInfo:
         reasoning=bool(entry.get("reasoning")),
         thinking=levels,
         thinking_default=level_default,
+        vision="image" in ((entry.get("modalities") or {}).get("input") or []),
     )
 
 
@@ -385,6 +387,7 @@ def lmstudio_info(name: str) -> ModelInfo:
             reasoning=bool(thinking),
             thinking=tuple(str(o) for o in thinking.get("allowed_options") or ()),
             thinking_default=thinking.get("default"),
+            vision=bool((entry.get("capabilities") or {}).get("vision")),
         )
 
     try:
