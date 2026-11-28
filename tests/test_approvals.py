@@ -43,7 +43,6 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
     monkeypatch.setattr(config, "build_model", lambda *a, **k: ShellAsker())
     app_mod.app.state.checkpointer = InMemorySaver()
-    app_mod._ALWAYS_ALLOW.clear()
     root = tmp_path / "project"
     root.mkdir()
     return root
@@ -135,3 +134,35 @@ def test_answering_an_approval_takes_no_new_snapshot(folder):
     thread = dict(send(folder, None, "make proof"))["session"]["id"]
     payload = done(send(folder, thread, resume={"decision": "reject"}))
     assert payload["usage"].get("snapshot") is None
+
+
+def test_always_allow_survives_a_restart(folder):
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    send(folder, thread, resume={"decision": "approve", "always": True})
+    (folder / "proof.txt").unlink()
+    # Nothing in memory survives a restart; the choice must come from the database.
+    from pos import db as db_mod
+
+    assert db_mod.allowed_tools(thread) == {"execute"}
+    payload = done(send(folder, thread, "again"))
+    assert payload.get("approval") is None and (folder / "proof.txt").exists()
+
+
+def test_opening_a_chat_shows_its_waiting_approval(folder):
+    from fastapi.testclient import TestClient
+
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    session = TestClient(app_mod.app).get(f"/sessions/{thread}").json()
+    assert session["pending_approval"]["tool"] == "execute"
+    send(folder, thread, resume={"decision": "reject"})
+    assert TestClient(app_mod.app).get(f"/sessions/{thread}").json()["pending_approval"] is None
+
+
+def test_without_a_sandbox_shell_commands_always_ask(folder, monkeypatch):
+    from pos import sandbox
+
+    monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(False, "bubblewrap is not installed"))
+    thread = dict(send(folder, None, "make proof"))["session"]["id"]
+    send(folder, thread, resume={"decision": "approve", "always": True})
+    payload = done(send(folder, thread, "again"))
+    assert payload["approval"]["tool"] == "execute"  # "always" doesn't apply unsandboxed

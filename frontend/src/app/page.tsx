@@ -13,6 +13,7 @@ import {
   type SessionSummary,
 } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
+import { fetchTools } from "@/lib/tools";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
 import { SettingsPage } from "@/components/SettingsPage";
@@ -44,6 +45,21 @@ export default function Home() {
   const [model, setModel] = useState("");
   // Set when the backend has no usable provider credentials.
   const [configError, setConfigError] = useState<string | null>(null);
+  // Shown when the agent's shell commands can't be sandboxed here.
+  const [sandboxWarning, setSandboxWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetchTools()
+      .then(({ sandbox }) => {
+        if (sandbox && !sandbox.ok) {
+          setSandboxWarning(
+            `Shell commands are not sandboxed: ${sandbox.reason}. ` +
+              (sandbox.required ? "They are refused." : "Each one asks for your approval.")
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
   // The open chat's folder is gone (known from the sidebar's folder_exists,
   // or learned when a send is refused). `noticeDismissed` = "Keep read-only".
   const [openedMissing, setOpenedMissing] = useState(false);
@@ -114,9 +130,9 @@ export default function Home() {
   const handleSelectSession = useCallback(
     async (summary: SessionSummary) => {
       try {
-        const { turns } = await fetchSession(summary.id);
+        const { turns, pending_approval } = await fetchSession(summary.id);
         workspace.setFolder(summary.folder);
-        session.loadHistory(summary.id, turns);
+        session.loadHistory(summary.id, turns, pending_approval ?? null);
         setOpenedMissing(!summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
@@ -251,6 +267,7 @@ export default function Home() {
           restoreDraft={session.refusedDraft}
           chatVersion={session.chatVersion}
           onUndo={setPendingUndo}
+          sandboxWarning={sandboxWarning}
           onDraftTaken={session.takeRefusedDraft}
           notice={
             session.pendingApproval && !session.replying && !readOnly ? (

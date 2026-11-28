@@ -12,7 +12,20 @@ export interface SkillInfo {
   description: string;
 }
 
-export async function fetchTools(): Promise<{ tools: ToolInfo[]; skills: SkillInfo[]; model: string }> {
+/** Whether the agent's shell commands run sandboxed, and if not, why. */
+export interface SandboxInfo {
+  ok: boolean;
+  reason: string;
+  /** POS_REQUIRE_SANDBOX: unsandboxed commands are refused, not asked about. */
+  required: boolean;
+}
+
+export async function fetchTools(): Promise<{
+  tools: ToolInfo[];
+  skills: SkillInfo[];
+  model: string;
+  sandbox?: SandboxInfo;
+}> {
   const res = await fetch(`${API_URL}/tools`);
   if (!res.ok) throw new Error(`GET /tools failed: ${res.status}`);
   return res.json();

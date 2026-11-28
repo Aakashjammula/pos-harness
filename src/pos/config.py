@@ -158,6 +158,10 @@ TITLE_MODEL = os.environ.get("POS_TITLE_MODEL", "").strip()
 # files somewhere. See sandbox.py.
 SHELL_NETWORK = os.environ.get("POS_SHELL_NETWORK", "").strip().lower() in ("1", "true", "yes")
 
+# Refuse shell commands when they can't be sandboxed (bubblewrap missing or
+# blocked, or not Linux), instead of running them after an approval.
+REQUIRE_SANDBOX = os.environ.get("POS_REQUIRE_SANDBOX", "").strip().lower() in ("1", "true", "yes")
+
 # Host names the server answers to. Anything else is refused: a web page on
 # another site can point its own domain at 127.0.0.1 ("DNS rebinding") and
 # would otherwise get this API -- files and a shell -- from your browser.

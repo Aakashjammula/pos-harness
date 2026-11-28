@@ -52,6 +52,8 @@ interface ChatPanelProps {
   chatVersion: number;
   /** Undoes a reply's file changes, given the snapshot taken before it. */
   onUndo?: (snapshot: string) => void;
+  /** Set when shell commands can't be sandboxed on this machine. */
+  sandboxWarning?: string | null;
   onDraftTaken?: () => void;
 }
 
@@ -130,6 +132,7 @@ export function ChatPanel({
   onDraftTaken,
   chatVersion,
   onUndo,
+  sandboxWarning,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -516,6 +519,11 @@ export function ChatPanel({
           {configError && (
             <span role="alert" className="text-[12px] text-danger">
               {configError}
+            </span>
+          )}
+          {sandboxWarning && (
+            <span role="alert" className="text-[12px] text-danger">
+              {sandboxWarning}
             </span>
           )}
         </div>

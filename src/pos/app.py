@@ -67,6 +67,7 @@ from pos import models as models_mod
 from pos import pricing
 from pos import prompt
 from pos import routes_files
+from pos import sandbox
 from pos import snapshots
 from pos import titles
 from pos import trace as trace_mod
@@ -171,8 +172,6 @@ def _caused_by_stop(error: BaseException | None) -> bool:
 
 # Replies in flight, by thread id. Single user, one process: a dict will do.
 _RUNS: dict[str, _Run] = {}
-# Tools the user said "always allow" for, by chat. In memory: a restart asks again.
-_ALWAYS_ALLOW: dict[str, set[str]] = {}
 # One lock per chat around "wait for the previous run, start the next", so
 # two requests for one chat can't both see it idle and both start.
 _LOCKS: dict[str, asyncio.Lock] = {}
@@ -387,6 +386,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     building it is cheap (no I/O), unlike the checkpointer's connection.
     """
     db.connect().close()  # ensure the app's own tables exist before serving
+    st = await asyncio.to_thread(sandbox.status)
+    if not st.ok:
+        logger.warning(
+            "Shell commands are NOT sandboxed: %s. %s",
+            st.reason,
+            "They are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Each one asks for approval.",
+        )
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
         app.state.checkpointer = checkpointer
         yield
@@ -486,6 +492,8 @@ async def chat_stream(body: ChatBody):
                 yield _sse("error", {"message": e.message, "code": e.code})
                 return
             model_spec = body.model or config.MODEL_NAME
+            # "Always allow in this chat", saved so it survives a restart.
+            always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
             try:
                 # Off the event loop, like every other slow step here: a
                 # blocked loop can't even read a /chat/stop request.
@@ -495,7 +503,7 @@ async def chat_stream(body: ChatBody):
                     root_dir=root_dir,
                     model_name=body.model,
                     cache_key=thread_id,
-                    always_allow=_ALWAYS_ALLOW.setdefault(thread_id, set()),
+                    always_allow=always_allowed,
                     # LM Studio only for now: OpenAI/Azure never received it
                     # (the stream_events kwarg below is ignored), and a model
                     # without reasoning would reject it.
@@ -523,7 +531,12 @@ async def chat_stream(body: ChatBody):
             # attached. The transcript keeps what was typed (stored above).
             if body.resume is not None:
                 if body.resume.always and body.resume.decision == "approve":
-                    _ALWAYS_ALLOW[thread_id].update(a["name"] for a in pending)
+                    for name in {a["name"] for a in pending}:
+                        # Never for an unsandboxed shell: each command is shown.
+                        if name == "execute" and not sandbox.status().ok:
+                            continue
+                        await asyncio.to_thread(db.allow_tool, thread_id, name)
+                        always_allowed.add(name)
                 agent_input: Any = Command(resume={"decisions": [{"type": body.resume.decision}] * len(pending)})
             elif pending:
                 # A new message while an approval waits: decline what was
@@ -757,6 +770,25 @@ def list_sessions(folder: str | None = None):
         conn.close()
 
 
+def _pending_approval(session_id: str) -> dict | None:
+    """The approval a chat is paused at, from its saved state, or None --
+    so the card comes back after a reload or a restart."""
+    saved = app.state.checkpointer.get_tuple({"configurable": {"thread_id": session_id}})
+    for _task, channel, value in (saved.pending_writes or []) if saved else []:
+        if channel == "__interrupt__":
+            interrupts = value if isinstance(value, (list, tuple)) else [value]
+            for interrupt in interrupts:
+                requests = (getattr(interrupt, "value", None) or {}).get("action_requests") or []
+                if requests:
+                    return {
+                        "tool": requests[0]["name"],
+                        "args": requests[0]["args"],
+                        "count": len(requests),
+                        "items": [{"tool": a["name"], "args": a["args"]} for a in requests],
+                    }
+    return None
+
+
 @app.get("/sessions/{session_id}")
 def get_session(session_id: str):
     """One session's stored turns, oldest first."""
@@ -781,7 +813,7 @@ def get_session(session_id: str):
             turn["usage"] = json.loads(usage_json) if usage_json else None
             turn["tool_calls"] = json.loads(tool_calls_json) if tool_calls_json else None
             turns.append(turn)
-        return {"turns": turns}
+        return {"turns": turns, "pending_approval": _pending_approval(session_id)}
     finally:
         conn.close()
 
@@ -806,7 +838,6 @@ async def delete_session(session_id: str):
             raise HTTPException(status_code=404, detail="session not found")
         await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
         await asyncio.to_thread(snapshots.delete, session_id)
-        _ALWAYS_ALLOW.pop(session_id, None)
     return {"deleted": session_id}
 
 
@@ -918,6 +949,8 @@ def list_tools():
         "tools": agent_mod.active_tools(),
         "skills": agent_mod.available_skills(),
         "model": config.MODEL_NAME,
+        # Shown as a warning banner when shell commands aren't sandboxed.
+        "sandbox": {**dataclasses.asdict(sandbox.status()), "required": config.REQUIRE_SANDBOX},
     }
 
 

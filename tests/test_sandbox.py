@@ -85,3 +85,22 @@ def test_secret_folders_inside_the_folder_are_hidden(folder):
     (folder / ".aws" / "credentials").write_text("AWS_SECRET\n")
     out = sh(folder, "cat .ssh/id_x .aws/credentials 2>&1; echo end")
     assert "PRIVATE" not in out and "AWS_SECRET" not in out
+
+
+def test_status_reports_a_missing_bubblewrap(monkeypatch):
+    from pos import sandbox
+
+    sandbox.status.cache_clear()
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)
+    st = sandbox.status()
+    assert not st.ok and "bubblewrap" in st.reason
+    sandbox.status.cache_clear()
+
+
+def test_required_sandbox_refuses_to_run_unsandboxed(folder, monkeypatch):
+    from pos import config, sandbox
+
+    monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(False, "bubblewrap is not installed"))
+    monkeypatch.setattr(config, "REQUIRE_SANDBOX", True)
+    out = sh(folder, "echo should-not-run")
+    assert "should-not-run" not in out and "not sandboxed" in out.lower()

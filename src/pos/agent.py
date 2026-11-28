@@ -25,6 +25,7 @@ from pos import config
 from pos import pricing
 from pos.guards import GuardMiddleware
 from pos.prompt import SYSTEM_PROMPT
+from pos import sandbox
 from pos.sandbox import SandboxedShellBackend
 
 # Global skills, shared by every project -- skills/ at the repo root, but
@@ -246,6 +247,14 @@ class FolderMiddleware(AgentMiddleware):
         return await handler(self._with_folder(request))
 
 
+def _must_ask(tool: str, always_allowed: set[str]) -> bool:
+    """Whether `tool` waits for approval. Without a working sandbox, every
+    shell command asks, whatever was "always allowed" before."""
+    if tool == "execute" and not sandbox.status().ok:
+        return True
+    return tool not in always_allowed
+
+
 def available_skills() -> list[dict]:
     """The global skills the agent can load on demand.
 
@@ -407,7 +416,7 @@ def build_agent(
     middleware.append(
         HumanInTheLoopMiddleware(
             interrupt_on={
-                tool: {"allowed_decisions": ["approve", "reject"], "when": lambda _req, t=tool: t not in allowed}
+                tool: {"allowed_decisions": ["approve", "reject"], "when": lambda _req, t=tool: _must_ask(t, allowed)}
                 for tool in NEEDS_APPROVAL
             }
         )

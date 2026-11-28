@@ -20,15 +20,21 @@ is logged once.
 
 from __future__ import annotations
 
+import dataclasses
+import functools
 import logging
 import os
 import shlex
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 from deepagents.backends import LocalShellBackend
+from deepagents.backends.protocol import ExecuteResponse
 
+from pos import config
 from pos.guards import is_secret_name
 
 logger = logging.getLogger(__name__)
@@ -41,7 +47,39 @@ _HOME_TOOLCHAINS = (
 # Folders not worth walking when looking for secret files to blank out.
 _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", "target"}
 _MAX_DEPTH = 4
-_warned = False
+
+
+@dataclasses.dataclass(frozen=True)
+class SandboxStatus:
+    """Whether shell commands can be sandboxed here, and if not, why."""
+
+    ok: bool
+    reason: str
+
+
+@functools.cache
+def status() -> SandboxStatus:
+    """Checks once whether bubblewrap actually works on this machine.
+
+    Installed isn't enough: some systems (Ubuntu 24.04's AppArmor rules,
+    containers) forbid the user namespaces it needs, and every command
+    would then fail. So this runs a real, empty sandbox.
+    """
+    if not sys.platform.startswith("linux"):
+        return SandboxStatus(False, "shell sandboxing is only available on Linux (on Windows, run pos in WSL2)")
+    if shutil.which("bwrap") is None:
+        return SandboxStatus(False, "bubblewrap is not installed (install the `bubblewrap` package)")
+    try:
+        probe = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--unshare-net", "true"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return SandboxStatus(False, f"bubblewrap could not start: {e}")
+    if probe.returncode != 0:
+        detail = probe.stderr.strip().splitlines()[-1] if probe.stderr.strip() else f"exit {probe.returncode}"
+        return SandboxStatus(False, f"bubblewrap is installed but blocked on this system: {detail}")
+    return SandboxStatus(True, "")
 
 
 # Folders that hold credentials as a whole; hidden behind an empty tmpfs.
@@ -116,11 +154,17 @@ class SandboxedShellBackend(LocalShellBackend):
         self.network = network
 
     def execute(self, command: str, *, timeout: int | None = None) -> Any:
-        global _warned
-        if shutil.which("bwrap") is None:
-            if not _warned:
-                logger.warning("bubblewrap (bwrap) not found: shell commands run unsandboxed.")
-                _warned = True
+        st = status()
+        if not st.ok:
+            if config.REQUIRE_SANDBOX:
+                return ExecuteResponse(
+                    output=f"Refused: shell commands are not sandboxed here ({st.reason}), "
+                    "and POS_REQUIRE_SANDBOX is set.",
+                    exit_code=1,
+                    truncated=False,
+                )
+            # Reached only after the user approved this exact command (the
+            # approval card always asks when there is no sandbox).
             return super().execute(command, timeout=timeout)
         wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network), "/bin/sh", "-c", command])
         return super().execute(wrapped, timeout=timeout)

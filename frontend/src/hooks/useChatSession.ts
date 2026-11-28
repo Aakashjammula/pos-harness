@@ -261,12 +261,12 @@ export function useChatSession() {
   /** Loads a past session's stored turns into the transcript, and makes
    * new messages continue that same thread. */
   const loadHistory = useCallback(
-    (id: string, turns: StoredTurn[]) => {
+    (id: string, turns: StoredTurn[], pending: Approval | null = null) => {
       abortRef.current?.abort();
       abortRef.current = null;
       setReplying(false);
       setFolderMissing(false);
-      setPendingApproval(null);
+      setPendingApproval(pending); // the card comes back after a reload
       setChatVersion((v) => v + 1);
       setThreadId(id);
       setLines(

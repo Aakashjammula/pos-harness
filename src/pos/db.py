@@ -83,6 +83,12 @@ CREATE INDEX IF NOT EXISTS idx_turns_thread_id ON turns (thread_id);
 -- what was spent on it: the provider still billed for it, so a usage page
 -- that forgets is simply wrong. One row per day and model, holding counts
 -- only -- no messages, no tool results, nothing readable.
+CREATE TABLE IF NOT EXISTS session_permissions (
+    thread_id TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    PRIMARY KEY (thread_id, tool)
+);
+
 CREATE TABLE IF NOT EXISTS usage_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day TEXT NOT NULL,
@@ -175,6 +181,7 @@ def delete_session(session_id: str) -> bool:
     with connect() as conn:
         _ledger_session(conn, session_id)
         conn.execute("DELETE FROM turns WHERE thread_id = ?", (session_id,))
+        conn.execute("DELETE FROM session_permissions WHERE thread_id = ?", (session_id,))
         cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
 
@@ -191,3 +198,16 @@ def clear_ledger() -> int:
     with connect() as conn:
         cursor = conn.execute("DELETE FROM usage_ledger")
         return cursor.rowcount
+
+
+def allowed_tools(thread_id: str) -> set[str]:
+    """Tools the user chose "Always allow in this chat" for."""
+    with connect() as conn:
+        rows = conn.execute("SELECT tool FROM session_permissions WHERE thread_id = ?", (thread_id,))
+        return {r["tool"] for r in rows}
+
+
+def allow_tool(thread_id: str, tool: str) -> None:
+    """Remembers "Always allow in this chat" for `tool`, across restarts."""
+    with connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO session_permissions (thread_id, tool) VALUES (?, ?)", (thread_id, tool))
