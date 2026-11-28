@@ -3,6 +3,8 @@ and a counter that proves the session stays open between calls.
 
 `--sleep N` waits N seconds before answering anything (a hanging server)."""
 
+import asyncio
+import os
 import sys
 import time
 
@@ -40,6 +42,25 @@ def counter() -> int:
     global _count
     _count += 1
     return _count
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def slow(seconds: float) -> str:
+    """Sleeps, then answers."""
+    await asyncio.sleep(seconds)
+    return "late"
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def die() -> str:
+    """Kills the server process mid-call."""
+    os._exit(1)
+
+
+@server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+def getenv(name: str) -> str:
+    """Returns an environment variable of the server process ('' if unset)."""
+    return os.environ.get(name, "")
 
 
 if __name__ == "__main__":

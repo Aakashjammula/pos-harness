@@ -21,6 +21,7 @@ from typing import Any
 from langchain_core.tools import BaseTool, StructuredTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
+from mcp.client.stdio import get_default_environment
 
 from pos import db
 
@@ -119,7 +120,8 @@ def _connection(c: ServerConfig) -> dict[str, Any]:
         raise ValueError("needs a command or a url")
     conn = {"transport": "stdio", "command": c.command, "args": list(c.args)}
     if c.env:
-        conn["env"] = {**os.environ, **c.env}
+        # Only the SDK's safe basics plus what this server was given: never the app's secrets.
+        conn["env"] = {**get_default_environment(), **c.env}
     return conn
 
 
@@ -246,19 +248,30 @@ class Registry:
                     name = base[: NAME_LIMIT - len(f"_{n}")] + f"_{n}"
                 taken.add(name)
                 read_only = (tool.metadata or {}).get("readOnlyHint") is True
-                built.append((name, self._sync_tool(name, tool), read_only, server.config.name))
+                built.append((name, self._sync_tool(name, tool, server.config.name), read_only, server.config.name))
         built.sort(key=lambda b: b[0])
         self._tools = [b[1] for b in built]
         self._read_only = {b[0]: b[2] for b in built}
         self._server_of = {b[0]: b[3] for b in built}
 
-    def _sync_tool(self, name: str, tool: BaseTool) -> BaseTool:
+    def _sync_tool(self, name: str, tool: BaseTool, server: str) -> BaseTool:
+
         def func(**kwargs: Any) -> Any:
-            return self._call(tool.coroutine(**kwargs))
+            try:
+                return self._call(tool.coroutine(**kwargs))
+            except Exception as e:  # never abort the chat turn
+                return self._failed_call(server, name, e)
 
         async def coroutine(**kwargs: Any) -> Any:
             # The session belongs to the registry loop, so the call runs there.
-            return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(tool.coroutine(**kwargs), self._loop))  # type: ignore[arg-type]
+            if self._loop is None:
+                return self._failed_call(server, name, RuntimeError("MCP is not running"))
+            fut = asyncio.run_coroutine_threadsafe(tool.coroutine(**kwargs), self._loop)
+            try:
+                return await asyncio.wait_for(asyncio.wrap_future(fut), CALL_TIMEOUT)
+            except Exception as e:
+                fut.cancel()
+                return self._failed_call(server, name, e)
 
         return StructuredTool(
             name=name,
@@ -275,7 +288,29 @@ class Registry:
         if self._loop is None:
             coro.close()
             raise RuntimeError("MCP is not running")
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=CALL_TIMEOUT)
+        fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        try:
+            return fut.result(timeout=CALL_TIMEOUT)
+        except BaseException:
+            fut.cancel()  # a timed-out call must not keep running on the session
+            raise
+
+    def _failed_call(self, server: str, tool: str, e: BaseException) -> tuple[str, None]:
+        """The model's view of a failed call: an error message, never an exception.
+
+        A timeout leaves the server alone (it may only be slow); any other
+        failure means the session is gone, so the server is marked failed and
+        its tools leave the list."""
+        if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
+            msg = f"Error: {tool} timed out after {CALL_TIMEOUT:g}s."
+        else:
+            msg = f"Error: {tool} failed ({_reason(e)}). The {server} connector is unavailable."
+            srv = self._servers.get(server)
+            if srv is not None and srv.status == "running":
+                srv.status = f"failed: {_reason(e)}"
+                logger.warning("MCP server %r: %s", server, srv.status)
+                self._build_tools()
+        return msg, None
 
     def tools(self) -> list[BaseTool]:
         """Tools of running, enabled servers, sorted by final name."""

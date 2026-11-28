@@ -160,6 +160,48 @@ def test_session_persists_between_calls(started):
     assert (text(first), text(second)) == ("1", "2")
 
 
+def get(r: mcp.Registry, name: str):
+    return next(t for t in r.tools() if t.name == f"mcp__fake__{name}")
+
+
+def test_slow_call_returns_error_and_is_cancelled(started, monkeypatch):
+    monkeypatch.setattr(mcp, "CALL_TIMEOUT", 0.5)
+    r = started(fake())
+    out = get(r, "slow").invoke({"seconds": 5})
+    assert "timed out" in text(out).lower()
+    assert r.statuses()["fake"] == "running"  # slow is not dead
+    assert text(get(r, "echo").invoke({"text": "ok"})) == "echo:ok"
+
+
+def test_killed_server_fails_calls_softly_and_leaves_tools(started):
+    r = started(fake())
+    out = get(r, "die").invoke({})
+    assert isinstance(text(out), str) and text(out)
+    assert r.statuses()["fake"].startswith("failed")
+    assert r.tools() == []
+    # a stale reference still answers with an error, never raises
+
+
+def test_killed_server_async_call_does_not_raise(started):
+    import asyncio
+
+    r = started(fake())
+    tool = get(r, "die")
+    assert text(asyncio.run(tool.ainvoke({})))
+
+
+def test_secrets_in_parent_env_do_not_reach_servers(started, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret")
+    r = started(fake(env={"MY_VAR": "1"}))  # configured env must not drag the rest along
+    assert text(get(r, "getenv").invoke({"name": "OPENAI_API_KEY"})) in ("", "[]")
+    assert text(get(r, "getenv").invoke({"name": "PATH"}))  # safe defaults still there
+
+
+def test_configured_env_reaches_server(started):
+    r = started(fake(env={"MY_VAR": "yes"}))
+    assert text(get(r, "getenv").invoke({"name": "MY_VAR"})) == "yes"
+
+
 # -- agent: approvals and wiring ------------------------------------------
 
 
