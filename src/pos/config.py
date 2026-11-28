@@ -97,6 +97,8 @@ PROVIDER, CONFIG_ERROR = _detect_provider()
 # OpenAI SDK requires the field to be non-empty even when the server
 # ignores it.
 LMSTUDIO_BASE_URL = os.environ.get("LMSTUDIO_BASE_URL")
+# Only when LM Studio's server has "Require API token" on.
+LMSTUDIO_API_KEY = os.environ.get("LMSTUDIO_API_KEY") or None
 
 # Which providers this .env can actually reach.
 AVAILABLE_PROVIDERS = {
@@ -268,5 +270,5 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     if provider == "lmstudio":
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        return lmstudio.chat_model(name, base_url=LMSTUDIO_BASE_URL, **kwargs)
+        return lmstudio.chat_model(name, base_url=LMSTUDIO_BASE_URL, api_key=LMSTUDIO_API_KEY, **kwargs)
     return init_chat_model(f"{provider}:{name}", **kwargs)

@@ -300,6 +300,14 @@ def openai_models(api_key: str) -> tuple[list[str], str | None]:
     return ids, None
 
 
+def _lmstudio_headers() -> dict[str, str]:
+    """Headers for LM Studio's REST calls, with its API token if one is set."""
+    headers = {"User-Agent": "pos-harness"}
+    if config.LMSTUDIO_API_KEY:
+        headers["Authorization"] = f"Bearer {config.LMSTUDIO_API_KEY}"
+    return headers
+
+
 def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
     """The models an LM Studio server currently has loaded.
 
@@ -315,7 +323,7 @@ def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
     Returns:
         Sorted model ids, and a message if the call failed.
     """
-    request = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers={"User-Agent": "pos-harness"})
+    request = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_lmstudio_headers())
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
             payload = json.loads(response.read())
@@ -330,7 +338,7 @@ _FREE = Rates(input=0.0, cached=0.0, cache_write=0.0, output=0.0)
 
 
 def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
-    request = urllib.request.Request(f"{host}{path}", headers={"User-Agent": "pos-harness"})
+    request = urllib.request.Request(f"{host}{path}", headers=_lmstudio_headers())
     with urllib.request.urlopen(request, timeout=5) as response:
         return json.loads(response.read())
 

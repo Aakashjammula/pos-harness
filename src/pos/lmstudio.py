@@ -170,7 +170,9 @@ def _shared_clients() -> tuple[httpx.Client, httpx.AsyncClient]:
     return httpx.Client(transport=wrapped, timeout=_TIMEOUT), httpx.AsyncClient(transport=wrapped, timeout=_TIMEOUT)
 
 
-def chat_model(name: str, *, base_url: str, transport: Any | None = None, **kwargs: Any) -> ChatOpenAI:
+def chat_model(
+    name: str, *, base_url: str, api_key: str | None = None, transport: Any | None = None, **kwargs: Any
+) -> ChatOpenAI:
     """A ChatOpenAI for LM Studio's Responses API that keeps the thinking.
 
     Args:
@@ -187,7 +189,8 @@ def chat_model(name: str, *, base_url: str, transport: Any | None = None, **kwar
     return ChatOpenAI(
         model=name,
         base_url=base_url,
-        api_key="not-needed",
+        # LM Studio ignores the key unless its server requires one.
+        api_key=api_key or "not-needed",
         use_responses_api=True,
         # LM Studio would otherwise keep every response in memory for
         # `previous_response_id`, which pos never uses: it sends the thread.
