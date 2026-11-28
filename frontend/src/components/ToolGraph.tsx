@@ -1,124 +1,92 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Background, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { fetchTools, type SkillInfo, type ToolInfo } from "@/lib/tools";
+import type { ToolInfo } from "@/lib/tools";
 
-const NODE_BASE =
-  "rounded-lg border px-3 py-1.5 text-[12px] font-medium whitespace-nowrap";
+const NODE_BASE = "rounded-lg border px-3 py-1.5 text-[12px] font-medium whitespace-nowrap";
+const BARE = { background: "transparent", border: "none", padding: 0, width: "auto" } as const;
 
-/** Builds the model-in-the-middle graph: one node per tool, each wired
- * back to the model. Inactive tools (no API key) are dimmed rather than
- * hidden, so it's clear what's available but switched off. */
-function toGraph(tools: ToolInfo[], model: string): { nodes: Node[]; edges: Edge[] } {
-  const modelId = "model";
-  const nodes: Node[] = [
-    {
-      id: modelId,
-      position: { x: 0, y: Math.max(0, (tools.length - 1) * 21) },
-      data: {
-        label: (
-          <div className={`${NODE_BASE} border-accent-tint bg-accent-tint text-accent`}>{model}</div>
-        ),
-      },
-      type: "input",
-      draggable: false,
-      style: { background: "transparent", border: "none", padding: 0, width: "auto" },
-    },
-  ];
+/** Where a tool comes from, as a group name: "files & shell", "skills", or a connector. */
+export function groupOf(tool: ToolInfo): string {
+  if (tool.source.startsWith("mcp:")) return tool.source.slice(4);
+  if (tool.source === "filesystem") return "files & shell";
+  return tool.source;
+}
+
+/** The short name inside its group: "mcp__tavily__tavily_search" -> "tavily_search". */
+export function shortName(tool: ToolInfo): string {
+  return tool.source.startsWith("mcp:") ? tool.name.replace(`mcp__${tool.source.slice(4)}__`, "") : tool.name;
+}
+
+function box(id: string, x: number, y: number, label: React.ReactNode, type: "input" | "output" | "default"): Node {
+  return { id, position: { x, y }, data: { label }, type, draggable: false, style: BARE };
+}
+
+/** Level 1: the model and one node per group. Level 2: a group and its tools. */
+function toGraph(tools: ToolInfo[], model: string, group: string | null): { nodes: Node[]; edges: Edge[] } {
   const edges: Edge[] = [];
-
-  tools.forEach((tool, i) => {
-    nodes.push({
-      id: tool.name,
-      position: { x: 240, y: i * 42 },
-      data: {
-        label: (
-          <div
-            title={tool.description}
-            className={`${NODE_BASE} ${
-              tool.active
-                ? "border-border bg-surface-sunken text-text"
-                : "border-border bg-surface-sunken text-text-faint opacity-60"
-            }`}
-          >
-            {tool.name}
-            {!tool.active && " (off)"}
+  if (group === null) {
+    const groups = [...new Map(tools.map((t) => [groupOf(t), 0])).keys()];
+    const nodes = [box("root", 0, Math.max(0, (groups.length - 1) * 24), <div className={`${NODE_BASE} border-accent-tint bg-accent-tint text-accent`}>{model}</div>, "input")];
+    groups.forEach((g, i) => {
+      const n = tools.filter((t) => groupOf(t) === g).length;
+      nodes.push(
+        box(`g:${g}`, 260, i * 48, (
+          <div className={`${NODE_BASE} cursor-pointer border-border bg-surface-sunken text-text hover:border-accent`}>
+            {g} <span className="text-text-faint">· {n} ›</span>
           </div>
-        ),
-      },
-      type: "output",
-      draggable: false,
-      style: { background: "transparent", border: "none", padding: 0, width: "auto" },
+        ), "output")
+      );
+      edges.push({ id: `root-${g}`, source: "root", target: `g:${g}`, animated: true, style: { stroke: "var(--border)" } });
     });
-    edges.push({
-      id: `${modelId}-${tool.name}`,
-      source: modelId,
-      target: tool.name,
-      animated: tool.active,
-      style: { stroke: "var(--border)" },
-    });
+    return { nodes, edges };
+  }
+  const mine = tools.filter((t) => groupOf(t) === group);
+  const nodes = [box("root", 0, Math.max(0, (mine.length - 1) * 21), <div className={`${NODE_BASE} border-accent-tint bg-accent-tint text-accent`}>{group}</div>, "input")];
+  mine.forEach((t, i) => {
+    nodes.push(
+      box(t.name, 260, i * 42, (
+        <div title={t.description} className={`${NODE_BASE} border-border bg-surface-sunken ${t.active ? "text-text" : "text-text-faint opacity-60"}`}>
+          {shortName(t)}
+        </div>
+      ), "output")
+    );
+    edges.push({ id: `root-${t.name}`, source: "root", target: t.name, style: { stroke: "var(--border)" } });
   });
-
   return { nodes, edges };
 }
 
-/** What the agent can currently do, as a graph. */
-export function ToolGraph() {
-  const [data, setData] = useState<{ tools: ToolInfo[]; skills: SkillInfo[]; model: string } | null>(null);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    fetchTools()
-      .then(setData)
-      .catch(() => setError(true));
-  }, []);
-
-  const graph = useMemo(() => (data ? toGraph(data.tools ?? [], data.model) : { nodes: [], edges: [] }), [data]);
-  const skills = data?.skills ?? [];
-
-  if (error) return <div className="text-[12.5px] text-text-faint">Couldn&apos;t reach the backend.</div>;
-  if (!data) return <div className="text-[12.5px] text-text-faint">Loading…</div>;
-
+/** What the agent can call, as a graph: groups first, a click opens one. */
+export function ToolGraph({
+  tools,
+  model,
+  group,
+  onOpenGroup,
+}: {
+  tools: ToolInfo[];
+  model: string;
+  group: string | null;
+  onOpenGroup: (group: string) => void;
+}) {
+  const graph = useMemo(() => toGraph(tools, model, group), [tools, model, group]);
   return (
-    <div className="grid gap-3">
-      <div className="h-[320px] w-full overflow-hidden rounded-xl border border-border">
-        <ReactFlow
-          nodes={graph.nodes}
-          edges={graph.edges}
-          fitView
-          fitViewOptions={{ padding: 0.2 }}
-          nodesConnectable={false}
-          nodesDraggable={false}
-          zoomOnScroll={false}
-          panOnDrag={false}
-        >
-          <Background gap={16} color="var(--border)" />
-        </ReactFlow>
-      </div>
-
-      {/* Skills as chips rather than graph nodes -- 20+ boxes would make the
-          graph unreadable, and skills are loaded on demand, not wired in.
-          Defaulted, since an older backend's /tools has no `skills` at all. */}
-      {skills.length > 0 && (
-        <div>
-          <div className="mb-1.5 text-[12px] text-text-muted">
-            Skills <span className="text-text-faint">({skills.length}, loaded on demand)</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {skills.map((s) => (
-              <span
-                key={s.name}
-                title={s.description}
-                className="rounded-full border border-border bg-surface-sunken px-2.5 py-1 text-[11.5px] text-text-muted"
-              >
-                {s.name}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
+    <div className="h-[420px] w-full overflow-hidden rounded-xl border border-border">
+      <ReactFlow
+        key={group ?? "root"}
+        nodes={graph.nodes}
+        edges={graph.edges}
+        fitView
+        fitViewOptions={{ padding: 0.2 }}
+        nodesConnectable={false}
+        nodesDraggable={false}
+        zoomOnScroll={false}
+        panOnDrag={false}
+        onNodeClick={(_, node) => node.id.startsWith("g:") && onOpenGroup(node.id.slice(2))}
+      >
+        <Background gap={16} color="var(--border)" />
+      </ReactFlow>
     </div>
   );
 }

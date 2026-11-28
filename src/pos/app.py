@@ -981,6 +981,7 @@ def clear_deleted_usage():
 
 class SettingsBody(BaseModel):
     browser_visible: bool | None = None
+    disabled: list[str] | None = None  # connectors switched off
 
 
 @app.get("/settings")

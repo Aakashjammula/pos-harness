@@ -43,6 +43,8 @@ export async function fetchSystemPrompt(): Promise<string> {
 export interface UiSettings {
   /** Show the agent's browser window instead of running it headless. */
   browser_visible: boolean;
+  /** Connectors switched off. */
+  disabled: string[];
 }
 
 export async function fetchSettings(): Promise<UiSettings> {

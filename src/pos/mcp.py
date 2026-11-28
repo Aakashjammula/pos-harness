@@ -115,7 +115,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
     )
 
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "disabled": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -141,8 +141,11 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
     b = replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
     if b.name == "playwright":
         if load_settings()["browser_visible"]:
-            # A window you can watch (Settings → Plugins).
-            b = replace(b, args=tuple(a for a in b.args if a != "--headless"))
+            # A window you can watch (Settings → Plugins). It needs the
+            # desktop's display: servers otherwise get only the SDK's
+            # minimal environment (HOME, PATH, USER...).
+            display = {k: os.environ[k] for k in ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR") if os.environ.get(k)}
+            b = replace(b, args=tuple(a for a in b.args if a != "--headless"), env={**b.env, **display})
         # Its snapshot/screenshot tools write files relative to the server's
         # cwd -- which would be pos's own checkout (memory/, data/, .env) --
         # so it runs in a scratch folder of its own. And the browser may not
@@ -178,6 +181,10 @@ def load_configs() -> list[ServerConfig]:
                     logger.warning("Ignoring MCP server %r in mcp.json: %s", name, e)
         except (OSError, ValueError, AttributeError) as e:
             logger.warning("Could not read %s: %s", path, e)
+    # Switched off in Settings → Plugins.
+    for name in load_settings()["disabled"]:
+        if name in configs:
+            configs[name] = replace(configs[name], enabled=False, unavailable=None)
     return list(configs.values())
 
 

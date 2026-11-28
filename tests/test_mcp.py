@@ -474,3 +474,24 @@ def test_settings_route_saves_and_restarts(data_dir, monkeypatch):
     assert client.get("/settings", headers=h).json()["browser_visible"] is False
     r = client.put("/settings", json={"browser_visible": True}, headers=h)
     assert r.json()["browser_visible"] is True and restarted
+
+
+def test_visible_browser_gets_the_display(data_dir, monkeypatch):
+    # Without these the browser has nowhere to draw its window.
+    monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-1")
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+    mcp.save_settings({"browser_visible": True})
+    env = _builtin("playwright").env
+    assert env["WAYLAND_DISPLAY"] == "wayland-1" and env["DISPLAY"] == ":0" and env["XDG_RUNTIME_DIR"]
+    mcp.save_settings({"browser_visible": False})
+    assert "DISPLAY" not in _builtin("playwright").env
+
+
+def test_connectors_can_be_switched_off(data_dir, monkeypatch):
+    monkeypatch.setenv("TAVILY_API_KEY", "x")
+    mcp.save_settings({"disabled": ["tavily", "playwright"]})
+    assert not _builtin("tavily").enabled and not _builtin("playwright").enabled
+    assert _builtin("tavily").unavailable is None  # off by choice, not "not configured"
+    mcp.save_settings({"disabled": []})
+    assert _builtin("tavily").enabled
