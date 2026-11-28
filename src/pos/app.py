@@ -118,6 +118,9 @@ class ChatBody(BaseModel):
     reasoning_effort: str = ""  # a level from /models; "" = the model's own default
     model: str | None = None
     images: list[ImageIn] = Field(default_factory=list, max_length=8)
+    # "manual": ask before every action that changes things; "auto": run them
+    # and stop only for unsafe-looking ones (agent._looks_unsafe).
+    permission_mode: Literal["manual", "auto"] = "manual"
 
 
 class StopBody(BaseModel):
@@ -555,6 +558,7 @@ async def chat_stream(body: ChatBody):
                     model_name=body.model,
                     cache_key=thread_id,
                     always_allow=always_allowed,
+                    permission_mode=body.permission_mode,
                     # Only a level this model has, in its provider's words; a
                     # model without thinking, or a level saved under another
                     # model, gets nothing and so its own default.

@@ -5,6 +5,7 @@ import type { TranscriptLine } from "@/lib/types";
 import { formatUsageDetail, formatUsageLine } from "@/lib/format";
 import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
+import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
 import { FolderIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { Markdown } from "./Markdown";
@@ -33,6 +34,8 @@ interface ChatPanelProps {
   onModelChange: (model: string) => void;
   levels: string[];
   level: string;
+  permissionMode: PermissionMode;
+  onPermissionModeChange: (m: PermissionMode) => void;
   onLevelChange: (level: string) => void;
   folderName: string | null; // null = no folder open yet -- chat is locked until then
   folderPath: string | null; // the same folder's real path, for @-mention search
@@ -133,6 +136,8 @@ export function ChatPanel({
   onModelChange,
   levels,
   level,
+  permissionMode,
+  onPermissionModeChange,
   onLevelChange,
   folderName,
   folderPath,
@@ -816,6 +821,7 @@ export function ChatPanel({
               {levels.length > 0 && (
                 <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
               )}
+              <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
               <ContextMeter used={contextUsed} window={contextWindow} costUsd={chatCostUsd} />
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where

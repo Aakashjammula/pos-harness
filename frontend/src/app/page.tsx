@@ -23,6 +23,7 @@ import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import type { ImageAttachment } from "@/lib/chatStream";
+import type { PermissionMode } from "@/components/PermissionPicker";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
@@ -33,6 +34,16 @@ export default function Home() {
   // The level last picked. Shown only while the selected model has it; any
   // other model gets its own default (see `levels` below).
   const [level, setLevel] = useState("");
+  // Manual or Auto, kept across chats and reloads.
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>("manual");
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
+    if (localStorage.getItem("pos.permissionMode") === "auto") setPermissionModeState("auto");
+  }, []);
+  const setPermissionMode = (m: PermissionMode) => {
+    setPermissionModeState(m);
+    localStorage.setItem("pos.permissionMode", m);
+  };
   const [showSettings, setShowSettings] = useState(false);
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   // The chat awaiting a delete confirmation; null when no dialog is open.
@@ -131,8 +142,8 @@ export default function Home() {
 
   const handleSendText = useCallback(
     (text: string, images?: ImageAttachment[]) =>
-      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: effectiveLevel, model, images }),
-    [session, workspace.folderPath, effectiveLevel, model]
+      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: effectiveLevel, model, images, permissionMode }),
+    [session, workspace.folderPath, effectiveLevel, model, permissionMode]
   );
 
   // Opening a past chat also switches to the folder it belongs to -- otherwise
@@ -236,6 +247,8 @@ export default function Home() {
         <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
       ) : (
         <ChatPanel
+          permissionMode={permissionMode}
+          onPermissionModeChange={setPermissionMode}
           vision={!!selected?.vision}
           lines={session.lines}
           lineCountLabel={session.lineCountLabel}
@@ -280,6 +293,7 @@ export default function Home() {
                   session.sendText("", {
                     folder: workspace.folderPath,
                     reasoningEffort: effectiveLevel,
+                    permissionMode,
                     model,
                     resume: { decision, always },
                   })

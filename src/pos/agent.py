@@ -286,12 +286,61 @@ class FolderMiddleware(AgentMiddleware):
         return await handler(self._with_folder(request))
 
 
-def _must_ask(tool: str, always_allowed: set[str]) -> bool:
-    """Whether `tool` waits for approval. Without a working sandbox, every
-    shell command asks, whatever was "always allowed" before."""
+# Auto mode stops for these shell commands: hard to undo, or reach past the
+# folder (privileges, git remotes, piping a download into a shell).
+_RISKY_COMMAND = re.compile(
+    r"\brm\s+(-\w+\s+)*-\w*[rRf]"
+    r"|\bsudo\b|\bsu\s"
+    r"|\bgit\s+(push|reset\s+--hard|clean\s+-\w*f)"
+    r"|\|\s*(sh|bash|zsh|python3?)\b"
+    r"|\bdd\s+if=|\bmkfs|\b(chmod|chown)\s+-R"
+    r"|\bkill\s+-9|\b(shutdown|reboot|poweroff)\b|>\s*/dev/sd"
+)
+# Typing that looks like a credential: a known key shape, or a long run of
+# letters and digits with no spaces.
+_SECRET_TEXT = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
+_SECRET_FIELD = re.compile(r"pass|secret|token|api.?key|otp|pin\b|cvv|card", re.I)
+PERMISSION_MODES = ("manual", "auto")
+
+
+def _looks_unsafe(tool: str, args: dict, root: str | None, builtin_servers: set[str]) -> bool:
+    """Auto mode's rules: which actions still stop for a yes."""
+    if tool == "execute":
+        return not sandbox.status().ok or bool(_RISKY_COMMAND.search(str(args.get("command", ""))))
+    if tool == "delete":
+        path = str(args.get("file_path") or args.get("path") or "")
+        # A file comes back with Undo; a whole folder is a bigger thing to lose.
+        return not root or (Path(root) / path.lstrip("/")).is_dir() or path.strip("/ ") in ("", ".")
+    if tool.startswith("mcp__"):
+        server = tool.split("__")[1]
+        if server not in builtin_servers:
+            return True  # a connector you added: pos can't know what it changes
+        if tool.endswith("browser_type"):
+            text = str(args.get("text", ""))
+            return bool(_SECRET_TEXT.search(text) or _SECRET_FIELD.search(str(args.get("element", ""))))
+        return False
+    return True
+
+
+def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root: str | None = None,
+              builtin_servers: set[str] | None = None) -> bool:
+    """Whether a call waits for approval.
+
+    Manual asks for every action that changes things, unless "always allow"
+    was given in this chat. Auto runs them and stops only for ones that look
+    unsafe, by fixed rules (never the model's own judgement, which a web page
+    could talk round). Without a working sandbox every shell command asks,
+    in both modes.
+    """
+    call = request.tool_call
+    tool, args = call.get("name", ""), call.get("args") or {}
     if tool == "execute" and not sandbox.status().ok:
         return True
-    return tool not in always_allowed
+    if tool in always_allowed:
+        return False
+    if mode == "auto":
+        return _looks_unsafe(tool, args, root, builtin_servers or set())
+    return True
 
 
 def _mcp_needs_approval(read_only: dict[str, bool]) -> list[str]:
@@ -368,6 +417,7 @@ def build_agent(
     reasoning_effort: str | None = None,
     cache_key: str | None = None,
     always_allow: set[str] | None = None,
+    permission_mode: str = "manual",
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -466,12 +516,16 @@ def build_agent(
     # Shell commands and deletes wait for the user: the run pauses, the UI
     # shows what the agent wants to do, and the user's answer resumes it.
     allowed = always_allow if always_allow is not None else set()
+    builtin_servers = {b.name for b in mcp.BUILTINS}
     # One reading of the connectors for both the tool list and the approvals.
     mcp_tools, mcp_read_only = mcp.registry.snapshot()
     middleware.append(
         HumanInTheLoopMiddleware(
             interrupt_on={
-                tool: {"allowed_decisions": ["approve", "reject"], "when": lambda _req, t=tool: _must_ask(t, allowed)}
+                tool: {
+                    "allowed_decisions": ["approve", "reject"],
+                    "when": lambda req: _must_ask(req, allowed, permission_mode, folder, builtin_servers),
+                }
                 for tool in (*NEEDS_APPROVAL, *_mcp_needs_approval(mcp_read_only))
             }
         )

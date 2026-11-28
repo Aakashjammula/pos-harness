@@ -24,6 +24,7 @@ interface SendOptions {
   resume?: Resume;
   /** Images to send with the message (vision models only). */
   images?: ImageAttachment[];
+  permissionMode?: "manual" | "auto";
 }
 
 /**
@@ -132,6 +133,7 @@ export function useChatSession() {
           model: options.model ?? null,
           ...(options.resume ? { resume: options.resume } : {}),
           ...(images.length ? { images } : {}),
+          permission_mode: options.permissionMode ?? "manual",
         },
         {
           onSession: (id) => {

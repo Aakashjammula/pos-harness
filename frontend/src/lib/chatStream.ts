@@ -52,6 +52,7 @@ export interface ChatRequest {
   resume?: Resume;
   /** Images for a vision model: base64 data without the data: prefix. */
   images?: ImageAttachment[];
+  permission_mode?: "manual" | "auto";
 }
 
 export interface ImageAttachment {
