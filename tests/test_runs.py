@@ -1,0 +1,141 @@
+"""A reply is saved even if the browser leaves; one run per chat; delete waits."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+
+from pos import app as app_mod
+from pos import config, db
+
+
+class SlowModel(BaseChatModel):
+    """Answers "ok" after a pause, so a test can leave mid-reply."""
+
+    delay: float = 0.6
+
+    @property
+    def _llm_type(self) -> str:
+        return "slow"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "SlowModel":
+        return self
+
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        time.sleep(self.delay)
+        return ChatResult(generations=[ChatGeneration(message=AIMessage("ok"))])
+
+
+@pytest.fixture
+def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    data = tmp_path / "data"
+    monkeypatch.setattr(db, "DB_DIR", data)
+    monkeypatch.setattr(db, "DB_PATH", data / "checkpoint.db")
+    monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: SlowModel())
+    app_mod.app.state.checkpointer = InMemorySaver()
+    folder = tmp_path / "project"
+    folder.mkdir()
+    return folder
+
+
+def body(folder: Path, thread_id: str | None = None, text: str = "hi"):
+    return app_mod.ChatBody(message=text, folder=str(folder), thread_id=thread_id, model="lmstudio:x")
+
+
+def assistant_turns(thread_id: str) -> list[str]:
+    conn = db.connect()
+    try:
+        rows = conn.execute("SELECT text FROM turns WHERE thread_id = ? AND role = 'assistant'", (thread_id,))
+        return [r["text"] for r in rows]
+    finally:
+        conn.close()
+
+
+def test_reply_is_saved_when_the_browser_leaves(setup):
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t1"))
+
+        async def browser():
+            async for _ in response.body_iterator:
+                pass
+
+        reader = asyncio.create_task(browser())
+        await asyncio.sleep(0.3)  # mid-reply: the model is still answering
+        reader.cancel()  # what Starlette does when the browser disconnects
+        await asyncio.gather(reader, return_exceptions=True)
+        for _ in range(50):  # the finished turn is saved in the background
+            if assistant_turns("t1"):
+                break
+            await asyncio.sleep(0.1)
+
+    asyncio.run(scenario())
+    assert len(assistant_turns("t1")) == 1
+
+
+def test_two_requests_on_one_chat_never_run_together(setup):
+    async def drain(b):
+        response = await app_mod.chat_stream(b)
+        return [chunk async for chunk in response.body_iterator]
+
+    async def scenario():
+        await drain(body(setup, "t2", "first"))
+        running = {"now": 0, "max": 0}
+        real = app_mod._stream_turn
+
+        def counting(*a, **k):
+            running["now"] += 1
+            running["max"] = max(running["max"], running["now"])
+            try:
+                yield from real(*a, **k)
+            finally:
+                running["now"] -= 1
+
+        app_mod._stream_turn = counting
+        try:
+            await asyncio.gather(drain(body(setup, "t2", "a")), drain(body(setup, "t2", "b")))
+        finally:
+            app_mod._stream_turn = real
+        return running["max"]
+
+    assert asyncio.run(scenario()) == 1
+
+
+def test_delete_waits_for_a_running_reply(setup):
+    conn = db.connect()
+    conn.execute("INSERT INTO sessions (id, folder, title) VALUES ('t3', ?, 'x')", (str(setup),))
+    conn.commit()
+    conn.close()
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t3"))
+        it = response.body_iterator
+        await it.__anext__()
+        consumer = asyncio.create_task(_drain(it))
+        for _ in range(100):  # until the reply is actually running
+            if "t3" in app_mod._RUNS:
+                break
+            await asyncio.sleep(0.02)
+        await app_mod.delete_session("t3")
+        await consumer
+        await asyncio.sleep(0.3)
+
+    async def _drain(it):
+        async for _ in it:
+            pass
+
+    asyncio.run(scenario())
+    assert assistant_turns("t3") == []
+    conn = db.connect()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM sessions WHERE id = 't3'").fetchone()[0] == 0
+    finally:
+        conn.close()

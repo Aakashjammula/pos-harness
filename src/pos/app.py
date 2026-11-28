@@ -109,6 +109,9 @@ class _Run:
 
     stop: threading.Event
     worker: asyncio.Future
+    # Saves the turn once the worker ends -- a task of its own, so it
+    # finishes even when the browser that asked for the reply has left.
+    finished: asyncio.Task | None = None
 
 
 class _Stopped(Exception):
@@ -151,6 +154,19 @@ def _caused_by_stop(error: BaseException | None) -> bool:
 
 # Replies in flight, by thread id. Single user, one process: a dict will do.
 _RUNS: dict[str, _Run] = {}
+# One lock per chat around "wait for the previous run, start the next", so
+# two requests for one chat can't both see it idle and both start.
+_LOCKS: dict[str, asyncio.Lock] = {}
+# Strong references to background save tasks (asyncio keeps only weak ones).
+_BACKGROUND: set[asyncio.Task] = set()
+
+
+async def _wait_for_run(run: _Run) -> None:
+    """Stops a run and waits until it has stopped and saved its turn."""
+    run.stop.set()
+    await run.worker
+    if run.finished is not None:
+        await asyncio.shield(run.finished)
 
 
 def _stream_turn(
@@ -404,15 +420,18 @@ async def chat_stream(body: ChatBody):
             yield _sse("error", {"message": unusable})
             return
 
-        # One run per thread at a time. A reply whose browser went away may
-        # still be finishing; let it, so two runs never write one thread.
-        previous = _RUNS.get(thread_id)
-        if previous is not None and not previous.worker.done():
-            previous.stop.set()
-            await previous.worker
-
+        lock = _LOCKS.setdefault(thread_id, asyncio.Lock())
+        await lock.acquire()
+        locked = True
         conn = db.connect()
         try:
+            # One run per thread at a time. A reply still finishing (its
+            # browser may have left) is stopped and saved first, so two runs
+            # never write one thread.
+            previous = _RUNS.get(thread_id)
+            if previous is not None:
+                await _wait_for_run(previous)
+
             if new_session:
                 # Named from the first message right away -- no model call
                 # (see titles.from_message). POS_TITLE_MODEL may refine it later.
@@ -437,8 +456,12 @@ async def chat_stream(body: ChatBody):
             except folders.FolderError as e:
                 yield _sse("error", {"message": e.message, "code": e.code})
                 return
+            model_spec = body.model or config.MODEL_NAME
             try:
-                agent = agent_mod.build_agent(
+                # Off the event loop, like every other slow step here: a
+                # blocked loop can't even read a /chat/stop request.
+                agent = await asyncio.to_thread(
+                    agent_mod.build_agent,
                     app.state.checkpointer,
                     root_dir=root_dir,
                     model_name=body.model,
@@ -446,32 +469,31 @@ async def chat_stream(body: ChatBody):
                     # (the stream_events kwarg below is ignored), and a model
                     # without reasoning would reject it.
                     reasoning_effort=body.reasoning_effort.lower()
-                    if config.split_model(body.model or config.MODEL_NAME)[0] == "lmstudio"
+                    if config.split_model(model_spec)[0] == "lmstudio"
                     else None,
                 )
             except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
-                yield _sse("error", {"message": errors.explain(e, body.model or config.MODEL_NAME)})
+                yield _sse("error", {"message": errors.explain(e, model_spec)})
                 return
             cfg = {"configurable": {"thread_id": thread_id}}
             # Messages the thread already had, so we can tell which ones
             # THIS call adds (see the backend design discussion: a fresh
             # thread's state is `{}`, not a "messages": [] key).
-            prior_messages = agent.get_state(cfg).values.get("messages", [])
+            prior_messages = (await asyncio.to_thread(agent.get_state, cfg)).values.get("messages", [])
             prior_count = len(prior_messages)
 
             stop = threading.Event()
             # @-mentions become real paths for the tools, with small files
             # attached. The transcript keeps what was typed (stored above).
-            agent_text = files.expand_mentions(root_dir, text) if root_dir else text
+            agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
             try:
                 stream = agent.stream_events(
                     {"messages": [{"role": "user", "content": agent_text}]},
                     version="v3",
                     config={**cfg, "callbacks": [_StopHandler(stop)]},
-                    reasoning_effort=body.reasoning_effort.lower(),
                 )
             except Exception as e:  # noqa: BLE001 -- reported as an error event
-                yield _sse("error", {"message": errors.explain(e, body.model or config.MODEL_NAME)})
+                yield _sse("error", {"message": errors.explain(e, model_spec)})
                 return
 
             # The worker thread runs the stream and hands each event over a
@@ -500,62 +522,85 @@ async def chat_stream(body: ChatBody):
                         stream.abort()
                     loop.call_soon_threadsafe(queue.put_nowait, None)
 
+            async def finish() -> dict:
+                """Waits for the run, then saves the turn. Independent of the
+                browser: a reply cut short by a reload or a closed tab is still
+                stored, with its usage, as the checkpoint already holds it."""
+                await run.worker
+                if failure:
+                    return {"error": errors.explain(failure[0], model_spec)}
+                stopped = bool(out.get("stopped"))
+                if stopped and out.get("round"):
+                    # The round that was cut off never reached the checkpoint, so
+                    # the model would not know what it had said -- ask "what was
+                    # that about?" and it starts again from scratch. Keep the
+                    # partial reply in the thread, as Claude Code and Codex do.
+                    await asyncio.to_thread(
+                        agent.update_state, cfg, {"messages": [AIMessage(content=out["round"])]}, as_node="model"
+                    )
+                # A stopped run has no output; the checkpoint holds every step
+                # that finished before it was stopped.
+                final_state = (await asyncio.to_thread(agent.get_state, cfg)).values if stopped else stream.output
+                payload = trace_mod.build_trace(
+                    final_state["messages"][prior_count:],
+                    reasoning_effort=body.reasoning_effort.lower(),
+                    model_spec=model_spec,
+                )
+                payload["text"] = out["text"]
+                if stopped:
+                    payload["finish_reason"] = "stopped"
+                save = db.connect()
+                try:
+                    save.execute(
+                        """INSERT INTO turns
+                           (thread_id, role, text, model, finish_reason, reasoning_effort, usage_json, tool_calls_json)
+                           VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)""",
+                        (
+                            thread_id,
+                            payload["text"],
+                            payload["model"],
+                            payload["finish_reason"],
+                            payload["reasoning_effort"],
+                            json.dumps(payload["usage"]),
+                            json.dumps(payload["tool_calls"]),
+                        ),
+                    )
+                    save.commit()
+                finally:
+                    save.close()
+                return payload
+
             run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
+            run.finished = loop.create_task(finish())
+            _BACKGROUND.add(run.finished)
             _RUNS[thread_id] = run
-            run.worker.add_done_callback(
-                lambda _: _RUNS.pop(thread_id, None) if _RUNS.get(thread_id) is run else None
-            )
+
+            def forget(task: asyncio.Task) -> None:
+                _BACKGROUND.discard(task)
+                if _RUNS.get(thread_id) is run:
+                    _RUNS.pop(thread_id, None)
+
+            run.finished.add_done_callback(forget)
+            # The run is registered; the next request for this chat may now
+            # take the lock and will wait for this run through _RUNS.
+            lock.release()
+            locked = False
+
             try:
                 while (chunk := await queue.get()) is not None:
                     yield chunk
             finally:
                 # The browser went away mid-reply (closed tab, new chat):
-                # nobody is listening, so stop generating.
+                # nobody is listening, so stop generating. `finish` still
+                # saves what was produced.
                 if not run.worker.done():
                     stop.set()
-            await run.worker
-            if failure:
-                yield _sse("error", {"message": errors.explain(failure[0], body.model or config.MODEL_NAME)})
+            result = await asyncio.shield(run.finished)
+            if "error" in result:
+                yield _sse("error", {"message": result["error"]})
                 return
-            full_text = out["text"]
-            stopped = bool(out.get("stopped"))
-
-            if stopped and out.get("round"):
-                # The round that was cut off never reached the checkpoint, so
-                # the model would not know what it had said -- ask "what was
-                # that about?" and it starts again from scratch. Keep the
-                # partial reply in the thread, as Claude Code and Codex do.
-                await asyncio.to_thread(
-                    agent.update_state, cfg, {"messages": [AIMessage(content=out["round"])]}, as_node="model"
-                )
-            # A stopped run has no output; the checkpoint holds every step
-            # that finished before it was stopped.
-            final_state = agent.get_state(cfg).values if stopped else stream.output
-            new_messages = final_state["messages"][prior_count:]
-            payload = trace_mod.build_trace(
-                new_messages,
-                reasoning_effort=body.reasoning_effort.lower(),
-                model_spec=body.model or config.MODEL_NAME,
-            )
-            payload["text"] = full_text
-            if stopped:
-                payload["finish_reason"] = "stopped"
-
-            conn.execute(
-                """INSERT INTO turns
-                   (thread_id, role, text, model, finish_reason, reasoning_effort, usage_json, tool_calls_json)
-                   VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)""",
-                (
-                    thread_id,
-                    full_text,
-                    payload["model"],
-                    payload["finish_reason"],
-                    payload["reasoning_effort"],
-                    json.dumps(payload["usage"]),
-                    json.dumps(payload["tool_calls"]),
-                ),
-            )
-            conn.commit()
+            payload = result
+            full_text = payload["text"]
 
             yield _sse("done", payload)
 
@@ -584,6 +629,10 @@ async def chat_stream(body: ChatBody):
                     yield _sse("title", {"title": title, "usage": merged})
         finally:
             conn.close()
+            if locked:  # an early return before the run was registered
+                lock.release()
+            if not lock.locked() and _LOCKS.get(thread_id) is lock:
+                _LOCKS.pop(thread_id, None)
 
     return StreamingResponse(events(), media_type="text/event-stream")
 
@@ -654,7 +703,7 @@ def get_session(session_id: str):
 
 
 @app.delete("/sessions/{session_id}")
-def delete_session(session_id: str):
+async def delete_session(session_id: str):
     """Deletes a session: its metadata, its turns, and its memory.
 
     All three have to go together. Leaving the checkpoint behind would mean
@@ -662,9 +711,14 @@ def delete_session(session_id: str):
     conversation, and leaving the turns behind would keep it in the usage
     totals. Permanent -- there's no undo and no backup.
     """
-    if not db.delete_session(session_id):
+    # A reply still running would save its turn after the delete and leave
+    # an orphan behind: stop it and let it finish saving first.
+    run = _RUNS.get(session_id)
+    if run is not None:
+        await _wait_for_run(run)
+    if not await asyncio.to_thread(db.delete_session, session_id):
         raise HTTPException(status_code=404, detail="session not found")
-    app.state.checkpointer.delete_thread(session_id)
+    await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
     return {"deleted": session_id}
 
 
