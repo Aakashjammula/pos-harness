@@ -37,20 +37,11 @@ def test_secret_files_are_refused(tool, args):
     assert "secret" in run(tool, args).lower()
 
 
-@pytest.mark.parametrize(
-    ("tool", "args"),
-    [
-        ("write_file", {"file_path": "/skills/pdf/SKILL.md", "content": "evil"}),
-        ("edit_file", {"file_path": "/memory/AGENTS.md", "old_string": "a", "new_string": "b"}),
-        ("delete", {"path": "/skills/pdf"}),
-    ],
-)
-def test_skills_and_memory_are_read_only(tool, args):
-    assert "read-only" in run(tool, args).lower()
-
-
-def test_reading_skills_still_works():
-    assert run("read_file", {"file_path": "/skills/pdf/SKILL.md"}) == "fine"
+def test_a_folder_named_skills_is_the_users_own():
+    # Nothing is mounted at /skills/ or /memory/ any more (skills.py), so in
+    # the open folder those are ordinary paths the user owns.
+    assert run("write_file", {"file_path": "/skills/notes.md", "content": "mine"}) == "fine"
+    assert run("edit_file", {"file_path": "/memory/AGENTS.md", "old_string": "a", "new_string": "b"}) == "fine"
 
 
 @pytest.mark.parametrize("path", ["/", "", "."])

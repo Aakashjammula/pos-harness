@@ -2,9 +2,10 @@
 
 The agent works inside one folder, but some things in reach must stay out
 of its hands: secret files (an injected instruction from a web page or a
-file could otherwise read an API key and send it anywhere), the shared
-skills and memory (a rewrite there would steer every future chat), and the
-folder root itself (`delete /` would remove the whole project).
+file could otherwise read an API key and send it anywhere) and the folder
+root itself (`delete /` would remove the whole project). The app's shared
+skills and memory are out of reach by construction: they are not in the
+file tools' view at all (see skills.py and agent.build_agent).
 
 Shell commands are not covered here -- `cat .env` goes through `execute`.
 The shell sandbox (see sandbox.py) hides the same files from commands.
@@ -18,10 +19,7 @@ from typing import Any
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 
-# Mount points of the shared, read-only content (see agent.py).
-READ_ONLY_MOUNTS = ("/skills/", "/memory/")
 _PATH_ARGS = ("file_path", "path")
-_WRITES = ("write_file", "edit_file", "delete")
 
 
 def is_secret_name(name: str) -> bool:
@@ -52,8 +50,6 @@ def _resolves_to_secret(root: str | None, path: str) -> bool:
     if not root:
         return False
     normalized = "/" + path.strip().strip("/")
-    if any((normalized + "/").startswith(m) for m in READ_ONLY_MOUNTS):
-        return False
     try:
         real = (Path(root) / normalized.lstrip("/")).resolve()
     except (OSError, RuntimeError):
@@ -73,8 +69,6 @@ def _check(request: Any, root: str | None = None) -> ToolMessage | None:
     if is_secret_path(path) or _resolves_to_secret(root, path):
         return _refusal(request, f"Refused: {path} holds secrets (keys, passwords) and is off limits to tools.")
     normalized = "/" + path.strip().strip("/")
-    if name in _WRITES and any((normalized + "/").startswith(m) for m in READ_ONLY_MOUNTS):
-        return _refusal(request, f"Refused: {path} is read-only. Skills and memory can't be changed by the agent.")
     if name == "delete" and normalized in ("/", "/."):
         return _refusal(request, "Refused: that would delete the whole folder.")
     return None
@@ -104,7 +98,7 @@ def _filter_grep(result: Any, root: str | None = None) -> Any:
 
 
 class GuardMiddleware(AgentMiddleware):
-    """Refuses file-tool calls on secrets, skills, memory and the folder root.
+    """Refuses file-tool calls on secrets and on the folder root.
 
     Args:
         root: The open folder, to see where a path really leads (symlinks).

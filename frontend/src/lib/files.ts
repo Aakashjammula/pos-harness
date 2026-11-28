@@ -54,13 +54,11 @@ export function previewUrl(key: string, path: string): string {
 
 /**
  * A path as the agent writes it ("/src/app.py") in the panel's terms
- * ("src/app.py"), or null for one that isn't in the project at all --
- * /skills/ and /memory/ are the app's own folders, mounted for the agent.
+ * ("src/app.py"), or null for the folder itself. Every path the file tools
+ * see is the user's: the app's skills and memory are not mounted there.
  */
 export function projectPath(agentPath: string, root?: string | null): string | null {
-  const path = toolPath(agentPath, root);
-  if (/^\/(skills|memory)\//.test(path)) return null;
-  return path.replace(/^\/+/, "") || null;
+  return toolPath(agentPath, root).replace(/^\/+/, "") || null;
 }
 
 /**

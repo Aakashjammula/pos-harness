@@ -99,8 +99,16 @@ def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
     return files, dirs
 
 
-def bwrap_args(folder: str, network: bool) -> list[str]:
-    """The bubblewrap command line that confines a shell command to `folder`."""
+def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -> list[str]:
+    """The bubblewrap command line that confines a shell command to `folder`.
+
+    Args:
+        folder: The open folder, the only writable place.
+        network: Whether commands may use the network.
+        read_only: Further folders commands may read -- the app's skills,
+            whose scripts a skill tells the model to run. Mounted after the
+            home folder is hidden, which would otherwise cover them again.
+    """
     root = Path(folder).resolve()
     home = Path.home().resolve()
     args = [
@@ -133,6 +141,10 @@ def bwrap_args(folder: str, network: bool) -> list[str]:
             path = home / sub
             if path.is_dir():
                 args += ["--ro-bind", str(path), str(path)]
+    for extra in read_only or []:
+        path = Path(extra).resolve()
+        if path.is_dir():
+            args += ["--ro-bind", str(path), str(path)]
     args += ["--bind", str(root), str(root)]
     secret_files, secret_dirs = _secrets(root)
     for secret in secret_files:
@@ -149,9 +161,10 @@ def bwrap_args(folder: str, network: bool) -> list[str]:
 class SandboxedShellBackend(LocalShellBackend):
     """A LocalShellBackend whose commands run inside bubblewrap."""
 
-    def __init__(self, *args: Any, network: bool = False, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, network: bool = False, read_only: list[str] | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.network = network
+        self.read_only = list(read_only or [])
 
     def execute(self, command: str, *, timeout: int | None = None) -> Any:
         st = status()
@@ -166,5 +179,5 @@ class SandboxedShellBackend(LocalShellBackend):
             # Reached only after the user approved this exact command (the
             # approval card always asks when there is no sandbox).
             return super().execute(command, timeout=timeout)
-        wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network), "/bin/sh", "-c", command])
+        wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network, self.read_only), "/bin/sh", "-c", command])
         return super().execute(wrapped, timeout=timeout)

@@ -30,6 +30,7 @@ const KINDS: Record<string, { kind: string; verb: string }> = {
   glob: { kind: "look", verb: "Searched" },
   grep: { kind: "look", verb: "Searched" },
   tavily_search: { kind: "web", verb: "Searched the web" },
+  skill: { kind: "skill", verb: "Used skill" },
 };
 
 function describe(call: ToolCall): { kind: string; verb: string } {
@@ -41,6 +42,9 @@ function describe(call: ToolCall): { kind: string; verb: string } {
 /** The bit of a call worth showing: a path, or a command. */
 function subject(call: ToolCall, root?: string | null): string {
   const args = (call.args ?? {}) as Record<string, unknown>;
+  if (call.name === "skill" && typeof args.name === "string") {
+    return typeof args.file === "string" && args.file ? `${args.name} · ${args.file}` : args.name;
+  }
   const value = args.file_path ?? args.command ?? args.path ?? args.query ?? args.pattern;
   if (typeof value !== "string") return JSON.stringify(args);
   return args.command === undefined ? toolPath(value, root) : value;
@@ -64,7 +68,7 @@ function diffOf(call: ToolCall): string {
 }
 
 /** The project file a call read or wrote, if it can be opened: not a
- * deleted one, and not the app's own /skills/ or /memory/. */
+ * deleted one. */
 function openablePath(call: ToolCall, root?: string | null): string | null {
   if (call.name !== "read_file" && call.name !== "write_file" && call.name !== "edit_file") return null;
   const path = ((call.args ?? {}) as Record<string, unknown>).file_path;
