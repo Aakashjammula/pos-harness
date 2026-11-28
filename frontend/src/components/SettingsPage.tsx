@@ -18,15 +18,16 @@ interface SettingsPageProps {
   onBack: () => void;
 }
 
-type Tab = "general" | "usage" | "prompt" | "safety" | "plugins" | "tools";
+type Tab = "general" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
 
-const NAV: (Tab | "-")[] = ["general", "usage", "-", "prompt", "safety", "-", "plugins", "tools"];
+const NAV: (Tab | "-")[] = ["general", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
 const LABELS: Record<Tab, string> = {
   general: "General",
   usage: "Usage",
   prompt: "System prompt",
   safety: "Safety",
   plugins: "Plugins",
+  skills: "Skills",
   tools: "Tools",
 };
 
@@ -121,6 +122,7 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
             )}
             {tab === "safety" && <Safety sandbox={data?.sandbox} />}
             {tab === "plugins" && <Plugins data={data} />}
+            {tab === "skills" && <Skills skills={data?.skills} />}
             {tab === "tools" && (
               <>
                 <Heading>Tools</Heading>
@@ -189,10 +191,7 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
   );
 }
 
-type Filter = "all" | "connectors" | "skills";
-
-function Plugins({ data }: { data: { tools: ToolInfo[]; skills: SkillInfo[]; mcp?: Record<string, string> } | null }) {
-  const [filter, setFilter] = useState<Filter>("all");
+function Plugins({ data }: { data: { tools: ToolInfo[]; mcp?: Record<string, string> } | null }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
 
@@ -207,36 +206,14 @@ function Plugins({ data }: { data: { tools: ToolInfo[]; skills: SkillInfo[]; mcp
     const names = new Set([...Object.keys(data?.mcp ?? {}), ...byServer.keys()]);
     return [...names].sort().map((name) => ({ name, status: data?.mcp?.[name] ?? "running", tools: byServer.get(name) ?? [] }));
   }, [data]);
-
-  const match = (s: string) => !q || s.toLowerCase().includes(q.toLowerCase());
-  const showConnectors = filter !== "skills" ? connectors.filter((c) => match(c.name)) : [];
-  const showSkills = filter !== "connectors" ? (data?.skills ?? []).filter((s) => match(s.name) || match(s.description)) : [];
+  const shown = connectors.filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()));
 
   return (
     <>
-      <div className="mb-3 flex items-center gap-2">
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search"
-          className="min-w-0 flex-1 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-[13px] text-text outline-none placeholder:text-text-faint"
-        />
-        <div className="flex rounded-lg border border-border p-0.5">
-          {(["all", "connectors", "skills"] as Filter[]).map((f) => (
-            <button
-              key={f}
-              type="button"
-              onClick={() => setFilter(f)}
-              className={`rounded-md px-2.5 py-1 text-[12.5px] capitalize ${filter === f ? "bg-surface-sunken text-text" : "text-text-muted hover:text-text"}`}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-      </div>
+      <Heading>Plugins</Heading>
+      <SearchBox value={q} onChange={setQ} />
       {!data && <p className="text-[13px] text-text-faint">Loading…</p>}
-      {showConnectors.length > 0 && <Heading>Connectors</Heading>}
-      {showConnectors.map((c) => {
+      {shown.map((c) => {
         const ok = c.status === "running";
         return (
           <div key={c.name} className="border-b border-border py-3">
@@ -262,16 +239,39 @@ function Plugins({ data }: { data: { tools: ToolInfo[]; skills: SkillInfo[]; mcp
           </div>
         );
       })}
-      {showSkills.length > 0 && <div className="mt-5"><Heading>Skills</Heading></div>}
-      {showSkills.map((s) => (
-        <div key={s.name} className="border-b border-border py-3">
-          <div className="text-[13.5px] font-medium text-text">{s.name}</div>
-          <div className="text-[12px] text-text-faint">Skill · {s.description.slice(0, 140)}</div>
-        </div>
-      ))}
       <p className="mt-4 text-[12px] text-text-faint">
         Add connectors in data/mcp.json (Claude Code&apos;s .mcp.json format). Tavily and SearXNG switch on with TAVILY_API_KEY / SEARXNG_URL in .env.
       </p>
     </>
+  );
+}
+
+function Skills({ skills }: { skills?: SkillInfo[] }) {
+  const [q, setQ] = useState("");
+  const shown = (skills ?? []).filter((s) => !q || `${s.name} ${s.description}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <>
+      <Heading>Skills</Heading>
+      <p className="mt-0 text-[12.5px] text-text-faint">Instructions the agent loads with the skill tool when a task fits. Folder: skills/.</p>
+      <SearchBox value={q} onChange={setQ} />
+      {!skills && <p className="text-[13px] text-text-faint">Loading…</p>}
+      {shown.map((s) => (
+        <div key={s.name} className="border-b border-border py-3">
+          <div className="text-[13.5px] font-medium text-text">{s.name}</div>
+          <div className="text-[12px] text-text-faint">{s.description.slice(0, 200)}</div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return (
+    <input
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder="Search"
+      className="mb-2 w-full rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-[13px] text-text outline-none placeholder:text-text-faint"
+    />
   );
 }
