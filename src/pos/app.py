@@ -398,6 +398,12 @@ def _start_mcp() -> None:
         logger.exception("MCP connectors failed to start")
 
 
+def _restart_mcp() -> None:
+    """Restarts the connectors so a changed setting takes effect."""
+    mcp.registry.stop()
+    _start_mcp()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Opens the checkpointer once, for the server's lifetime.
@@ -971,6 +977,24 @@ def clear_deleted_usage():
     start counting again. Surviving chats are untouched.
     """
     return {"cleared": db.clear_ledger()}
+
+
+class SettingsBody(BaseModel):
+    browser_visible: bool | None = None
+
+
+@app.get("/settings")
+def get_settings():
+    """Settings changed from the UI (Settings → Plugins)."""
+    return mcp.load_settings()
+
+
+@app.put("/settings")
+async def put_settings(body: SettingsBody):
+    """Saves settings; connectors restart in the background to pick them up."""
+    saved = mcp.save_settings(body.model_dump(exclude_none=True))
+    asyncio.create_task(asyncio.to_thread(_restart_mcp))
+    return saved
 
 
 @app.get("/tools")

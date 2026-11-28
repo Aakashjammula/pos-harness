@@ -115,12 +115,34 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
     )
 
 
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False}
+
+
+def load_settings() -> dict[str, Any]:
+    """Connector settings changed from the UI, kept in the data dir."""
+    try:
+        saved = json.loads((db.DB_DIR / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return {k: saved.get(k, v) for k, v in SETTINGS_DEFAULTS.items()}
+
+
+def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
+    settings = {**load_settings(), **{k: v for k, v in changes.items() if k in SETTINGS_DEFAULTS}}
+    db.DB_DIR.mkdir(parents=True, exist_ok=True)
+    (db.DB_DIR / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    return settings
+
+
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
     missing = [v for v in b.needs if not os.environ.get(v, "").strip()]
     if missing:
         return replace(b, enabled=False, unavailable=f"set {', '.join(missing)} in .env")
     b = replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
     if b.name == "playwright":
+        if load_settings()["browser_visible"]:
+            # A window you can watch (Settings → Plugins).
+            b = replace(b, args=tuple(a for a in b.args if a != "--headless"))
         # Its snapshot/screenshot tools write files relative to the server's
         # cwd -- which would be pos's own checkout (memory/, data/, .env) --
         # so it runs in a scratch folder of its own. And the browser may not

@@ -39,3 +39,24 @@ export async function fetchSystemPrompt(): Promise<string> {
   const data = await res.json();
   return data?.prompt ?? "";
 }
+
+export interface UiSettings {
+  /** Show the agent's browser window instead of running it headless. */
+  browser_visible: boolean;
+}
+
+export async function fetchSettings(): Promise<UiSettings> {
+  const res = await fetch(`${API_URL}/settings`);
+  if (!res.ok) throw new Error(`GET /settings failed: ${res.status}`);
+  return res.json();
+}
+
+export async function saveSettings(changes: Partial<UiSettings>): Promise<UiSettings> {
+  const res = await fetch(`${API_URL}/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+  if (!res.ok) throw new Error(`PUT /settings failed: ${res.status}`);
+  return res.json();
+}

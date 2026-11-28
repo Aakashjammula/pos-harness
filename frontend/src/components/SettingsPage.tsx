@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { ModelInfo } from "@/lib/models";
-import { fetchTools, type SandboxInfo, type SkillInfo, type ToolInfo } from "@/lib/tools";
+import { fetchSettings, fetchTools, saveSettings, type SandboxInfo, type SkillInfo, type ToolInfo } from "@/lib/tools";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph } from "./ToolGraph";
@@ -121,7 +121,12 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
               </>
             )}
             {tab === "safety" && <Safety sandbox={data?.sandbox} />}
-            {tab === "plugins" && <Plugins data={data} />}
+            {tab === "plugins" && (
+              <Plugins
+                data={data}
+                onChanged={() => setTimeout(() => fetchTools().then(setData).catch(() => {}), 4000)}
+              />
+            )}
             {tab === "skills" && <Skills skills={data?.skills} />}
             {tab === "tools" && (
               <>
@@ -191,9 +196,24 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
   );
 }
 
-function Plugins({ data }: { data: { tools: ToolInfo[]; mcp?: Record<string, string> } | null }) {
+function Plugins({
+  data,
+  onChanged,
+}: {
+  data: { tools: ToolInfo[]; mcp?: Record<string, string> } | null;
+  onChanged: () => void;
+}) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [visible, setVisible] = useState<boolean | null>(null);
+  useEffect(() => {
+    fetchSettings().then((s) => setVisible(s.browser_visible)).catch(() => {});
+  }, []);
+  const toggleVisible = async () => {
+    const saved = await saveSettings({ browser_visible: !visible });
+    setVisible(saved.browser_visible);
+    onChanged(); // connectors restart; their list comes back in a few seconds
+  };
 
   const connectors = useMemo(() => {
     const byServer = new Map<string, ToolInfo[]>();
@@ -211,6 +231,19 @@ function Plugins({ data }: { data: { tools: ToolInfo[]; mcp?: Record<string, str
   return (
     <>
       <Heading>Plugins</Heading>
+      <Row label="Show the browser window" hint="Watch the agent browse. Off runs it hidden. Restarts the connectors.">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={!!visible}
+          disabled={visible === null}
+          onClick={toggleVisible}
+          className={`relative h-5 w-9 rounded-full transition-colors ${visible ? "bg-accent" : "bg-surface-sunken border border-border"}`}
+        >
+          <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${visible ? "left-[18px]" : "left-0.5"}`} />
+        </button>
+      </Row>
+      <div className="mt-3" />
       <SearchBox value={q} onChange={setQ} />
       {!data && <p className="text-[13px] text-text-faint">Loading…</p>}
       {shown.map((c) => {

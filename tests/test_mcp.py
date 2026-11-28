@@ -452,3 +452,25 @@ def test_playwright_uses_an_installed_chromium(data_dir, monkeypatch):
     assert pw.args[pw.args.index("--executable-path") + 1] == "/usr/bin/chromium"
     monkeypatch.setenv("PLAYWRIGHT_BROWSER_PATH", "/opt/my/chrome")
     assert "/opt/my/chrome" in _builtin("playwright").args
+
+
+def test_browser_visible_setting(data_dir, monkeypatch):
+    # Settings → "Show the browser window": drops --headless, saved in the data dir.
+    assert "--headless" in _builtin("playwright").args
+    mcp.save_settings({"browser_visible": True})
+    assert "--headless" not in _builtin("playwright").args
+    assert mcp.load_settings()["browser_visible"] is True
+
+
+def test_settings_route_saves_and_restarts(data_dir, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from pos import app as app_mod
+
+    restarted = []
+    monkeypatch.setattr(app_mod, "_restart_mcp", lambda: restarted.append(True))
+    client = TestClient(app_mod.app)
+    h = {"host": "localhost:8000", "origin": "http://localhost:8000"}
+    assert client.get("/settings", headers=h).json()["browser_visible"] is False
+    r = client.put("/settings", json={"browser_visible": True}, headers=h)
+    assert r.json()["browser_visible"] is True and restarted
