@@ -190,14 +190,17 @@ export default function Home() {
     try {
       await deleteSession(summary.id);
       if (summary.id === session.threadId) {
+        // Back to the start: no chat and no folder, as when pos first opens
+        // -- the next chat picks its folder again.
         session.newChat();
+        workspace.setFolder(null);
         setOpenedMissing(false);
       }
       await refreshSessions();
     } catch {
       // leave the list alone if the delete failed
     }
-  }, [pendingDelete, session, refreshSessions]);
+  }, [pendingDelete, session, refreshSessions, workspace]);
 
   // Every new chat asks for its folder: nothing carries over from the last
   // one, so a chat never runs in a folder picked for another.
