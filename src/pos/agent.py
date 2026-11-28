@@ -22,6 +22,7 @@ from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddlewar
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pos import config
+from pos import mcp
 from pos import pricing
 from pos.guards import GuardMiddleware
 from pos.prompt import SYSTEM_PROMPT
@@ -279,6 +280,12 @@ def _must_ask(tool: str, always_allowed: set[str]) -> bool:
     return tool not in always_allowed
 
 
+def _mcp_needs_approval() -> list[str]:
+    """MCP tools that are not marked read-only: they ask like the shell does."""
+    reg = mcp.registry
+    return [t.name for t in reg.tools() if not reg.read_only(t.name)]
+
+
 def available_skills() -> list[dict]:
     """The global skills the agent can load on demand.
 
@@ -333,6 +340,12 @@ def active_tools() -> list[dict]:
         "source": "web",
         "active": search is not None,
     })
+    for t in mcp.registry.tools():
+        tools.append({
+            "name": t.name,
+            "description": (t.description or "").strip().split("\n")[0][:300],
+            "source": f"mcp:{mcp.registry.server_of(t.name)}",
+        })
     if available_skills():
         tools.append({
             "name": "skill",
@@ -450,7 +463,7 @@ def build_agent(
         HumanInTheLoopMiddleware(
             interrupt_on={
                 tool: {"allowed_decisions": ["approve", "reject"], "when": lambda _req, t=tool: _must_ask(t, allowed)}
-                for tool in NEEDS_APPROVAL
+                for tool in (*NEEDS_APPROVAL, *_mcp_needs_approval())
             }
         )
     )
@@ -472,6 +485,8 @@ def build_agent(
     search = _web_search_tool()
     skills = available_skills()
     tools = [search] if search else []
+    # Sorted by name inside the registry, so two builds list the same tools.
+    tools.extend(mcp.registry.tools())
     if skills:
         tools.append(skills_mod.make_skill_tool(SKILLS_DIR))
     # The middleware each append their own instructions (file tools, memory)

@@ -1,0 +1,296 @@
+"""MCP connectors: servers from a config file become LangChain tools.
+
+The agent runs synchronously on a worker thread, but MCP sessions are async
+and must stay open (a browser server forgets the page between sessions). So
+the Registry owns one background thread with its own event loop, holds one
+long-lived session per server on it, and exposes each tool with a sync
+`func` that hands the call to that loop.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import threading
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from langchain_core.tools import BaseTool, StructuredTool
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.tools import load_mcp_tools
+
+from pos import db
+
+logger = logging.getLogger(__name__)
+
+START_TIMEOUT = 10.0  # seconds, per server
+CALL_TIMEOUT = 120.0  # seconds, per tool call
+NAME_LIMIT = 64
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    name: str
+    command: str | None = None
+    args: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+    enabled: bool = True
+    tools: tuple[str, ...] | None = None  # allowlist of the server's own tool names
+    builtin: bool = False
+
+
+BUILTINS = (
+    ServerConfig(
+        name="playwright",
+        command="npx",
+        args=("-y", "@playwright/mcp@latest", "--headless", "--isolated"),
+        tools=(
+            "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_press_key",
+            "browser_wait_for", "browser_navigate_back", "browser_take_screenshot", "browser_tabs",
+            "browser_close",
+        ),
+        builtin=True,
+    ),
+    ServerConfig(
+        name="searxng",
+        command="npx",
+        args=("-y", "mcp-searxng"),
+        env={"SEARXNG_URL": "${SEARXNG_URL:-http://localhost:8888}"},
+        tools=("searxng_web_search", "web_url_read"),
+        builtin=True,
+    ),
+)
+
+_VAR = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
+
+
+def expand(text: str) -> str:
+    """Replaces ${VAR} and ${VAR:-default} from the environment (unset -> default or empty)."""
+    return _VAR.sub(lambda m: os.environ.get(m.group(1)) or (m.group(2) or ""), text)
+
+
+def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
+    allow = raw.get("tools")
+    return ServerConfig(
+        name=name,
+        command=expand(raw["command"]) if raw.get("command") else None,
+        args=tuple(expand(str(a)) for a in raw.get("args", [])),
+        env={k: expand(str(v)) for k, v in raw.get("env", {}).items()},
+        url=expand(raw["url"]) if raw.get("url") else None,
+        headers={k: expand(str(v)) for k, v in raw.get("headers", {}).items()},
+        enabled=bool(raw.get("enabled", True)),
+        tools=tuple(allow) if allow is not None else None,
+    )
+
+
+def _expand_builtin(b: ServerConfig) -> ServerConfig:
+    return replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
+
+
+def load_configs() -> list[ServerConfig]:
+    """Built-ins plus `mcp.json` in the data dir; a user entry replaces a built-in of the same name."""
+    configs = {b.name: _expand_builtin(b) for b in BUILTINS}
+    path = db.DB_DIR / "mcp.json"
+    if path.is_file():
+        try:
+            servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
+            for name, raw in servers.items():
+                try:
+                    configs[name] = _parse(name, raw)
+                except Exception as e:  # one bad entry must not drop the rest
+                    logger.warning("Ignoring MCP server %r in mcp.json: %s", name, e)
+        except (OSError, ValueError, AttributeError) as e:
+            logger.warning("Could not read %s: %s", path, e)
+    return list(configs.values())
+
+
+def _connection(c: ServerConfig) -> dict[str, Any]:
+    if c.url:
+        conn: dict[str, Any] = {"transport": "streamable_http", "url": c.url}
+        if c.headers:
+            conn["headers"] = dict(c.headers)
+        return conn
+    if not c.command:
+        raise ValueError("needs a command or a url")
+    conn = {"transport": "stdio", "command": c.command, "args": list(c.args)}
+    if c.env:
+        conn["env"] = {**os.environ, **c.env}
+    return conn
+
+
+def safe_name(server: str, tool: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", f"mcp__{server}__{tool}")
+
+
+def _reason(e: BaseException) -> str:
+    if isinstance(e, BaseExceptionGroup):
+        return _reason(e.exceptions[0])
+    return f"{type(e).__name__}: {e}"[:200]
+
+
+@dataclass
+class _Server:
+    config: ServerConfig
+    status: str
+    tools: list[BaseTool] = field(default_factory=list)
+
+
+class Registry:
+    """Runs the configured servers and serves their tools. Never raises on a bad server."""
+
+    def __init__(self) -> None:
+        self._servers: dict[str, _Server] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._stop: asyncio.Event | None = None
+        self._tasks: list[asyncio.Task] = []
+        self._tools: list[BaseTool] = []
+        self._read_only: dict[str, bool] = {}
+        self._server_of: dict[str, str] = {}
+
+    # -- lifecycle ---------------------------------------------------------
+
+    def start(self, configs: list[ServerConfig]) -> None:
+        """Starts every enabled server at once; returns when all are up or have failed."""
+        if self._thread is not None:
+            return
+        self._servers = {c.name: _Server(c, "starting" if c.enabled else "disabled") for c in configs}
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, name="mcp-loop", daemon=True)
+        self._thread.start()
+        asyncio.run_coroutine_threadsafe(self._start_all(), self._loop).result()
+        self._build_tools()
+
+    def stop(self) -> None:
+        loop, thread = self._loop, self._thread
+        if loop is None or thread is None:
+            return
+        try:
+            asyncio.run_coroutine_threadsafe(self._shutdown(), loop).result(timeout=15)
+        except Exception as e:
+            logger.warning("MCP shutdown: %s", e)
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+        self._loop = self._thread = None
+        self._tools, self._read_only, self._server_of = [], {}, {}
+
+    async def _start_all(self) -> None:
+        self._stop = asyncio.Event()
+        await asyncio.gather(*(self._start_one(s) for s in self._servers.values() if s.config.enabled))
+
+    async def _start_one(self, server: _Server) -> None:
+        ready: asyncio.Future = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(self._hold(server, ready))
+        self._tasks.append(task)
+        try:
+            await asyncio.wait_for(asyncio.shield(ready), START_TIMEOUT)
+            server.status = "running"
+        except asyncio.TimeoutError:
+            server.status = f"failed: no answer within {START_TIMEOUT:g}s"
+            task.cancel()
+        except Exception as e:  # the reason is shown in Settings
+            server.status = f"failed: {_reason(e)}"
+        if server.status != "running":
+            logger.warning("MCP server %r: %s", server.config.name, server.status)
+
+    async def _hold(self, server: _Server, ready: asyncio.Future) -> None:
+        """Owns one session for the server's whole life (entered and exited in this one task)."""
+        cfg = server.config
+        try:
+            client = MultiServerMCPClient({cfg.name: _connection(cfg)})
+            async with client.session(cfg.name) as session:
+                loaded = await load_mcp_tools(session, server_name=cfg.name)
+                if cfg.tools is not None:
+                    loaded = [t for t in loaded if t.name in cfg.tools]
+                server.tools = loaded
+                if not ready.done():
+                    ready.set_result(None)
+                assert self._stop is not None
+                await self._stop.wait()
+        except asyncio.CancelledError:
+            server.tools = []
+            raise
+        except BaseException as e:  # noqa: BLE001 - never escapes the task
+            server.tools = []
+            if not ready.done():
+                ready.set_exception(e if isinstance(e, Exception) else RuntimeError(repr(e)))
+            elif server.status == "running":
+                server.status = f"failed: {_reason(e)}"
+
+    async def _shutdown(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        for t in self._tasks:
+            t.cancel()
+
+    # -- tools -------------------------------------------------------------
+
+    def _build_tools(self) -> None:
+        taken: set[str] = set()
+        built: list[tuple[str, BaseTool, bool, str]] = []
+        for server in sorted(self._servers.values(), key=lambda s: s.config.name):
+            if server.status != "running":
+                continue
+            for tool in sorted(server.tools, key=lambda t: t.name):
+                base = safe_name(server.config.name, tool.name)
+                name, n = base[:NAME_LIMIT], 1
+                while name in taken:
+                    n += 1
+                    name = base[: NAME_LIMIT - len(f"_{n}")] + f"_{n}"
+                taken.add(name)
+                read_only = (tool.metadata or {}).get("readOnlyHint") is True
+                built.append((name, self._sync_tool(name, tool), read_only, server.config.name))
+        built.sort(key=lambda b: b[0])
+        self._tools = [b[1] for b in built]
+        self._read_only = {b[0]: b[2] for b in built}
+        self._server_of = {b[0]: b[3] for b in built}
+
+    def _sync_tool(self, name: str, tool: BaseTool) -> BaseTool:
+        def func(**kwargs: Any) -> Any:
+            return self._call(tool.coroutine(**kwargs))
+
+        async def coroutine(**kwargs: Any) -> Any:
+            # The session belongs to the registry loop, so the call runs there.
+            return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(tool.coroutine(**kwargs), self._loop))  # type: ignore[arg-type]
+
+        return StructuredTool(
+            name=name,
+            description=tool.description,
+            args_schema=tool.args_schema,
+            func=func,
+            coroutine=coroutine,
+            response_format=tool.response_format,
+            metadata=tool.metadata,
+            handle_tool_error=tool.handle_tool_error,
+        )
+
+    def _call(self, coro: Any) -> Any:
+        if self._loop is None:
+            coro.close()
+            raise RuntimeError("MCP is not running")
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=CALL_TIMEOUT)
+
+    def tools(self) -> list[BaseTool]:
+        """Tools of running, enabled servers, sorted by final name."""
+        return list(self._tools)
+
+    def read_only(self, name: str) -> bool:
+        """Whether the server marked this tool `readOnlyHint: true` (anything else asks first)."""
+        return self._read_only.get(name, False)
+
+    def server_of(self, name: str) -> str | None:
+        return self._server_of.get(name)
+
+    def statuses(self) -> dict[str, str]:
+        return {n: s.status for n, s in self._servers.items()}
+
+
+# The app's registry; tests swap it. Not started -> no tools.
+registry = Registry()

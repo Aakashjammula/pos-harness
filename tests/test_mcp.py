@@ -1,0 +1,258 @@
+"""MCP connectors: config, registry, sync tools, approvals, agent wiring."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+
+from pos import agent as agent_mod
+from pos import config, db
+from pos import mcp
+
+FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
+
+
+def fake(name: str = "fake", *extra: str, tools: tuple[str, ...] | None = None, **kw: Any) -> mcp.ServerConfig:
+    return mcp.ServerConfig(name=name, command=sys.executable, args=(FAKE, *extra), tools=tools, **kw)
+
+
+@pytest.fixture
+def started():
+    made: list[mcp.Registry] = []
+
+    def go(*configs: mcp.ServerConfig) -> mcp.Registry:
+        r = mcp.Registry()
+        r.start(list(configs))
+        made.append(r)
+        return r
+
+    yield go
+    for r in made:
+        r.stop()
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_DIR", tmp_path)
+    return tmp_path
+
+
+# -- config ---------------------------------------------------------------
+
+
+def test_builtins_load_without_a_file(data_dir):
+    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng"}
+
+
+def test_user_file_adds_and_expands_env(data_dir, monkeypatch):
+    monkeypatch.setenv("MY_TOKEN", "abc")
+    monkeypatch.delenv("NOPE", raising=False)
+    (data_dir / "mcp.json").write_text(json.dumps({"mcpServers": {
+        "x": {"command": "npx", "args": ["-y", "${NOPE:-fallback}"], "env": {"T": "${MY_TOKEN}"}},
+        "h": {"url": "https://e.com/mcp", "headers": {"Authorization": "Bearer ${MY_TOKEN}"}},
+    }}))
+    by = {c.name: c for c in mcp.load_configs()}
+    assert by["x"].args == ("-y", "fallback") and by["x"].env == {"T": "abc"}
+    assert by["h"].headers == {"Authorization": "Bearer abc"}
+    assert not by["x"].builtin
+
+
+def test_user_entry_overrides_builtin(data_dir):
+    (data_dir / "mcp.json").write_text(json.dumps({"mcpServers": {"searxng": {"command": "x", "enabled": False}}}))
+    s = {c.name: c for c in mcp.load_configs()}["searxng"]
+    assert s.command == "x" and not s.enabled
+
+
+def test_searxng_default_url(data_dir, monkeypatch):
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+    s = {c.name: c for c in mcp.load_configs()}["searxng"]
+    assert s.env["SEARXNG_URL"] == "http://localhost:8888"
+
+
+def test_broken_json_means_builtins_only(data_dir):
+    (data_dir / "mcp.json").write_text("{nope")
+    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng"}
+
+
+def text(out: Any) -> str:
+    """The text of a tool result (MCP returns content blocks)."""
+    return "".join(b["text"] for b in out) if isinstance(out, list) else str(out)
+
+
+# -- registry -------------------------------------------------------------
+
+
+def test_tools_are_renamed_and_sorted(started):
+    r = started(fake())
+    names = [t.name for t in r.tools()]
+    assert names == sorted(names)
+    assert "mcp__fake__echo" in names and "mcp__fake__write_note" in names
+    assert [t.name for t in r.tools()] == names  # stable across calls
+
+
+def test_allowlist_filters(started):
+    r = started(fake(tools=("echo",)))
+    assert [t.name for t in r.tools()] == ["mcp__fake__echo"]
+
+
+def test_disabled_server_not_started(started):
+    r = started(fake(enabled=False))
+    assert r.tools() == [] and r.statuses() == {"fake": "disabled"}
+
+
+def test_missing_command_is_failed_and_others_work(started):
+    bad = mcp.ServerConfig(name="bad", command="definitely-not-a-command-xyz")
+    r = started(bad, fake())
+    assert r.statuses()["bad"].startswith("failed")
+    assert r.statuses()["fake"] == "running"
+    assert any(t.name == "mcp__fake__echo" for t in r.tools())
+
+
+def test_hanging_server_times_out(started, monkeypatch):
+    monkeypatch.setattr(mcp, "START_TIMEOUT", 1.0)
+    r = started(fake("slow", "--sleep", "30"), fake("ok"))
+    assert r.statuses()["slow"].startswith("failed")
+    assert r.statuses()["ok"] == "running"
+
+
+def test_name_sanitizing_and_collision_cap():
+    assert mcp.safe_name("my srv", "a.b") == "mcp__my_srv__a_b"
+
+
+def test_read_only_from_hints(started):
+    r = started(fake())
+    assert r.read_only("mcp__fake__echo")
+    assert not r.read_only("mcp__fake__write_note")
+    assert not r.read_only("mcp__fake__no_hint")  # no annotation -> asks
+
+
+def test_tool_works_from_a_plain_thread(started):
+    r = started(fake())
+    tool = next(t for t in r.tools() if t.name == "mcp__fake__echo")
+    out: list[Any] = []
+    th = threading.Thread(target=lambda: out.append(tool.invoke({"text": "hi"})))
+    th.start()
+    th.join(20)
+    assert [text(o) for o in out] == ["echo:hi"]
+
+
+def test_async_call_works_too(started):
+    import asyncio
+
+    r = started(fake())
+    tool = next(t for t in r.tools() if t.name == "mcp__fake__echo")
+    assert text(asyncio.run(tool.ainvoke({"text": "yo"}))) == "echo:yo"
+
+
+def test_session_persists_between_calls(started):
+    r = started(fake())
+    tool = next(t for t in r.tools() if t.name == "mcp__fake__counter")
+    first, second = tool.invoke({}), tool.invoke({})
+    assert (text(first), text(second)) == ("1", "2")
+
+
+# -- agent: approvals and wiring ------------------------------------------
+
+
+class CallsTool(BaseChatModel):
+    """Calls one tool (name from `tool`), then answers "done"."""
+
+    tool: str = ""
+
+    @property
+    def _llm_type(self) -> str:
+        return "calls-tool"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "CallsTool":
+        return self
+
+    def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        if isinstance(messages[-1], ToolMessage):
+            msg = AIMessage("done")
+        else:
+            args = {"text": "x"} if "echo" in self.tool or "write" in self.tool else {}
+            msg = AIMessage("", tool_calls=[{"name": self.tool, "args": args, "id": "c1"}])
+        return ChatResult(generations=[ChatGeneration(message=msg)])
+
+
+def run_agent(tmp_path, registry, tool_name, monkeypatch):
+    monkeypatch.setattr(mcp, "registry", registry)
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: CallsTool(tool=tool_name))
+    monkeypatch.setattr(agent_mod, "_web_search_tool", lambda: None)
+    root = tmp_path / "proj"
+    root.mkdir(exist_ok=True)
+    agent = agent_mod.build_agent(InMemorySaver(), str(root), "lmstudio:x")
+    cfg = {"configurable": {"thread_id": "t"}}
+    return agent.invoke({"messages": [("user", "go")]}, cfg), agent, cfg
+
+
+def test_writing_tool_pauses_for_approval(started, tmp_path, monkeypatch):
+    r = started(fake())
+    result, agent, cfg = run_agent(tmp_path, r, "mcp__fake__write_note", monkeypatch)
+    assert result.get("__interrupt__")
+    assert agent.get_state(cfg).interrupts[0].value["action_requests"][0]["name"] == "mcp__fake__write_note"
+
+
+def test_read_only_tool_runs_without_asking(started, tmp_path, monkeypatch):
+    r = started(fake())
+    result, _, _ = run_agent(tmp_path, r, "mcp__fake__echo", monkeypatch)
+    assert not result.get("__interrupt__")
+    assert any(isinstance(m, ToolMessage) and "echo:x" in str(m.content) for m in result["messages"])
+
+
+def test_no_hint_tool_asks(started, tmp_path, monkeypatch):
+    r = started(fake())
+    result, _, _ = run_agent(tmp_path, r, "mcp__fake__no_hint", monkeypatch)
+    assert result.get("__interrupt__")
+
+
+def test_always_allow_covers_mcp_tool(started, tmp_path, monkeypatch):
+    r = started(fake())
+    monkeypatch.setattr(mcp, "registry", r)
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: CallsTool(tool="mcp__fake__write_note"))
+    monkeypatch.setattr(agent_mod, "_web_search_tool", lambda: None)
+    root = tmp_path / "proj"
+    root.mkdir()
+    agent = agent_mod.build_agent(InMemorySaver(), str(root), "lmstudio:x", always_allow={"mcp__fake__write_note"})
+    out = agent.invoke({"messages": [("user", "go")]}, {"configurable": {"thread_id": "t"}})
+    assert not out.get("__interrupt__")
+
+
+def test_two_builds_same_tools_and_prompt(started, tmp_path, monkeypatch):
+    r = started(fake("b"), fake("a"))
+    monkeypatch.setattr(mcp, "registry", r)
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: CallsTool())
+    monkeypatch.setattr(agent_mod, "_web_search_tool", lambda: None)
+    root = tmp_path / "proj"
+    root.mkdir()
+
+    def snapshot():
+        a = agent_mod.build_agent(InMemorySaver(), str(root), "lmstudio:x")
+        node = a.nodes["tools"].bound
+        return list(node.tools_by_name)
+
+    first, second = snapshot(), snapshot()
+    assert first == second
+    mcp_names = [n for n in first if n.startswith("mcp__")]
+    assert mcp_names == sorted(mcp_names) and "mcp__a__echo" in mcp_names
+
+
+def test_active_tools_lists_mcp(started, monkeypatch):
+    r = started(fake())
+    monkeypatch.setattr(mcp, "registry", r)
+    rows = [t for t in agent_mod.active_tools() if t["name"] == "mcp__fake__echo"]
+    assert rows and rows[0]["source"] == "mcp:fake"
+
+
+def test_unstarted_registry_adds_nothing(monkeypatch):
+    monkeypatch.setattr(mcp, "registry", mcp.Registry())
+    assert not [t for t in agent_mod.active_tools() if t["name"].startswith("mcp__")]

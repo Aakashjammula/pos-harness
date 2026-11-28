@@ -63,6 +63,7 @@ from pos import errors
 from pos import files
 from pos import folders
 from pos import http_headers
+from pos import mcp
 from pos import models as models_mod
 from pos import pricing
 from pos import prompt
@@ -390,6 +391,13 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
     return merged
 
 
+def _start_mcp() -> None:
+    try:
+        mcp.registry.start(mcp.load_configs())
+    except Exception:
+        logger.exception("MCP connectors failed to start")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Opens the checkpointer once, for the server's lifetime.
@@ -408,7 +416,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
         app.state.checkpointer = checkpointer
-        yield
+        # Servers start in the background so a slow or hanging one never
+        # delays the app; their tools join chats once they are up.
+        starting = asyncio.create_task(asyncio.to_thread(_start_mcp))
+        try:
+            yield
+        finally:
+            await starting
+            await asyncio.to_thread(mcp.registry.stop)
 
 
 logger = logging.getLogger(__name__)
