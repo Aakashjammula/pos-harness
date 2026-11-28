@@ -45,6 +45,38 @@ def clean(raw: str) -> str | None:
     return title
 
 
+_MAX_TITLE = 50
+
+
+def from_message(message: str) -> str:
+    """A chat's title, taken from its first message -- no model call.
+
+    A model-written title meant an extra request right after the first
+    reply, and on a local model that request took over the chat's cache, so
+    the second message started cold. Most chats are recognizable from their
+    first line anyway, and the user can rename one.
+
+    Args:
+        message: The chat's first user message.
+
+    Returns:
+        Its first meaningful line: code blocks, `@file` mentions and
+        markdown marks removed, first letter capitalized, cut at a word
+        boundary near 50 characters. "New chat" when nothing is left.
+    """
+    text = re.sub(r"```.*?(```|$)", " ", message, flags=re.S)  # fenced code
+    line = next((ln for ln in text.splitlines() if ln.strip()), "")
+    line = re.sub(r"(^|\s)@\S+", " ", line)  # @file mentions
+    line = re.sub(r"[*_`#>]+", "", line)  # markdown marks
+    line = " ".join(line.split())
+    if not line:
+        return "New chat"
+    if len(line) > _MAX_TITLE:
+        cut = line[:_MAX_TITLE].rsplit(" ", 1)[0] or line[:_MAX_TITLE]
+        line = cut.rstrip(" ,.;:-") + "…"
+    return line[0].upper() + line[1:]
+
+
 def generate(user_text: str, bot_text: str) -> tuple[str | None, dict | None]:
     """Returns a short title for one exchange, and what it cost.
 
@@ -67,7 +99,7 @@ def generate(user_text: str, bot_text: str) -> tuple[str | None, dict | None]:
         # The configured provider, not a hardcoded one: POS_MODEL may name
         # openai (or lmstudio), and this call has to go wherever the chat went.
         _title_model = config.build_model(
-            config.MODEL_NAME,
+            config.TITLE_MODEL,
             max_tokens=30,
             # No thinking: a title needs none, and reasoning tokens come out
             # of max_tokens before any visible text does -- with effort left
@@ -78,7 +110,8 @@ def generate(user_text: str, bot_text: str) -> tuple[str | None, dict | None]:
             output_version="responses/v1",
         )
 
-    exchange = f"<conversation>\nUser: {user_text}\nAssistant: {bot_text}\n</conversation>"
+    # A title needs the gist, not the whole exchange.
+    exchange = f"<conversation>\nUser: {user_text[:500]}\nAssistant: {bot_text[:800]}\n</conversation>"
     try:
         response = _title_model.invoke([
             SystemMessage(_SYSTEM),

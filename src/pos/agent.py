@@ -15,6 +15,7 @@ from typing import Any
 
 from deepagents.backends import CompositeBackend, FilesystemBackend, LocalShellBackend
 from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware, SkillsMiddleware
+from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
@@ -122,9 +123,44 @@ def _web_search_tool():
     """
     if not os.environ.get("TAVILY_API_KEY"):
         return None
-    from langchain_tavily import TavilySearch
+    from typing import Literal
 
-    return TavilySearch(max_results=3)
+    from langchain_core.tools import StructuredTool
+    from langchain_tavily import TavilySearch
+    from pydantic import BaseModel, Field
+
+    tavily = TavilySearch(max_results=3)
+
+    # TavilySearch's own schema has eight optional parameters with long
+    # descriptions: ~1,600 tokens on every model call, about a fifth of the
+    # whole prompt, for options models almost never set. Expose the two that
+    # matter; a domain or date can go in the query itself.
+    class SearchArgs(BaseModel):
+        query: str = Field(description="What to search the web for.")
+        time_range: Literal["day", "week", "month", "year"] | None = Field(
+            default=None, description="Only results from this recent period."
+        )
+
+    def search(query: str, time_range: str | None = None) -> Any:
+        args = {"query": query}
+        if time_range:
+            args["time_range"] = time_range
+        return tavily.invoke(args)
+
+    return StructuredTool.from_function(
+        func=search,
+        name="tavily_search",
+        description="Search the web for current information. Returns the top results with snippets and URLs.",
+        args_schema=SearchArgs,
+    )
+
+
+# Caps on what one tool call can add to the conversation. deepagents'
+# defaults (20,000 tokens, 100 kB) suit large cloud models; on a local model
+# with a ~64K window, one such result is a third of the context. Bigger
+# results are saved to a file the model can page through instead.
+TOOL_RESULT_TOKEN_LIMIT = 6000
+SHELL_OUTPUT_LIMIT = 30_000
 
 
 # The file tools' path arguments. `execute` is left alone: the shell runs
@@ -168,6 +204,36 @@ class RealPathMiddleware(AgentMiddleware):
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         return await handler(self._rewrite(request))
+
+
+class FolderMiddleware(AgentMiddleware):
+    """Tells the model which folder it works in -- as the last system block.
+
+    The folder is the one part of the system prompt that differs between
+    chats. Model servers reuse a cached prompt only up to its first changed
+    token, so it goes after everything static (instructions, file notes,
+    skills, memory): switching folders then re-reads this short block, not
+    the ~2,300 tokens after it. Must be last in the middleware list.
+    """
+
+    def __init__(self, folder: str) -> None:
+        super().__init__()
+        root = Path(folder).resolve().as_posix()
+        self.text = (
+            f"## This folder\n\nThe open folder is `{root}` on disk. "
+            "In file tools that is `/`: a real path the user gives under it, such as "
+            f"`{root}/src/app.py`, is `/src/app.py` to them. "
+            "Create new files where the user asks; if they don't say, put them at `/`."
+        )
+
+    def _with_folder(self, request: Any) -> Any:
+        return request.override(system_message=append_to_system_message(request.system_message, self.text))
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        return handler(self._with_folder(request))
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        return await handler(self._with_folder(request))
 
 
 def available_skills() -> list[dict]:
@@ -284,6 +350,7 @@ def build_agent(
     project = LocalShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
+        max_output_bytes=SHELL_OUTPUT_LIMIT,
     )
     routes = {SKILLS_MOUNT: FilesystemBackend(root_dir=str(SKILLS_DIR))}
     if MEMORY_DIR.is_dir():
@@ -298,7 +365,7 @@ def build_agent(
     middleware = [
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
-        FilesystemMiddleware(backend=backend),
+        FilesystemMiddleware(backend=backend, tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT),
     ]
     if SKILLS_DIR.is_dir():
         middleware.append(SkillsMiddleware(backend=backend, sources=[SKILLS_MOUNT]))
@@ -307,6 +374,8 @@ def build_agent(
     middleware.append(
         MemoryMiddleware(backend=backend, sources=MEMORY_SOURCES, system_prompt=MEMORY_PROMPT)
     )
+    # Last, so the folder -- the only part that varies -- ends the system prompt.
+    middleware.append(FolderMiddleware(folder))
 
     search = _web_search_tool()
     # The middleware each append their own instructions (file tools, the
@@ -317,11 +386,7 @@ def build_agent(
         # The folder's real path, for the shell and for recognising pasted
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
-        system_prompt=SYSTEM_PROMPT
-        + f"\n\n## This folder\n\nThe open folder is `{Path(folder).resolve().as_posix()}` on disk. "
-        "In file tools that is `/`: a real path the user gives under it, such as "
-        f"`{Path(folder).resolve().as_posix()}/src/app.py`, is `/src/app.py` to them. "
-        "Create new files where the user asks; if they don't say, put them at `/`.",
+        system_prompt=SYSTEM_PROMPT,
         tools=[search] if search else [],
         middleware=middleware,
         checkpointer=checkpointer,

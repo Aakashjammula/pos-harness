@@ -50,3 +50,14 @@ export async function recreateFolder(id: string): Promise<{ folder: string }> {
   }
   return res.json();
 }
+
+/** Renames a chat; the server trims it and allows 1-100 characters. */
+export async function renameSession(id: string, title: string): Promise<{ id: string; title: string }> {
+  const res = await fetch(`${API_URL}/sessions/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) throw new Error(`Couldn't rename the chat (HTTP ${res.status}).`);
+  return res.json();
+}

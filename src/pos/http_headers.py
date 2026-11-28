@@ -9,6 +9,8 @@ the only place that can send them once FastAPI is serving the UI itself.
 
 from __future__ import annotations
 
+from typing import Any
+
 from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
@@ -60,3 +62,40 @@ def add_security_headers(app: FastAPI) -> None:
         for name, value in _HEADERS.items():
             response.headers.setdefault(name, value)
         return response
+
+
+def _hostname(value: str) -> str:
+    """"localhost:8000" -> "localhost", "[::1]:8000" -> "::1"."""
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1:].split("]", 1)[0]
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
+def add_host_guard(app: Any) -> None:
+    """Refuses requests not addressed to, or not sent from, this machine.
+
+    Host: a page on evil.example can make its own name resolve to 127.0.0.1
+    and then call this API as same-origin. Checking the Host header the
+    browser sends ("evil.example") stops that. Origin: a page on another
+    site can still send a form-style POST to 127.0.0.1; a state-changing
+    request must come from one of our own hosts.
+    """
+    from urllib.parse import urlsplit
+
+    from starlette.responses import PlainTextResponse
+
+    from pos import config
+
+    @app.middleware("http")
+    async def host_guard(request: Any, call_next: Any) -> Any:
+        allowed = config.ALLOWED_HOSTS
+        if _hostname(request.headers.get("host", "")) not in allowed:
+            return PlainTextResponse("Unknown host.", status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin")
+            if origin is not None and (urlsplit(origin).hostname or "") not in allowed:
+                return PlainTextResponse("Cross-site request refused.", status_code=403)
+            if request.headers.get("sec-fetch-site") == "cross-site":
+                return PlainTextResponse("Cross-site request refused.", status_code=403)
+        return await call_next(request)

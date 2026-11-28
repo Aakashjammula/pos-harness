@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
-import { deleteSession, fetchSession, fetchSessions, recreateFolder, type SessionSummary } from "@/lib/sessions";
+import { deleteSession, fetchSession, fetchSessions, recreateFolder, renameSession, type SessionSummary } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
@@ -187,6 +187,10 @@ export default function Home() {
         onNewChat={handleNewChat}
         onNewChatInFolder={handleNewChatInFolder}
         onDeleteSession={setPendingDelete}
+        onRenameSession={async (summary, title) => {
+          await renameSession(summary.id, title);
+          await refreshSessions();
+        }}
         onOpenFolder={workspace.openFolder}
         onOpenSettings={() => setShowSettings(true)}
       />

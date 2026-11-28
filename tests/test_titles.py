@@ -20,3 +20,23 @@ from pos.titles import clean
 )
 def test_clean(raw: str, expected: str | None):
     assert clean(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("how is the weather today in hyderabad?", "How is the weather today in hyderabad?"),
+        ("@src/app.py fix the bug where login fails", "Fix the bug where login fails"),
+        ("hi", "Hi"),
+        ("   \n\n  first line wins\nsecond line", "First line wins"),
+        ("```python\nprint(1)\n```\nwhy does this print 1", "Why does this print 1"),
+        ("**Refactor** the `db` module", "Refactor the db module"),
+        ("word " * 30, "Word word word word word word word word word word…"),
+        ("@a.py @b.py", "New chat"),
+        ("", "New chat"),
+    ],
+)
+def test_title_from_message(message: str, expected: str):
+    from pos.titles import from_message
+
+    assert from_message(message) == expected

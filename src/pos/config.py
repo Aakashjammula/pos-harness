@@ -148,6 +148,19 @@ def split_model(spec: str) -> tuple[str, str]:
 # (see app.list_models), and Azure is told to set it.
 MODEL_NAME = os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYMENT") or ""
 
+# A model for chat titles, e.g. a small cheap one. Empty (the default) means
+# titles come from the first message with no model call -- a title request on
+# the chat's own local model would take over its cache.
+TITLE_MODEL = os.environ.get("POS_TITLE_MODEL", "").strip()
+
+# Host names the server answers to. Anything else is refused: a web page on
+# another site can point its own domain at 127.0.0.1 ("DNS rebinding") and
+# would otherwise get this API -- files and a shell -- from your browser.
+# Add names with POS_ALLOWED_HOSTS=pos.lan,192.168.1.5 if you serve it to them.
+ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1") + tuple(
+    h.strip().lower() for h in os.environ.get("POS_ALLOWED_HOSTS", "").split(",") if h.strip()
+)
+
 # Models offered in the UI's picker, each optionally prefixed with its
 # provider ("openai:gpt-5"). Azure cannot list deployments with an API key
 # alone, so they are named here; leave it unset for just the one above.

@@ -364,6 +364,7 @@ app = FastAPI(lifespan=lifespan)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 http_headers.add_security_headers(app)
+http_headers.add_host_guard(app)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -413,10 +414,9 @@ async def chat_stream(body: ChatBody):
         conn = db.connect()
         try:
             if new_session:
-                # A provisional title (old-style truncation) until the real
-                # one lands after the first reply -- see the `title` event
-                # below. Better than a blank sidebar entry in the meantime.
-                provisional = text if len(text) <= 60 else text[:57] + "..."
+                # Named from the first message right away -- no model call
+                # (see titles.from_message). POS_TITLE_MODEL may refine it later.
+                provisional = titles.from_message(text)
                 conn.execute(
                     "INSERT INTO sessions (id, folder, title) VALUES (?, ?, ?)",
                     (thread_id, body.folder, provisional),
@@ -559,7 +559,10 @@ async def chat_stream(body: ChatBody):
 
             yield _sse("done", payload)
 
-            if new_session:
+            if new_session and not config.TITLE_MODEL:
+                # Already named from the first message; tell the sidebar.
+                yield _sse("title", {"title": provisional, "usage": None})
+            elif new_session:
                 # Off the event loop: it is a whole model call.
                 title, title_usage = await asyncio.to_thread(titles.generate, text, full_text)
                 if title:
@@ -663,6 +666,29 @@ def delete_session(session_id: str):
         raise HTTPException(status_code=404, detail="session not found")
     app.state.checkpointer.delete_thread(session_id)
     return {"deleted": session_id}
+
+
+class RenameBody(BaseModel):
+    """Request body for PATCH /sessions/{id}."""
+
+    title: str
+
+
+@app.patch("/sessions/{session_id}")
+def rename_session(session_id: str, body: RenameBody):
+    """Renames a chat. Titles are trimmed, 1-100 characters."""
+    title = " ".join(body.title.split())
+    if not title or len(title) > 100:
+        raise HTTPException(status_code=422, detail="A title needs 1-100 characters.")
+    conn = db.connect()
+    try:
+        cur = conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, session_id))
+        conn.commit()
+    finally:
+        conn.close()
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="session not found")
+    return {"id": session_id, "title": title}
 
 
 @app.post("/sessions/{session_id}/recreate-folder")

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import type { SessionSummary } from "@/lib/sessions";
-import { BrandMark, FolderIcon, GearIcon, TrashIcon } from "./icons";
+import { BrandMark, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
 
 interface SidebarProps {
   sessions: SessionSummary[] | null; // null = still loading / failed
@@ -12,6 +12,8 @@ interface SidebarProps {
   onNewChat: () => void;
   onNewChatInFolder: (folder: string) => void;
   onDeleteSession: (session: SessionSummary) => void;
+  /** Saves a new title; rejects if the server refuses it. */
+  onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
   onOpenFolder: () => void;
   onOpenSettings: () => void;
 }
@@ -35,10 +37,29 @@ export function Sidebar({
   onNewChat,
   onNewChatInFolder,
   onDeleteSession,
+  onRenameSession,
   onOpenFolder,
   onOpenSettings,
 }: SidebarProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // The chat being renamed, and its draft title.
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+
+  const startRename = (s: SessionSummary) => {
+    setRenaming(s.id);
+    setDraft(s.title || "");
+  };
+  const finishRename = async (s: SessionSummary) => {
+    const title = draft.trim();
+    setRenaming(null);
+    if (!title || title === s.title) return;
+    try {
+      await onRenameSession(s, title);
+    } catch {
+      // keep the old title; the list reloads from the server either way
+    }
+  };
 
   // Folders in most-recent-chat-first order, since `sessions` arrives newest first.
   const groups = useMemo(() => {
@@ -141,15 +162,41 @@ export function Sidebar({
                         s.id === activeSessionId ? "bg-surface-sunken" : ""
                       }`}
                     >
+                      {renaming === s.id ? (
+                        <input
+                          autoFocus
+                          value={draft}
+                          maxLength={100}
+                          aria-label="Chat title"
+                          onChange={(e) => setDraft(e.target.value)}
+                          onBlur={() => finishRename(s)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.nativeEvent.isComposing) finishRename(s);
+                            else if (e.key === "Escape") setRenaming(null);
+                          }}
+                          className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-1 text-[13px] text-text outline-none focus:border-accent"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSession(s)}
+                          onDoubleClick={() => startRename(s)}
+                          aria-current={s.id === activeSessionId ? "true" : undefined}
+                          className={`min-w-0 flex-1 truncate py-1.5 text-left text-[13px] ${
+                            s.id === activeSessionId ? "text-text" : "text-text-muted"
+                          }`}
+                        >
+                          {s.title || "Untitled chat"}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onSelectSession(s)}
-                        aria-current={s.id === activeSessionId ? "true" : undefined}
-                        className={`min-w-0 flex-1 truncate py-1.5 text-left text-[13px] ${
-                          s.id === activeSessionId ? "text-text" : "text-text-muted"
-                        }`}
+                        onClick={() => startRename(s)}
+                        aria-label={`Rename ${s.title || "Untitled chat"}`}
+                        title="Rename chat"
+                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
                       >
-                        {s.title || "Untitled chat"}
+                        <PencilIcon className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
