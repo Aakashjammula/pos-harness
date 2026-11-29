@@ -1,6 +1,6 @@
 [project]
 name = "pos-harness"
-version = "0.6.0"
+version = "0.6.1"
 description = "The agent harness for local models: plan mode, skills and MCP connectors, built for small context windows."
 readme = "README.md"
 license = "Apache-2.0"
