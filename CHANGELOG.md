@@ -5,7 +5,9 @@ All notable changes to pos. The format follows
 [Semantic Versioning](https://semver.org/) (while the major version is 0, a
 minor bump can include breaking changes).
 
-## [Unreleased]
+## [0.6.1] — 2026-11-29
+
+A security patch: dependency upgrades only, no changes to how pos works.
 
 ### Security
 - Upgraded dependencies with known vulnerabilities: pypdf 7.2, Pillow 13.0,
@@ -141,6 +143,7 @@ Voice agent (since removed in 0.3.0).
   OpenRouter), token and cost reporting, context-window lookup.
 - Session history with titles, resume and delete.
 
+[0.6.1]: https://github.com/Aakashjammula/pos-harness/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/Aakashjammula/pos-harness/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/Aakashjammula/pos-harness/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Aakashjammula/pos-harness/compare/v0.3.0...v0.4.0
