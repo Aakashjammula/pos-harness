@@ -1,0 +1,284 @@
+# Using pos
+
+Everything you need to install pos, connect a model, and get the most out of
+it. New here? Do [Install](#install) and [Models](#models), then read
+[Modes](#modes) and [Plan mode](#plan-mode).
+
+- [Install](#install)
+- [Models](#models)
+- [Your first chat](#your-first-chat)
+- [Modes](#modes)
+- [Plan mode](#plan-mode)
+- [Files changed](#files-changed)
+- [Connectors](#connectors)
+- [Skills](#skills)
+- [The sandbox](#the-sandbox)
+- [Trace](#trace)
+- [Settings reference](#settings-reference)
+- [Troubleshooting](#troubleshooting)
+
+## Install
+
+**You need**
+
+- [uv](https://docs.astral.sh/uv/) — installs Python 3.14 and every
+  dependency for you.
+- **Linux:** [bubblewrap](https://github.com/containers/bubblewrap)
+  (`bwrap`), for the shell sandbox. Most distributions package it
+  (`apt install bubblewrap`, `pacman -S bubblewrap`, `dnf install bubblewrap`).
+- **Node.js** — only for the built-in browser connector (Playwright runs with
+  `npx`).
+- **Optional, for documents:** LibreOffice (`soffice`) for converting and
+  recalculating Office files, poppler (`pdftotext`, `pdftoppm`), pandoc, and
+  tesseract for OCR of scanned PDFs.
+
+**Install and run**
+
+```bash
+git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
+uv sync
+cp .env.example .env      # then set up a model, below
+uv run pos                # serves http://127.0.0.1:8000 and opens it
+```
+
+`uv run pos --port 9000` picks another port; `--no-browser` skips opening one.
+
+**Signing in.** The API is protected by a token. The first page load after
+pos starts signs your browser in; for another browser, use the `?token=` link
+pos prints at startup.
+
+## Models
+
+Set up one provider in `.env`. If you fill in several, Azure is used first,
+then OpenAI, then LM Studio. You can switch model per chat from the model
+picker under the message box.
+
+### LM Studio (local, free)
+
+```env
+LMSTUDIO_BASE_URL=http://localhost:1234/v1
+POS_MODEL=spark-x2.6-4b
+# LMSTUDIO_API_KEY=...    # only if LM Studio's server requires a token
+```
+
+1. In LM Studio, **load the model** and start the local server
+   (Developer → Status: Running).
+2. Give it room: set the model's **context length to 32K or more**
+   (64K is comfortable). pos reads the size from LM Studio.
+3. Thinking models: LM Studio's **Reasoning budget** (Inference tab) caps how
+   long the model thinks. Too low and a reply can stop mid-way; too high and
+   each step is slow. Around 5,000–16,000 tokens works well. In pos, the
+   **On/Off** switch next to the model turns thinking on or off per chat.
+
+Local models cost $0; pos still shows token counts.
+
+### OpenAI
+
+```env
+OPENAI_API_KEY=sk-...
+POS_MODEL=gpt-5
+```
+
+### Azure OpenAI
+
+```env
+AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
+AZURE_OPENAI_API_KEY=your-key
+OPENAI_API_VERSION=2025-04-01-preview
+POS_MODEL=your-deployment-name
+```
+
+`POS_MODELS` lists extra models for the picker; see
+[`.env.example`](../.env.example).
+
+## Your first chat
+
+1. Click **Open folder** and choose a project (or an empty folder).
+2. Type what you want. The agent reads files, edits them, runs commands and
+   tells you what it changed.
+3. Useful extras:
+
+| | |
+|---|---|
+| `@` | Mention a file or folder; small files are attached |
+| `/` | Commands: `/new`, `/files`, `/model`, `/help`, and skills as commands |
+| `+` | Attach images (vision models) or files |
+| ■ or `Esc` | Stop the reply; typing while it works queues your next message |
+| **Files** | Folder tree, code view and a sandboxed HTML preview |
+| **Features** | Plans made in this folder, their docs and what they changed |
+| **Trace** | Every step of the chat, with tokens and timing |
+| **undo changes** | Under any reply: put the folder back as it was before it |
+
+## Modes
+
+Pick the mode next to the model, under the message box.
+
+| Mode | What happens | Use it for |
+|---|---|---|
+| **Manual** | Asks before every command, delete, browser action or connector action | Unfamiliar projects, careful work |
+| **Auto (safe)** | Runs on its own; stops only for risky things — `rm -rf`, `git push`, new websites, writes to `.git`/editor tasks/`AGENTS.md` | Everyday work |
+| **Full auto** | Never asks. Warns you every time you turn it on, and is never remembered as the default | Trusted, fast iterations |
+| **Plan** | Reads and asks only; changes nothing until you approve a plan | Anything bigger than a small fix |
+
+In every mode the shell stays in the [sandbox](#the-sandbox), and files that
+run later outside it (git hooks, `.vscode` tasks, `AGENTS.md`) always ask.
+
+## Plan mode
+
+Switch the mode to **Plan** and describe what you want.
+
+1. **Research.** The agent reads your code and may ask you questions. Anything
+   that would change files, run commands or act on other services is refused.
+2. **Design docs.** It writes them as you watch:
+   - **New project** (empty folder): **Plan · HLD · LLD** for the proposed
+     system.
+   - **Existing project:** **Plan · HLD · LLD · Changes** — the Changes doc
+     shows how this feature changes the design, before → after.
+
+   Diagrams are Mermaid and render in pos.
+3. **Review.** The plan opens beside the chat. Then choose:
+   **Build it (Auto)**, **Build it (ask each step)**, or **Keep planning** with
+   what to change.
+4. **Build.** pos switches mode and builds. When it's done, it updates the
+   living HLD/LLD to match the code.
+
+**Where the docs live.** In your project, so they travel with the code:
+
+```
+docs/design/hld.md                       the system as built
+docs/design/lld.md
+docs/features/<date>-<name>/plan.md      one folder per feature
+docs/features/<date>-<name>/changes.md
+```
+
+For confidential work, open **Features** and tick **Keep design docs
+private**: the docs then live in pos's data folder and nothing is written
+into the project.
+
+**Features.** Every approved plan is a feature. **Features** lists them with
+their status; open one to see its docs and what it changed, or mark it done.
+
+## Files changed
+
+In **Features**, the Files changed list shows every file with lines added and
+removed; click a file for its diff. Pick the source:
+
+- **This feature** — everything the feature changed since its plan was approved.
+- **This turn** — what the last reply changed.
+- **Current (git)** — your working tree against the last commit.
+
+## Connectors
+
+Connectors are MCP servers that give the agent tools from outside: issue
+trackers, docs, payments, databases, search.
+
+Open **Settings → Plugins**:
+
+- **Your plugins** — connectors and skills you have, with their status and an
+  on/off switch.
+- **The catalog** — 71 ready-made connectors by category. Hover one and press
+  **+**, then sign in. Ones that need no sign-in (Context7, DeepWiki,
+  Hugging Face, Microsoft Learn…) work straight away.
+- **Add → Custom connector** — any MCP server by URL, with OAuth sign-in or
+  request headers (API keys).
+
+Some services (Slack, HubSpot, GitHub OAuth…) don't let apps register
+themselves: create an OAuth app on their developer site with the redirect URL
+pos shows, then paste its client ID and secret under **Advanced**.
+
+**Built in:** a browser (Playwright, needs Node.js) and web search — set
+`TAVILY_API_KEY`, or run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
+
+Connector tools that change things ask for approval in Manual and Auto (safe).
+
+### SearXNG (optional)
+
+Free, self-hosted web search. From the pos folder:
+
+```bash
+openssl rand -hex 32   # a secret
+docker run -d --name searxng --restart unless-stopped \
+  -p 127.0.0.1:8888:8080 -e SEARXNG_SECRET=<that secret> \
+  -v ./searxng/settings.yml:/etc/searxng/settings.yml:ro searxng/searxng
+```
+
+Then set `SEARXNG_URL=http://localhost:8888` in `.env` and restart pos.
+
+## Skills
+
+Skills are instructions plus scripts for specific jobs. The agent sees each
+skill's name and description and loads it when a task fits.
+
+- **Built in:** PDF, Word (docx), Excel (xlsx) and PowerPoint (pptx);
+  test-driven development, verification, planning, brainstorming, code
+  review, architecture, MCP-server building, web-app testing, skill creation;
+  data analysis, statistics, charts and SQL; finance (variance analysis,
+  reconciliation, financial statements); task management.
+- **On/off:** **Settings → Skills**. Only skills that are on go into the
+  prompt — turn off what you don't use to save context on small models.
+- **Your own:** put skill folders (each with a `SKILL.md`) in
+  `~/.config/pos/skills/` (or `POS_USER_SKILLS_DIR`). They're never
+  committed, and one with the same name as a built-in replaces it.
+
+## The sandbox
+
+On Linux, every shell command the agent runs goes through bubblewrap:
+
+- only the open folder is writable;
+- your home folder, `.env` files and other secrets are hidden;
+- **no network** — so `uv sync`, `pip install`, `npm install` fail inside it.
+  The agent is told to give you the command instead: run it yourself in the
+  project folder, then let the agent continue.
+- pos's own Python (with the libraries skills use) is available read-only.
+
+Settings: `POS_SHELL_NETWORK=1` gives the sandbox network (turn it off again
+when you don't need it); `POS_REQUIRE_SANDBOX=1` refuses to run commands at
+all if bubblewrap is missing.
+
+## Trace
+
+**Trace** shows a chat as a graph: each model request with tokens in/out,
+each tool call and its result, cache hits and speed (tok/s). The panel on the
+right totals the whole conversation. Use it to see why a reply was slow or
+expensive.
+
+## Settings reference
+
+All settings live in `.env`; [`.env.example`](../.env.example) documents each.
+
+| Setting | What it does |
+|---|---|
+| `POS_MODEL`, `POS_MODELS` | Default model, and extra models for the picker |
+| `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server and token |
+| `OPENAI_API_KEY` | OpenAI |
+| `AZURE_OPENAI_*`, `OPENAI_API_VERSION` | Azure OpenAI (plus optional prices and context window) |
+| `TAVILY_API_KEY`, `SEARXNG_URL` | Web search connectors |
+| `POS_ROOT_DIR` | Folder the agent uses when none is opened |
+| `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
+| `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
+| `POS_TITLE_MODEL` | A cheaper model for chat titles |
+| `POS_SHELL_NETWORK`, `POS_REQUIRE_SANDBOX` | Sandbox network and strictness |
+
+## Troubleshooting
+
+**"request exceeds the available context size"** — the model's context window
+in LM Studio is too small. Reload it with 32K or more.
+
+**A reply stops with "the model stopped without writing an answer"** — usually
+the reasoning budget ran out while thinking. Raise LM Studio's Reasoning
+budget, or turn thinking **Off** for that chat.
+
+**"openpyxl / pypdf isn't available in this sandbox"** — update pos (`git
+pull && uv sync`); skills use pos's own Python inside the sandbox.
+
+**Installs fail inside the agent** — expected: the sandbox has no network.
+Run the command yourself (e.g. `uv add fastapi`), then tell the agent.
+
+**401 / "sign in" after restarting pos** — refresh the page; for another
+browser use the `?token=` link from the startup log.
+
+**A connector shows "needs sign-in"** — open it in Settings → Plugins and
+click **Sign in**. Some services refuse apps they haven't approved; see
+[Connectors](#connectors).
+
+Still stuck? [Open an issue](https://github.com/Aakashjammula/pos-harness/issues/new/choose).

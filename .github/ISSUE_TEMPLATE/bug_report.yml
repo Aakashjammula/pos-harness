@@ -1,0 +1,56 @@
+name: Bug report
+description: Something in pos doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Security problems go to SECURITY.md, not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open folder ...
+        2. Switch mode to ...
+        3. Send ...
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and provider
+      placeholder: e.g. lmstudio:spark-x2.6-4b (64K context), Azure gpt-5
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and how you run pos
+      placeholder: e.g. Arch Linux, from a clone with uv; Windows 11; Docker
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: pos version or commit
+      placeholder: e.g. v0.6.0 or 118716c
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error text, logs or screenshots
+      description: The server log, the error shown in the chat, or the Trace view.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I reproduced this myself (not only reported by an automated scanner).
+          required: true

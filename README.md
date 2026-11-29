@@ -1,173 +1,81 @@
-# pos-harness
+<div align="center">
+  <a href="docs/USAGE.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/logo-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset=".github/logo-light.svg">
+      <img alt="pos logo" src=".github/logo-light.svg" width="30%">
+    </picture>
+  </a>
+</div>
 
-An open-source, Claude Code–style coding agent that runs on your own
-machine with the model of your choice. Open a folder in the browser UI and
-the agent reads and edits files there, runs commands and searches the web.
-It works with Azure OpenAI, OpenAI, or a local model in LM Studio.
+<div align="center">
+  <h3>The local agent that plans before it builds.</h3>
+</div>
 
-![Chat with the file panel and a live HTML preview](.github/screenshots/files-and-preview.png)
+<div align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
+  <a href="https://github.com/Aakashjammula/pos-harness/actions/workflows/tests.yml"><img src="https://github.com/Aakashjammula/pos-harness/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/Aakashjammula/pos-harness?label=version" alt="Version"></a>
+  <img src="https://img.shields.io/badge/python-3.14%2B-blue" alt="Python 3.14+">
+  <a href="https://github.com/Aakashjammula/pos-harness/stargazers"><img src="https://img.shields.io/github/stars/Aakashjammula/pos-harness" alt="GitHub stars"></a>
+</div>
 
+<br>
 
+pos is an open-source AI agent that works inside a folder on your machine —
+with claude.ai-style connectors, Claude Code-style skills and plan mode, and
+any model you like, from a 4B local model in LM Studio to OpenAI or Azure.
 
+![Plan mode: the plan, HLD and LLD beside the chat](.github/screenshots/plan-mode.png)
 
-## Features
-
-- **Claude Code–style setup with any model.** Use the same agent, tools and
-  workflow with Azure OpenAI, OpenAI, or a local model in LM Studio.
-- **Open-source agent harness.** Built on LangChain's `create_agent` with
-  [deepagents](https://github.com/langchain-ai/deepagents). Runs locally with
-  no account and no login.
-- **Tools.** The agent can read, write and edit files, search the folder,
-  run shell commands, drive a browser
-  ([Playwright MCP](https://github.com/microsoft/playwright-mcp), built in)
-  and search the web through a connector you configure
-  ([Tavily](https://tavily.com) or a self-hosted
-  [SearXNG](https://github.com/searxng/searxng)). More connectors can be
-  added with an `mcp.json` in the data folder.
-- **Skills.** Folders of instructions and scripts (pdf, docx, xlsx, pptx,
-  frontend design and more). The agent loads a skill only when a task needs
-  it. To add your own, drop a folder into `skills/`.
-- **AGENTS.md.** Standing instructions that follow the
-  [agents.md](https://agents.md/) spec. A global file applies everywhere, and
-  a project's own file adds to it.
-- **UI with Trace.** The browser UI has:
-  - a file panel with a code view and HTML preview;
-  - `@` to mention files and `/` for commands;
-  - a Stop button (or Esc) to interrupt the agent;
-  - a Trace view that shows every turn as a graph, with each model round,
-    each tool call, and its tokens, context and cost.
-
-| `@` to mention a file | Trace of a turn |
-|---|---|
-| ![File mention popup](.github/screenshots/mention.png) | ![Trace view](.github/screenshots/trace.png) |
-
-## Setup
-
-You need [uv](https://docs.astral.sh/uv/). It downloads Python for you if
-it's missing.
+## Quickstart
 
 ```bash
-git clone https://github.com/Aakashjammula/pos-harness.git
-cd pos-harness
+git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
 uv sync
-cp .env.example .env      # then fill it in, see below
-uv run uvicorn pos.app:app --reload --port 8000
+cp .env.example .env    # choose your model
+uv run pos              # opens http://127.0.0.1:8000
 ```
 
-Open <http://127.0.0.1:8000> and click **Open folder**.
+Click **Open folder**, pick a project and start chatting. The
+[usage guide](docs/USAGE.md) covers models, connectors, skills and the sandbox.
 
-## Configure `.env`
+> [!TIP]
+> For anything bigger than a small fix, switch the mode to **Plan**. pos
+> researches read-only, writes a plan with HLD, LLD and a before → after
+> Changes doc, and builds only when you approve.
 
-Set up one provider. If you fill in more than one, Azure is used first,
-then OpenAI, then LM Studio.
+> [!TIP]
+> Running a small local model? Load it in LM Studio with at least a 32K
+> context window — pos keeps its prompts small so a 4B model can plan and
+> build real projects.
 
-**Azure OpenAI**
+## What's inside
 
-```env
-AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
-AZURE_OPENAI_API_KEY=your-key
-OPENAI_API_VERSION=2025-04-01-preview
-POS_MODEL=your-deployment-name
-```
+- **[Plan mode](docs/USAGE.md#plan-mode)** — plans with HLD, LLD and Changes docs (Mermaid diagrams), approve or revise, then build.
+- **[Modes](docs/USAGE.md#modes)** — Manual, Auto (safe), Full auto and Plan: from asking before every change to never asking.
+- **[Connectors](docs/USAGE.md#connectors)** — 71 one-click MCP presets (Linear, Notion, Sentry, Stripe, Supabase, Context7…), OAuth sign-in, or any custom server.
+- **[Skills](docs/USAGE.md#skills)** — 21 built in, from PDF, Word, Excel and PowerPoint to TDD, code review and planning; switch each on or off, or add your own.
+- **[Files changed](docs/USAGE.md#files-changed)** — exactly what a turn or a whole feature changed, file by file.
+- **[Trace](docs/USAGE.md#trace)** — every step of a chat with tokens, cache hits, cost and timing.
 
-**OpenAI**
+## Why use pos?
 
-```env
-OPENAI_API_KEY=sk-...
-POS_MODEL=gpt-5
-```
+- **Local and private** — your folder, your machine, your model. No account, no login, no telemetry.
+- **Built for small models** — prompts and tool descriptions are trimmed for small context windows, so local models do real work, not just chat.
+- **Plans like an engineer** — high-level and low-level design for every change, kept in your repo as living docs.
+- **Safe by default** — shell commands run in a bubblewrap sandbox with no network, risky actions ask first, and every reply can be undone.
+- **Connects to your tools** — the same remote MCP servers claude.ai uses, signed in with OAuth, plus local ones.
+- **Open all the way down** — Apache-2.0, with every bundled skill under an open license.
 
-**LM Studio** (local, no key needed)
+---
 
-```env
-LMSTUDIO_BASE_URL=http://localhost:1234/v1
-POS_MODEL=qwen/qwen3.5-9b
-```
+## Resources
 
-Load the model in LM Studio first. The app reads the context size from
-LM Studio, and local models cost $0.
-
-**Connectors.** The browser (Playwright) is built in and starts itself with
-`npx` (Node.js needed). Web search is a connector you switch on in `.env`:
-
-- **Tavily:** set `TAVILY_API_KEY`.
-- **SearXNG** (free, self-hosted): run it with Docker (below) and set
-  `SEARXNG_URL=http://localhost:8888`.
-
-More servers can be added in `data/mcp.json`, in Claude Code's `.mcp.json`
-format. Tools that only read run without asking; the rest ask first.
-
-### SearXNG with Docker
-
-pos itself runs on your machine; only SearXNG runs in Docker. From this
-folder:
-
-```bash
-openssl rand -hex 32   # a secret for SearXNG
-docker run -d --name searxng --restart unless-stopped \
-  -p 127.0.0.1:8888:8080 \
-  -e SEARXNG_SECRET=<that secret> \
-  -v ./searxng/settings.yml:/etc/searxng/settings.yml:ro \
-  searxng/searxng
-```
-
-Then add `SEARXNG_URL=http://localhost:8888` to `.env` and restart pos.
-`searxng/settings.yml` turns on the JSON API the connector needs (without it
-SearXNG answers 403). Stop it with `docker stop searxng`.
-
-[`.env.example`](.env.example) lists every setting.
-
-## Using it
-
-| | |
-|---|---|
-| `@` | Mention a file or folder. The agent gets its path, plus the contents of small files |
-| `/new` `/files` `/model` `/help` | Commands. Type `/` at the start of the message box |
-| ■ or `Esc` | Stop the reply. Typing while the agent works queues your next message |
-| **Files** | Folder tree, code view, and a sandboxed preview for HTML files |
-| **Trace** | Every step of the chat, with tokens, context and cost |
-
-The agent works inside the folder you open. Its file tools can't reach
-outside that folder, so the app's own `.env` stays out of reach. Shell
-commands run in a bubblewrap sandbox on Linux (only the open folder is
-writable, no network) and ask for your approval first.
-
-## Project layout
-
-| | |
-|---|---|
-| `src/pos/` | the backend: endpoints (`app.py`), agent setup (`agent.py`), system prompt (`prompt.py`), file panel and `@` mentions (`files.py`) |
-| `src/pos/static/` | the built UI, committed, which the server serves |
-| `frontend/` | the UI source (Next.js) |
-| `skills/` | global skills |
-| `memory/AGENTS.md` | global standing instructions |
-| `tests/` | backend tests |
-
-Chats are stored in SQLite at `data/checkpoint.db`. Set `POS_DATA_DIR` to
-store them somewhere else.
-
-## Development
-
-The UI is Next.js, but Node is only needed to build it. After editing
-`frontend/src/`, rebuild and commit `src/pos/static/` along with your
-change:
-
-```bash
-cd frontend && npm install && npm run build:app
-```
-
-Run the tests:
-
-```bash
-uv run --with pytest pytest tests
-```
-
-## Roadmap
-
-- **Modes.** Today the agent runs in **auto** mode and acts without asking.
-  Planned: **manual** (approve each change), `/plan` (plan read-only, then
-  approve), and `/auto` to switch back.
-- **More commands.** `/compact`, `/clear`, `/context`, `/usage`, `/export`,
-  `/resume`, `/init` and more.
-- **More tools and connectors**, such as MCP servers.
-- **More skills.**
+- [Usage guide](docs/USAGE.md) — install, models, modes, connectors, skills, troubleshooting.
+- [Roadmap](ROADMAP.md) — what's next.
+- [Changelog](CHANGELOG.md) — every release.
+- [Contributing guide](CONTRIBUTING.md) — issues first, then pull requests.
+- [Security policy](SECURITY.md) — report vulnerabilities privately.
+- [Code of Conduct](CODE_OF_CONDUCT.md) — be kind.
+- [License](LICENSE) — Apache-2.0 © Aakash Jammula and contributors; bundled skills keep their own licenses ([NOTICE](NOTICE)).

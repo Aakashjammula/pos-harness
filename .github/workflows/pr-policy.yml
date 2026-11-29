@@ -1,0 +1,71 @@
+# Enforces CONTRIBUTING.md: a pull request needs an issue that a maintainer
+# assigned to its author. Typo/docs-only changes are exempt, and so are the
+# owner and collaborators.
+#
+# pull_request_target runs with this repository's permissions, so it must never
+# check out or run the pull request's code -- it only reads metadata through
+# the API.
+name: PR policy
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize]
+
+permissions:
+  issues: read
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const author = pr.user.login;
+            const { owner, repo } = context.repo;
+
+            // The owner, members and collaborators are trusted.
+            if (["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.author_association)) {
+              core.info(`${author} is ${pr.author_association}: allowed.`);
+              return;
+            }
+
+            // Typo and docs-only changes may come straight in.
+            const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: pr.number });
+            const docsOnly = files.length > 0 && files.every(
+              (f) => f.filename.endsWith(".md") || f.filename.startsWith("docs/"));
+            if (docsOnly) {
+              core.info("Docs-only change: allowed.");
+              return;
+            }
+
+            // Otherwise: an issue in this repo, assigned to the author.
+            const refs = [...(pr.body || "").matchAll(/(?:^|[\s(])#(\d+)\b/g)].map((m) => Number(m[1]));
+            for (const number of refs) {
+              try {
+                const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: number });
+                if (!issue.pull_request && issue.assignees.some((a) => a.login === author)) {
+                  core.info(`Linked issue #${number} is assigned to ${author}: allowed.`);
+                  return;
+                }
+              } catch (e) {
+                core.info(`#${number}: ${e.message}`);
+              }
+            }
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: pr.number,
+              body: [
+                `Thanks for the pull request, @${author}!`,
+                "",
+                "pos asks contributors to agree on changes first: please open (or find) an issue, " +
+                "describe your approach there, and wait until a maintainer **assigns the issue to you**. " +
+                "Then reopen this PR (or open a new one) with `Fixes #<issue>` in the description.",
+                "",
+                `Typo and docs-only fixes are the exception. See [CONTRIBUTING.md](https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md).`,
+              ].join("\n"),
+            });
+            await github.rest.pulls.update({ owner, repo, pull_number: pr.number, state: "closed" });
+            core.notice(`Closed: no issue assigned to ${author} is linked.`);

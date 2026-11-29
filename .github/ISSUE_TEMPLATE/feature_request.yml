@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an idea or improvement for pos.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What would you like pos to do? Sketches and examples welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to build it?
+      description: If yes, the maintainer will reply with the agreed approach and assign the issue to you before you open a pull request.
+      options:
+        - "No, just suggesting"
+        - "Yes, I'd like to work on it"
+    validations:
+      required: true
