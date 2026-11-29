@@ -9,7 +9,7 @@
 </div>
 
 <div align="center">
-  <h3>The local agent that plans before it builds.</h3>
+  <h3>The agent harness for local models.</h3>
 </div>
 
 <div align="center">
@@ -22,9 +22,11 @@
 
 <br>
 
-pos is an open-source AI agent that works inside a folder on your machine —
-with claude.ai-style connectors, Claude Code-style skills and plan mode, and
-any model you like, from a 4B local model in LM Studio to OpenAI or Azure.
+pos is an open-source agent harness — the loop, tools, skills and guardrails
+around a model — built for the models you run yourself. Plan mode, skills,
+MCP connectors and a sandboxed shell, tuned to spend as few tokens as possible,
+so a 4B model in LM Studio can plan and build real projects. Bigger models
+(OpenAI, Azure) work too.
 
 ![Plan mode: the plan, HLD and LLD beside the chat](.github/screenshots/plan-mode.png)
 
@@ -61,8 +63,8 @@ Click **Open folder**, pick a project and start chatting. The
 
 ## Why use pos?
 
+- **Token-efficient by design** — short prompts and tool descriptions, skills that load only what a task needs, one command per job. Less context spent on the harness means more left for your code.
 - **Local and private** — your folder, your machine, your model. No account, no login, no telemetry.
-- **Built for small models** — prompts and tool descriptions are trimmed for small context windows, so local models do real work, not just chat.
 - **Plans like an engineer** — high-level and low-level design for every change, kept in your repo as living docs.
 - **Safe by default** — shell commands run in a bubblewrap sandbox with no network, risky actions ask first, and every reply can be undone.
 - **Connects to your tools** — the same remote MCP servers claude.ai uses, signed in with OAuth, plus local ones.
