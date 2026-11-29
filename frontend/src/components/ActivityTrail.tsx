@@ -45,8 +45,14 @@ const KINDS: Record<string, { kind: string; verb: string }> = {
   skill: { kind: "skill", verb: "Used skill" },
 };
 
+/** pos refused the call (plan mode, a secret file...): it never happened. */
+function refused(call: ToolCall): boolean {
+  return typeof call.result === "string" && /^(Plan mode: |Refused)/.test(call.result);
+}
+
 function describe(call: ToolCall): { kind: string; verb: string } {
   const known = KINDS[call.name] ?? { kind: call.name, verb: call.name };
+  if (refused(call)) return { kind: `${known.kind}-refused`, verb: `Blocked: ${known.verb.toLowerCase()}` };
   // Paused for approval: it hasn't happened, so no past tense.
   return call.awaiting ? { kind: `${known.kind}-ask`, verb: `Asked to ${call.name === "execute" ? "run" : call.name}` } : known;
 }
@@ -75,6 +81,7 @@ function subject(call: ToolCall, root?: string | null): string {
  * rather than a number that looks measured but isn't.
  */
 function diffOf(call: ToolCall): string {
+  if (refused(call)) return "";
   const args = (call.args ?? {}) as Record<string, unknown>;
   const before = args.old_string;
   const after = args.new_string;

@@ -14,6 +14,7 @@ ignores.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 import os
 import re
 import subprocess
@@ -58,7 +59,7 @@ def _repo(thread_id: str) -> Path:
     return (STORE or db.DB_DIR / "snapshots") / f"{thread_id}.git"
 
 
-def _git(folder: Path, thread_id: str, *args: str) -> str:
+def _git(folder: Path, thread_id: str, *args: str, index: str | None = None) -> str:
     env = {
         **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
         "GIT_DIR": str(_repo(thread_id)),
@@ -68,6 +69,7 @@ def _git(folder: Path, thread_id: str, *args: str) -> str:
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        **({"GIT_INDEX_FILE": index} if index else {}),
     }
     cmd = [
         "git",
@@ -131,3 +133,68 @@ def delete(thread_id: str) -> None:
     repo = _repo(thread_id)
     if repo.exists():
         shutil.rmtree(repo, ignore_errors=True)
+
+
+# -- what changed between snapshots (Files changed panel) -----------------------
+
+
+@dataclass
+class FileStat:
+    path: str
+    added: int
+    removed: int
+    status: str  # "A" | "M" | "D"
+
+
+_SHA = re.compile(r"[0-9a-f]{7,64}")
+
+
+def _known(folder: Path, thread_id: str, sha: str) -> None:
+    if not _SHA.fullmatch(sha) or not _repo(thread_id).exists():
+        raise SnapshotError("unknown snapshot")
+    _git(folder, thread_id, "cat-file", "-e", f"{sha}^{{commit}}")
+
+
+def _diff(folder: Path, thread_id: str, a: str, b: str | None, *args: str, path: str | None = None) -> str:
+    """`git diff <args> a b`, or from `a` to the folder as it is now: that is
+    staged into a throwaway index, never the one snapshots use (a snapshot
+    may be running)."""
+    import tempfile
+
+    _known(folder, thread_id, a)
+    if b is not None:
+        _known(folder, thread_id, b)
+        return _git(folder, thread_id, "diff", *args, a, b, *(["--", path] if path else []))
+    with tempfile.TemporaryDirectory() as tmp:
+        index = str(Path(tmp) / "index")
+        _git(folder, thread_id, "add", "-A", index=index)
+        return _git(folder, thread_id, "diff", *args, "--cached", a, *(["--", path] if path else []), index=index)
+
+
+def parse_stats(numstat: str, name_status: str) -> list[FileStat]:
+    """`git diff --numstat` + `--name-status` output, joined by path."""
+    status = {}
+    for line in name_status.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            status[parts[-1]] = parts[0][:1]
+    rows = []
+    for line in numstat.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        added, removed, path = parts
+        rows.append(FileStat(path, int(added) if added.isdigit() else 0, int(removed) if removed.isdigit() else 0,
+                             {"A": "A", "D": "D"}.get(status.get(path, "M"), "M")))
+    return sorted(rows, key=lambda r: r.path)
+
+
+def diff_stat(folder: str | Path, thread_id: str, a: str, b: str | None) -> list[FileStat]:
+    folder = Path(folder)
+    flags = ["--no-ext-diff", "--no-textconv", "--no-renames"]
+    return parse_stats(_diff(folder, thread_id, a, b, *flags, "--numstat"),
+                       _diff(folder, thread_id, a, b, *flags, "--name-status"))
+
+
+def diff_file(folder: str | Path, thread_id: str, a: str, b: str | None, path: str) -> str:
+    return _diff(Path(folder), thread_id, a, b, "--no-ext-diff", "--no-textconv", "--no-renames", path=path)

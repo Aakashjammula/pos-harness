@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { stopChat, streamChat, type Approval, type Resume } from "@/lib/chatStream";
+import { stopChat, streamChat, type Approval, type PendingPlan, type Resume } from "@/lib/chatStream";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
 import { latencyOf, type TranscriptLine, type Usage } from "@/lib/types";
@@ -24,7 +24,7 @@ interface SendOptions {
   resume?: Resume;
   /** Images to send with the message (vision models only). */
   images?: ImageAttachment[];
-  permissionMode?: "manual" | "auto";
+  permissionMode?: "manual" | "auto" | "full" | "plan";
 }
 
 /**
@@ -54,6 +54,8 @@ export function useChatSession() {
   const [folderMissing, setFolderMissing] = useState(false);
   // A tool call the last reply paused at, waiting for the user's answer.
   const [pendingApproval, setPendingApproval] = useState<Approval | null>(null);
+  // A plan from plan mode waiting for Build it / Keep planning.
+  const [pendingPlan, setPendingPlan] = useState<PendingPlan | null>(null);
   // Bumped when a different chat is shown, so per-chat UI state can reset.
   const [chatVersion, setChatVersion] = useState(0);
   // The text of a message the server refused, for the composer to take back.
@@ -86,8 +88,19 @@ export function useChatSession() {
       const images = options.images ?? [];
       if ((!value && !images.length && !options.resume) || abortRef.current) return;
       setPendingApproval(null);
+      setPendingPlan(null);
 
       const youId = nextLineId();
+      // A plan answer is the user's turn too: show it as one.
+      const planLine =
+        options.resume?.plan === "approve_auto"
+          ? "Build it (Auto)"
+          : options.resume?.plan === "approve_manual"
+            ? "Build it (ask each step)"
+            : options.resume?.plan === "revise"
+              ? `Keep planning: ${options.resume.feedback ?? ""}`.trim()
+              : "";
+      if (planLine) addLine("you", planLine, undefined, youId);
       if (value || images.length) {
         addLine("you", value, undefined, youId);
         if (images.length) {
@@ -123,6 +136,7 @@ export function useChatSession() {
       const controller = new AbortController();
       abortRef.current = controller;
       setReplying(true);
+      let afterTools = false; // tool calls ran since the last text
 
       streamChat(
         {
@@ -144,7 +158,11 @@ export function useChatSession() {
           },
           onToken: (piece) => {
             setActivity(null); // text arriving means the tool work is done
-            patchLine(botId, (l) => ({ ...l, text: l.text + piece }));
+            // A step's text after tool calls starts its own paragraph,
+            // instead of running on from the last step ("now.I need").
+            const gap = afterTools ? "\n\n" : "";
+            afterTools = false;
+            patchLine(botId, (l) => ({ ...l, text: l.text && gap && !l.text.endsWith("\n\n") ? l.text + gap + piece : l.text + piece }));
           },
           onReasoning: (piece) => {
             patchLine(botId, (l) => ({ ...l, liveThinking: (l.liveThinking ?? "") + piece }));
@@ -158,6 +176,7 @@ export function useChatSession() {
             upsertCall(id, tool, { ...(path ? { file_path: path } : {}) }, chars);
           },
           onActivity: (id, tool, args) => {
+            afterTools = true;
             // Show the most telling argument (a path, a query) rather than
             // the whole blob -- this is a one-line status, not a trace.
             const detail = args.file_path ?? args.path ?? args.query ?? args.command ?? "";
@@ -193,6 +212,7 @@ export function useChatSession() {
             };
             patchLine(botId, (l) => ({ ...l, text: d.text, usage, latency: latencyOf(d.usage) }));
             setPendingApproval(d.approval ?? null);
+            setPendingPlan(d.plan ?? null);
           },
           onTitle: (_title, titleUsage) => {
             setHistoryVersion((v) => v + 1); // the sidebar's row label just changed
@@ -268,22 +288,34 @@ export function useChatSession() {
     setActivity(null);
     setFolderMissing(false);
     setPendingApproval(null);
+    setPendingPlan(null);
     setChatVersion((v) => v + 1);
   }, [setThreadId]);
 
   /** Loads a past session's stored turns into the transcript, and makes
    * new messages continue that same thread. */
   const loadHistory = useCallback(
-    (id: string, turns: StoredTurn[], pending: Approval | null = null) => {
+    (id: string, turns: StoredTurn[], pending: Approval | null = null, plan: PendingPlan | null = null) => {
       abortRef.current?.abort();
       abortRef.current = null;
       setReplying(false);
       setFolderMissing(false);
       setPendingApproval(pending); // the card comes back after a reload
+      setPendingPlan(plan);
       setChatVersion((v) => v + 1);
       setThreadId(id);
+      // Chats saved before plan answers were stored: a reply that follows a
+      // plan directly was the build the user approved -- say so between them.
+      const shown: StoredTurn[] = [];
+      turns.forEach((turn, i) => {
+        const prev = turns[i - 1];
+        if (turn.role !== "user" && prev && prev.role !== "user" && prev.finish_reason === "plan") {
+          shown.push({ ...prev, role: "user", text: "Plan approved: build it", usage: null, tool_calls: null } as StoredTurn);
+        }
+        shown.push(turn);
+      });
       setLines(
-        turns.map((turn) => ({
+        shown.map((turn) => ({
           id: nextLineId(),
           who: turn.role === "user" ? "you" : "bot",
           text: turn.text,
@@ -323,6 +355,7 @@ export function useChatSession() {
   return {
     addNotice,
     pendingApproval,
+    pendingPlan,
     chatVersion,
     folderMissing,
     clearFolderMissing,

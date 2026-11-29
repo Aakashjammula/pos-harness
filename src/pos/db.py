@@ -83,6 +83,12 @@ CREATE INDEX IF NOT EXISTS idx_turns_thread_id ON turns (thread_id);
 -- what was spent on it: the provider still billed for it, so a usage page
 -- that forgets is simply wrong. One row per day and model, holding counts
 -- only -- no messages, no tool results, nothing readable.
+-- Folders the user picked with Open folder: the file panel's routes serve
+-- only these (and chats' folders), never any path a request names.
+CREATE TABLE IF NOT EXISTS opened_folders (
+    folder TEXT PRIMARY KEY
+);
+
 CREATE TABLE IF NOT EXISTS session_permissions (
     thread_id TEXT NOT NULL,
     tool TEXT NOT NULL,

@@ -50,3 +50,28 @@ Skills are reference material, not tools. You see each one's name and descriptio
 Write plainly and briefly. No preamble, no restating the question, no summarising what you're about to say before saying it. Code and commands speak for themselves — explain the parts that aren't obvious, skip the parts that are.
 
 When you're uncertain, say so in a sentence and continue with your best judgment. Don't hedge everything, and don't claim confidence you don't have.""".format(shell_line=_SHELL_LINE)
+
+
+_SHELL_BULLETS = ("- `execute` runs shell commands", "- **The shell does not share", "- " + _SHELL_LINE)
+_SKILLS_SECTION = SYSTEM_PROMPT[SYSTEM_PROMPT.index("## Skills"):SYSTEM_PROMPT.index("## Style")]
+
+
+_MAYBE_NETWORK = "there is usually no network (installs and downloads fail; ask the user to run them)"
+_NO_NETWORK = (
+    "it has NO network: package installs and downloads (`uv sync`, `uv add`, `pip install`, `npm install`, `curl`) "
+    "always fail. Don't try them or investigate why; tell the user the exact command to run themselves"
+)
+_WITH_NETWORK = "it has network access, so installs and downloads work"
+
+
+def system_prompt(shell: bool = True, skills: bool = True, network: bool = False) -> str:
+    """SYSTEM_PROMPT without the parts that describe what this run doesn't
+    have: the shell (plan mode offers none) or skills (none listed). Every
+    line saved is re-read on every request by a small local model."""
+    text = SYSTEM_PROMPT.replace(_MAYBE_NETWORK, _WITH_NETWORK if network else _NO_NETWORK)
+    if not skills:
+        text = text.replace(_SKILLS_SECTION, "")
+    if not shell:
+        text = "\n".join(line for line in text.split("\n") if not line.startswith(_SHELL_BULLETS))
+        text = text.replace("You have tools to read files, search, and run commands", "You have tools to read files and search")
+    return text

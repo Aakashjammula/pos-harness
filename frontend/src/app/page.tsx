@@ -22,6 +22,9 @@ import { TracePage } from "@/components/TracePage";
 import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 import { ApprovalCard } from "@/components/ApprovalCard";
+import { FeaturesDialog } from "@/components/FeaturesDialog";
+import { PlanCard } from "@/components/PlanCard";
+import { PlanPanel } from "@/components/PlanPanel";
 import type { ImageAttachment } from "@/lib/chatStream";
 import type { PermissionMode } from "@/components/PermissionPicker";
 
@@ -34,17 +37,24 @@ export default function Home() {
   // The level last picked. Shown only while the selected model has it; any
   // other model gets its own default (see `levels` below).
   const [level, setLevel] = useState("");
-  // Manual or Auto, kept across chats and reloads.
+  // Kept across chats and reloads -- except Full auto, which is never the
+  // remembered default: a reload falls back to the last safe mode.
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>("manual");
   useEffect(() => {
+    const saved = localStorage.getItem("pos.permissionMode");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
-    if (localStorage.getItem("pos.permissionMode") === "auto") setPermissionModeState("auto");
+    if (saved === "auto" || saved === "plan") setPermissionModeState(saved);
   }, []);
   const setPermissionMode = (m: PermissionMode) => {
     setPermissionModeState(m);
-    localStorage.setItem("pos.permissionMode", m);
+    if (m !== "full") localStorage.setItem("pos.permissionMode", m);
   };
   const [showSettings, setShowSettings] = useState(false);
+  const [showFeatures, setShowFeatures] = useState(false);
+  // The plan shown in the side panel: one the user opened, else a plan
+  // waiting for approval -- unless they closed that one.
+  const [openedPlan, setOpenedPlan] = useState<string | null>(null);
+  const [closedPlan, setClosedPlan] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null);
   // The chat awaiting a delete confirmation; null when no dialog is open.
   const [pendingDelete, setPendingDelete] = useState<SessionSummary | null>(null);
@@ -134,6 +144,8 @@ export default function Home() {
   // the thread as it now stands.
   // A stopped reply measured nothing (its last round never finished), so
   // skip back to the last one that did rather than drop the meter to zero.
+  const waitingPlan = session.pendingPlan?.feature_id ?? null;
+  const planInPanel = openedPlan ?? (waitingPlan && waitingPlan !== closedPlan ? waitingPlan : null);
   const lastUsage = [...session.lines].reverse().find((l) => l.usage?.context_tokens)?.usage;
   const contextUsed = lastUsage?.context_tokens ?? undefined;
   const contextWindow = lastUsage?.context_window ?? undefined;
@@ -141,8 +153,14 @@ export default function Home() {
   const chatCostUsd = session.lines.reduce((sum, l) => sum + (l.usage?.cost_usd ?? 0), 0) || undefined;
 
   const handleSendText = useCallback(
-    (text: string, images?: ImageAttachment[]) =>
-      session.sendText(text, { folder: workspace.folderPath, reasoningEffort: effectiveLevel, model, images, permissionMode }),
+    (text: string, images?: ImageAttachment[], modelOverride?: string) =>
+      session.sendText(text, {
+        folder: workspace.folderPath,
+        reasoningEffort: modelOverride ? "" : effectiveLevel,
+        model: modelOverride ?? model,
+        images,
+        permissionMode,
+      }),
     [session, workspace.folderPath, effectiveLevel, model, permissionMode]
   );
 
@@ -152,9 +170,9 @@ export default function Home() {
   const handleSelectSession = useCallback(
     async (summary: SessionSummary) => {
       try {
-        const { turns, pending_approval } = await fetchSession(summary.id);
+        const { turns, pending_approval, pending_plan } = await fetchSession(summary.id);
         workspace.setFolder(summary.folder);
-        session.loadHistory(summary.id, turns, pending_approval ?? null);
+        session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setOpenedMissing(!summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
@@ -252,6 +270,7 @@ export default function Home() {
         <ChatPanel
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
+          visionModels={models.filter((m) => !m.error && m.vision).map((m) => m.name)}
           vision={!!selected?.vision}
           lines={session.lines}
           lineCountLabel={session.lineCountLabel}
@@ -288,8 +307,30 @@ export default function Home() {
           onUndo={setPendingUndo}
           sandboxWarning={sandboxWarning}
           onDraftTaken={session.takeRefusedDraft}
+          onOpenFeatures={() => setShowFeatures(true)}
           notice={
-            session.pendingApproval && !session.replying && !readOnly ? (
+            session.pendingPlan && !session.replying && !readOnly ? (
+              <PlanCard
+                plan={session.pendingPlan}
+                panelOpen={planInPanel === session.pendingPlan.feature_id}
+                onOpen={() => {
+                  setOpenedPlan(session.pendingPlan?.feature_id ?? null);
+                  setClosedPlan(null);
+                }}
+                onAnswer={(answer) => {
+                  // Approving switches the mode the build runs in.
+                  const mode = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "manual" : permissionMode;
+                  if (mode !== permissionMode) setPermissionMode(mode);
+                  session.sendText("", {
+                    folder: workspace.folderPath,
+                    reasoningEffort: effectiveLevel,
+                    permissionMode: mode,
+                    model,
+                    resume: answer,
+                  });
+                }}
+              />
+            ) : session.pendingApproval && !session.replying && !readOnly ? (
               <ApprovalCard
                 approval={session.pendingApproval}
                 onAnswer={(decision, always) =>
@@ -331,7 +372,17 @@ export default function Home() {
           onBack={() => setShowSettings(false)}
         />
       )}
-      {showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (
+      {planInPanel && !showTrace && !showSettings && (
+        <PlanPanel
+          key={planInPanel}
+          featureId={planInPanel}
+          onClose={() => {
+            setClosedPlan(planInPanel);
+            setOpenedPlan(null);
+          }}
+        />
+      )}
+      {!planInPanel && showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (
         <FilePanel
           key={workspace.folderPath}
           folder={workspace.folderPath}
@@ -358,6 +409,19 @@ export default function Home() {
             }
           }}
           onCancel={() => setPendingUndo(null)}
+        />
+      )}
+      {showFeatures && workspace.folderPath && (
+        <FeaturesDialog
+          folder={workspace.folderPath}
+          threadId={session.threadId}
+          lastSnapshot={[...session.lines].reverse().find((l) => l.usage?.snapshot)?.usage?.snapshot ?? null}
+          onClose={() => setShowFeatures(false)}
+          onOpenPlan={(id) => {
+            setOpenedPlan(id);
+            setClosedPlan(null);
+            setShowFeatures(false);
+          }}
         />
       )}
       {pendingDelete && (

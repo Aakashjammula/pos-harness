@@ -1,5 +1,5 @@
 import { API_URL } from "./config";
-import type { Approval } from "./chatStream";
+import type { Approval, PendingPlan } from "./chatStream";
 import type { ToolCall, Usage } from "./types";
 
 export interface SessionSummary {
@@ -31,7 +31,9 @@ export interface StoredTurn {
   created_at: string;
 }
 
-export async function fetchSession(id: string): Promise<{ turns: StoredTurn[]; pending_approval?: Approval | null }> {
+export async function fetchSession(
+  id: string,
+): Promise<{ turns: StoredTurn[]; pending_approval?: Approval | null; pending_plan?: PendingPlan | null }> {
   const res = await fetch(`${API_URL}/sessions/${id}`);
   if (!res.ok) throw new Error(`GET /sessions/${id} failed: ${res.status}`);
   return res.json();

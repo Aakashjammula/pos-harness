@@ -12,7 +12,7 @@ import {
   type UiSettings,
 } from "@/lib/tools";
 import { AddConnector } from "./AddConnector";
-import { listServers, removeServer, startLogin, type ServerInfo } from "@/lib/mcp";
+import { fetchPresets, listServers, removeServer, startLogin, type Preset, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph, shortName } from "./ToolGraph";
@@ -211,7 +211,16 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
           </nav>
           <div className="min-w-0 flex-1 overflow-y-auto px-7 py-6">
             {view.tab === "general" && (
-              <General models={models} model={model} onModelChange={onModelChange} levels={levels} level={level} onLevelChange={onLevelChange} />
+              <General
+                models={models}
+                model={model}
+                onModelChange={onModelChange}
+                levels={levels}
+                level={level}
+                onLevelChange={onLevelChange}
+                visionModel={settings?.vision_model ?? ""}
+                onVisionModelChange={(m) => update({ vision_model: m })}
+              />
             )}
             {view.tab === "usage" && (
               <>
@@ -242,7 +251,17 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
               ) : (
                 <Plugins data={data} settings={settings} onUpdate={update} onReload={reloadSoon} onOpen={(p) => go({ tab: "plugins", plugin: p })} />
               ))}
-            {view.tab === "skills" && <Skills skills={data?.skills} />}
+            {view.tab === "skills" && (
+              <Plugins
+                key="skills"
+                initialKind="skills"
+                data={data}
+                settings={settings}
+                onUpdate={update}
+                onReload={reloadSoon}
+                onOpen={(p) => go({ tab: "plugins", plugin: p })}
+              />
+            )}
             {view.tab === "tools" && (
               <>
                 <Title sub={view.group ? "Hover a tool for what it does. ← goes back to all groups." : "Click a group to see its tools."}>
@@ -264,8 +283,18 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
 
 // -- pages -------------------------------------------------------------------
 
-function General({ models, model, onModelChange, levels, level, onLevelChange }: Omit<SettingsPageProps, "onBack">) {
+function General({
+  models,
+  model,
+  onModelChange,
+  levels,
+  level,
+  onLevelChange,
+  visionModel,
+  onVisionModelChange,
+}: Omit<SettingsPageProps, "onBack"> & { visionModel: string; onVisionModelChange: (m: string) => void }) {
   const usable = models.filter((m) => !m.error);
+  const seeing = usable.filter((m) => m.vision).map((m) => m.name);
   const selected = models.find((m) => m.name === model);
   return (
     <>
@@ -275,6 +304,19 @@ function General({ models, model, onModelChange, levels, level, onLevelChange }:
           <Dropdown value={model} options={usable.map((m) => m.name)} onChange={onModelChange} triggerClassName="text-text" />
         ) : (
           model || "—"
+        )}
+      </Row>
+      <Row label="For images, use" hint="Offered with one click when you attach an image to a model that can't see.">
+        {seeing.length ? (
+          <Dropdown
+            value={seeing.includes(visionModel) ? visionModel : ""}
+            options={["", ...seeing]}
+            labels={{ "": "First available", ...Object.fromEntries(seeing.map((m) => [m, `👁 ${m}`])) }}
+            onChange={onVisionModelChange}
+            triggerClassName="text-text"
+          />
+        ) : (
+          "No vision model available"
         )}
       </Row>
       {levels.length > 0 && (
@@ -378,17 +420,164 @@ function useServers(data: ToolData | null): ServerInfo[] {
   return servers;
 }
 
-function Plugins({ data, settings, onUpdate, onOpen, onReload }: PluginProps & { onOpen: (name: string) => void; onReload: () => void }) {
+/** A brand logo shipped with the app (public/icons), or the letter tile
+ * when there is none or it fails to load. Nothing is fetched from outside. */
+function Logo({ src, name }: { src?: string | null; name: string }) {
+  const [broken, setBroken] = useState(false);
+  if (!src || broken) return <Initial name={name} />;
+  return (
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-white">
+      {/* eslint-disable-next-line @next/next/no-img-element -- static export, tiny local icons */}
+      <img src={src} alt="" width={20} height={20} className="h-5 w-5 object-contain" onError={() => setBroken(true)} />
+    </span>
+  );
+}
+
+const SKILL_ORGS = new Set(["anthropics", "obra"]);
+const BUILTIN_ICONS = new Set(["playwright", "tavily"]);
+const CATEGORY_TITLES: Record<string, string> = {
+  dev: "Developer tools",
+  docs: "Docs & knowledge",
+  productivity: "Productivity",
+  design: "Design",
+  crm: "CRM & support",
+  finance: "Finance",
+  data: "Data & analytics",
+  search: "Search & web",
+  comms: "Chat & meetings",
+};
+
+/** "https://github.com/obra/superpowers/tree/..." -> "obra". */
+const sourceOrg = (url: string) => url.match(/github\.com\/([^/]+)/)?.[1] ?? "";
+const skillIcon = (s: SkillInfo) => (SKILL_ORGS.has(sourceOrg(s.source)) ? `/icons/skills/${sourceOrg(s.source)}.png` : null);
+const host = (url: string) => url.replace(/^https?:\/\//, "").split("/")[0];
+const matches = (q: string, ...fields: string[]) => {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = fields.join(" ").toLowerCase();
+  return words.every((w) => text.includes(w));
+};
+
+/** One tile in the catalog grid: logo, name, description, byline; + on hover. */
+function CatalogCard({ icon, name, description, byline, onAdd, label }: { icon?: string | null; name: string; description: string; byline: string; onAdd: () => void; label: string }) {
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onAdd}
+      onKeyDown={(e) => e.key === "Enter" && onAdd()}
+      className="group relative flex cursor-pointer items-start gap-3 rounded-xl px-3 py-3 hover:bg-surface-sunken"
+    >
+      <Logo src={icon} name={name} />
+      <div className="grid min-w-0 flex-1 gap-0.5 pr-7">
+        <span className="text-[13.5px] font-medium text-text">{name}</span>
+        <span className="truncate text-[12px] text-text-muted">{description}</span>
+        <span className="truncate text-[11.5px] text-text-faint">{byline}</span>
+      </div>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={(e) => {
+          e.stopPropagation();
+          onAdd();
+        }}
+        className="absolute top-3 right-3 flex h-6 w-6 items-center justify-center rounded-md border border-border bg-bg text-[15px] leading-none text-text-muted opacity-0 group-hover:opacity-100 hover:text-text focus:opacity-100"
+      >
+        +
+      </button>
+    </div>
+  );
+}
+
+function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <section className="mt-6">
+      <div className="mb-1 flex items-center justify-between">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">{title}</h3>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+type Kind = "all" | "connectors" | "skills";
+
+/** Plugins, the way claude.ai lays them out: what you have first, then
+ * everything you can add -- connectors by category, and skills that are off. */
+function Plugins({
+  data,
+  settings,
+  onUpdate,
+  onOpen,
+  onReload,
+  initialKind = "all",
+}: PluginProps & { onOpen: (name: string) => void; onReload: () => void; initialKind?: Kind }) {
   const [q, setQ] = useState("");
-  const [adding, setAdding] = useState(false);
+  const [kind, setKind] = useState<Kind>(initialKind);
+  const [adding, setAdding] = useState<{ preset?: Preset } | null>(null);
   const [menu, setMenu] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [catalog, setCatalog] = useState<{ presets: Preset[]; categories: string[] } | null>(null);
   const servers = useServers(data);
+  useEffect(() => {
+    fetchPresets().then(setCatalog).catch(() => setCatalog({ presets: [], categories: [] }));
+  }, [data]);
+
   const custom = new Map(servers.filter((s) => s.url).map((s) => [s.name, s]));
-  const connectors = useConnectors(data).filter((c) => !q || c.name.toLowerCase().includes(q.toLowerCase()));
+  const presetByUrl = new Map((catalog?.presets ?? []).map((p) => [p.url.replace(/\/$/, ""), p]));
+  const connectorIcon = (name: string) => {
+    const url = custom.get(name)?.url;
+    if (url) {
+      const icon = presetByUrl.get(url.replace(/\/$/, ""))?.icon;
+      return icon ? `/${icon}` : null;
+    }
+    return BUILTIN_ICONS.has(name) ? `/icons/connectors/${name}.png` : null;
+  };
+  const overrides = settings?.skills ?? {};
+  const skillOn = (s: SkillInfo) => overrides[s.name] ?? s.enabled;
+  const setSkill = (name: string, on: boolean) => onUpdate({ skills: { ...overrides, [name]: on } });
+
+  const connectors = useConnectors(data).filter((c) => matches(q, c.name, custom.get(c.name)?.url ?? ""));
+  const skills = (data?.skills ?? []).filter((s) => matches(q, s.name, s.description));
+  const yourSkills = skills.filter(skillOn);
+  const moreSkills = skills.filter((s) => !skillOn(s));
+  const presets = (catalog?.presets ?? []).filter((p) => !p.added && matches(q, p.name, p.description, p.category, CATEGORY_TITLES[p.category] ?? ""));
+  const showConnectors = kind !== "skills";
+  const showSkills = kind !== "connectors";
+  type Mine = { kind: "connector"; c: Connector } | { kind: "skill"; s: SkillInfo };
+  const mine: Mine[] = [
+    ...(showConnectors ? connectors.map((c): Mine => ({ kind: "connector", c })) : []),
+    ...(showSkills ? yourSkills.map((s): Mine => ({ kind: "skill", s })) : []),
+  ];
+  const toggle = (key: string) => setExpanded((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    return next;
+  });
+  const showAll = (key: string, total: number) =>
+    total > 6 ? (
+      <button type="button" onClick={() => toggle(key)} className="text-[12.5px] text-text-muted hover:text-text">
+        {expanded.has(key) ? "Show less" : `Show all ${total} →`}
+      </button>
+    ) : null;
+  const limit = <T,>(key: string, items: T[]) => (q || expanded.has(key) ? items : items.slice(0, 6));
+
+  const chip = (k: Kind, label: string) => (
+    <button
+      key={k}
+      type="button"
+      onClick={() => setKind(k)}
+      className={`rounded-md px-2.5 py-1 text-[13px] ${kind === k ? "bg-surface-sunken font-medium text-text" : "text-text-muted hover:text-text"}`}
+    >
+      {label}
+    </button>
+  );
+
   return (
     <>
       <div className="flex items-start justify-between gap-3">
-        <Title sub="Connectors give the agent tools from outside: a browser, web search, your own MCP servers.">Plugins</Title>
+        <Title sub="Connectors give the agent tools from outside; skills teach it how to do specific kinds of work.">Plugins</Title>
         <div className="relative">
           <button type="button" onClick={() => setMenu((v) => !v)} className="rounded-lg bg-text px-3 py-1.5 text-[13px] font-medium text-bg">
             Add ▾
@@ -399,46 +588,124 @@ function Plugins({ data, settings, onUpdate, onOpen, onReload }: PluginProps & {
                 type="button"
                 onClick={() => {
                   setMenu(false);
-                  setAdding(true);
+                  setAdding({});
                 }}
                 className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
               >
-                Add custom connector
+                Custom connector
               </button>
             </div>
           )}
         </div>
       </div>
-      {adding && <AddConnector onClose={() => setAdding(false)} onAdded={onReload} />}
-      <SearchBox value={q} onChange={setQ} />
-      {!data && <p className="text-[13px] text-text-faint">Loading…</p>}
-      <div className="overflow-hidden rounded-xl border border-border">
-        {connectors.map((c) => (
-          <div
-            key={c.name}
-            role="button"
-            tabIndex={0}
-            onClick={() => onOpen(c.name)}
-            onKeyDown={(e) => e.key === "Enter" && onOpen(c.name)}
-            className="flex cursor-pointer items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 hover:bg-surface-sunken"
-          >
-            <Initial name={c.name} />
-            <div className="grid min-w-0 flex-1 gap-0.5">
-              <span className="text-[13.5px] font-medium capitalize text-text">{c.name}</span>
-              <span className="truncate text-[12px] text-text-faint">
-                {custom.has(c.name) ? `Custom connector · ${custom.get(c.name)?.url}` : "Connector"} ·{" "}
-                {c.status === "running"
-                  ? `${c.tools.length} tool${c.tools.length === 1 ? "" : "s"}`
-                  : c.status.replace(/^not configured: /, "")}
-              </span>
-            </div>
-            {statusBadge(c.status)}
-            <EnabledSwitch name={c.name} status={c.status} settings={settings} onUpdate={onUpdate} />
-            <span className="text-text-faint">›</span>
-          </div>
-        ))}
+      {adding && (
+        <AddConnector
+          preset={adding.preset}
+          onClose={() => setAdding(null)}
+          onAdded={onReload}
+        />
+      )}
+      <div className="mb-1 flex flex-wrap items-center gap-2">
+        <div className="min-w-[200px] flex-1 [&>input]:mb-0">
+          <SearchBox value={q} onChange={setQ} />
+        </div>
+        <div className="flex gap-0.5">
+          {chip("all", "All")}
+          {chip("connectors", "Connectors")}
+          {chip("skills", "Skills")}
+        </div>
       </div>
-      <p className="mt-4 text-[12px] text-text-faint">
+      {!data && <p className="text-[13px] text-text-faint">Loading…</p>}
+
+      <Section title="Your plugins" action={!q && showAll("yours", mine.length)}>
+        <div className="overflow-hidden rounded-xl border border-border">
+          {limit("yours", mine).map((item) =>
+            item.kind === "connector" ? (
+              (({ c }) => (
+              <div
+                key={c.name}
+                role="button"
+                tabIndex={0}
+                onClick={() => onOpen(c.name)}
+                onKeyDown={(e) => e.key === "Enter" && onOpen(c.name)}
+                className="flex cursor-pointer items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 hover:bg-surface-sunken"
+              >
+                <Logo src={connectorIcon(c.name)} name={c.name} />
+                <div className="grid min-w-0 flex-1 gap-0.5">
+                  <span className="text-[13.5px] font-medium capitalize text-text">{c.name}</span>
+                  <span className="truncate text-[12px] text-text-faint">
+                    {custom.has(c.name) ? `Custom connector · ${host(custom.get(c.name)?.url ?? "")}` : "Connector · built in"} ·{" "}
+                    {c.status === "running"
+                      ? `${c.tools.length} tool${c.tools.length === 1 ? "" : "s"}`
+                      : c.status.replace(/^not configured: /, "")}
+                  </span>
+                </div>
+                {statusBadge(c.status)}
+                <EnabledSwitch name={c.name} status={c.status} settings={settings} onUpdate={onUpdate} />
+                <span className="text-text-faint">›</span>
+              </div>
+              ))(item)
+            ) : (
+              (({ s }) => (
+              <div key={s.name} className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-b-0">
+                <Logo src={skillIcon(s)} name={s.name} />
+                <div className="grid min-w-0 flex-1 gap-0.5">
+                  <span className="text-[13.5px] font-medium text-text">{s.name}</span>
+                  <span className="truncate text-[12px] text-text-faint">Skill{s.source ? ` · ${sourceLabel(s.source)}` : ""}</span>
+                </div>
+                <Switch label={`Enable ${s.name} skill`} on disabled={!settings} onChange={(on) => setSkill(s.name, on)} />
+              </div>
+              ))(item)
+            ),
+          )}
+          {data && mine.length === 0 && (
+            <p className="m-0 px-4 py-3 text-[13px] text-text-faint">Nothing here{q ? " matches" : " yet"}.</p>
+          )}
+        </div>
+      </Section>
+
+      {showConnectors &&
+        (catalog?.categories ?? []).map((cat) => {
+          const items = presets.filter((p) => p.category === cat);
+          if (!items.length) return null;
+          return (
+            <Section key={cat} title={CATEGORY_TITLES[cat] ?? cat} action={!q && showAll(cat, items.length)}>
+              <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
+                {limit(cat, items).map((p) => (
+                  <CatalogCard
+                    key={p.name}
+                    icon={`/${p.icon}`}
+                    name={p.name}
+                    description={p.description}
+                    byline={`Connector · ${p.own_app ? "your own app · " : ""}${p.domain}`}
+                    label={`Add ${p.name}`}
+                    onAdd={() => setAdding({ preset: p })}
+                  />
+                ))}
+              </div>
+            </Section>
+          );
+        })}
+
+      {showSkills && moreSkills.length > 0 && (
+        <Section title="More skills" action={!q && showAll("skills", moreSkills.length)}>
+          <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
+            {limit("skills", moreSkills).map((s) => (
+              <CatalogCard
+                key={s.name}
+                icon={skillIcon(s)}
+                name={s.name}
+                description={s.description}
+                byline={`Skill${s.source ? ` · ${sourceLabel(s.source)}` : ""}`}
+                label={`Turn on ${s.name}`}
+                onAdd={() => setSkill(s.name, true)}
+              />
+            ))}
+          </div>
+        </Section>
+      )}
+
+      <p className="mt-6 text-[12px] text-text-faint">
         Tavily and SearXNG switch on with TAVILY_API_KEY / SEARXNG_URL in .env. Connectors you add are kept in data/mcp.json.
       </p>
     </>
@@ -522,25 +789,8 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
   );
 }
 
-function Skills({ skills }: { skills?: SkillInfo[] }) {
-  const [q, setQ] = useState("");
-  const shown = (skills ?? []).filter((s) => !q || `${s.name} ${s.description}`.toLowerCase().includes(q.toLowerCase()));
-  return (
-    <>
-      <Title sub="Instructions the agent loads with the skill tool when a task fits. They live in skills/.">Skills</Title>
-      <SearchBox value={q} onChange={setQ} />
-      {!skills && <p className="text-[13px] text-text-faint">Loading…</p>}
-      <div className="overflow-hidden rounded-xl border border-border">
-        {shown.map((s) => (
-          <div key={s.name} className="flex items-start gap-3 border-b border-border px-4 py-3 last:border-b-0">
-            <Initial name={s.name} />
-            <div className="grid min-w-0 gap-0.5">
-              <span className="text-[13.5px] font-medium text-text">{s.name}</span>
-              <span className="text-[12px] text-text-faint">{s.description.slice(0, 220)}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-    </>
-  );
+/** "https://github.com/obra/superpowers/tree/main/skills/tdd" -> "obra/superpowers". */
+function sourceLabel(url: string): string {
+  const m = url.match(/github\.com\/([^/]+\/[^/]+)/);
+  return m ? m[1] : url.replace(/^https?:\/\//, "");
 }

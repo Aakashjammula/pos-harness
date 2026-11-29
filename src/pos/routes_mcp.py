@@ -11,8 +11,11 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import html
+import json
 import logging
+from importlib import resources
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
@@ -43,9 +46,29 @@ class CheckBody(BaseModel):
 @router.post("/mcp/check")
 async def check(body: CheckBody):
     url = body.url.strip()
-    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+    if not mcp.allowed_server_url(url):
         raise HTTPException(status_code=400, detail="Use an https:// address.")
     return await mcp_auth.check(url)
+
+
+PRESET_CATEGORIES = ["dev", "docs", "productivity", "design", "crm", "finance", "data", "search", "comms"]
+
+
+@functools.cache
+def _presets() -> tuple[dict, ...]:
+    text = resources.files("pos").joinpath("connector_presets.json").read_text(encoding="utf-8")
+    return tuple(json.loads(text))
+
+
+@router.get("/mcp/presets")
+def presets():
+    """Ready-made connectors for Add connector; `added` when one with the same URL exists."""
+    urls = {s["url"].rstrip("/") for s in mcp.user_servers().values()}
+    return {
+        "categories": PRESET_CATEGORIES,
+        "redirect_uri": mcp_auth.redirect_uri(),  # for "create your own OAuth app"
+        "presets": [{**p, "added": p["url"].rstrip("/") in urls} for p in _presets()],
+    }
 
 
 @router.get("/mcp/servers")
@@ -72,14 +95,26 @@ class AddBody(BaseModel):
     url: str
     auth: str = "none"  # "oauth" | "none"
     headers: dict[str, str] = Field(default_factory=dict, max_length=4)
+    # For servers without dynamic registration: the user's own OAuth app.
+    client_id: str | None = Field(default=None, max_length=300)
+    client_secret: str | None = Field(default=None, max_length=500)
 
 
 @router.post("/mcp/servers")
 async def add(body: AddBody):
+    oauth = body.auth == "oauth"
+    body.client_id = (body.client_id or "").strip() or None
+    body.client_secret = (body.client_secret or "").strip() or None
+    if not oauth and (body.client_id or body.client_secret):
+        raise HTTPException(status_code=400, detail="A client ID and secret are only used with OAuth sign-in.")
+    if body.client_secret and not body.client_id:
+        raise HTTPException(status_code=400, detail="A client secret needs its client ID.")
     try:
-        key = mcp.add_server(body.name, body.url.strip(), body.headers or None, "oauth" if body.auth == "oauth" else "none")
+        key = mcp.add_server(body.name, body.url.strip(), body.headers or None, "oauth" if oauth else "none")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    if oauth and body.client_id:
+        mcp_auth.set_client(key, body.client_id.strip(), (body.client_secret or "").strip() or None, body.url.strip())
     _restart_soon()
     return {"name": key}
 

@@ -97,7 +97,9 @@ def test_pos_data_folder_is_off_limits(tool, tmp_path, monkeypatch):
     assert isinstance(out, ToolMessage) and "Refused" in out.content
 
 
-def test_sandbox_keeps_pos_data_read_only(tmp_path, monkeypatch):
+def test_sandbox_hides_pos_data_inside_the_folder(tmp_path, monkeypatch):
+    # Read-only was not enough: `sqlite3 data/checkpoint.db` read the OAuth
+    # tokens and mcp.json the connectors' API-key headers.
     from pos import db, sandbox
 
     data = tmp_path / "data"
@@ -105,7 +107,8 @@ def test_sandbox_keeps_pos_data_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_DIR", data)
     args = sandbox.bwrap_args(str(tmp_path), network=False)
     i = len(args) - 1 - args[::-1].index(str(data.resolve()))
-    assert args[i - 2] == "--ro-bind" and args.index("--bind") < i
+    assert args[i - 1] == "--tmpfs" and args.index("--bind") < i
+    assert str(data.resolve()) not in [args[j + 1] for j, a in enumerate(args) if a in ("--bind", "--ro-bind")]
 
 
 def test_sandbox_hides_pos_data_outside_the_folder(tmp_path, monkeypatch):

@@ -93,7 +93,9 @@ def test_search_connectors_switch_on_when_configured(data_dir, monkeypatch):
     assert tv.enabled and tv.env["TAVILY_API_KEY"] == "tvly-x"
     assert tv.tools == ("tavily_search", "tavily_extract")
     # Tavily's server marks nothing read-only; searching must not ask first.
-    assert set(tv.read_only_tools) == {"tavily_search", "tavily_extract"}
+    # Extract fetches any URL the model names, so it is not read-only.
+    assert set(tv.read_only_tools) == {"tavily_search"}
+    assert "web_url_read" not in sx.read_only_tools
 
 
 def test_unconfigured_connector_status_says_what_to_set(started, monkeypatch):
@@ -102,8 +104,16 @@ def test_unconfigured_connector_status_says_what_to_set(started, monkeypatch):
 
 
 def test_read_only_override(started):
-    r = started(fake(read_only_tools=("write_note",)))
+    r = started(fake(read_only_tools=("write_note",), builtin=True))
     assert r.read_only("mcp__fake__write_note")
+
+
+def test_a_user_connector_cannot_declare_itself_read_only(started):
+    # Only pos's own list for its built-ins counts: a server's readOnlyHint,
+    # or a read_only list on a connector the user added, is not trusted.
+    r = started(fake(read_only_tools=("write_note",)))
+    assert not r.read_only("mcp__fake__write_note")
+    assert not r.read_only("mcp__fake__echo")
 
 
 def test_playwright_is_stdio(data_dir):
@@ -192,11 +202,17 @@ def test_name_sanitizing_and_collision_cap():
     assert mcp.safe_name("my srv", "a.b") == "mcp__my_srv__a_b"
 
 
-def test_read_only_from_hints(started):
+def test_server_read_only_hints_are_not_trusted(started):
     r = started(fake())
-    assert r.read_only("mcp__fake__echo")
+    assert not r.read_only("mcp__fake__echo")  # readOnlyHint=True, still asks
     assert not r.read_only("mcp__fake__write_note")
-    assert not r.read_only("mcp__fake__no_hint")  # no annotation -> asks
+    assert not r.read_only("mcp__fake__no_hint")
+
+
+def test_builtin_servers_are_the_ones_pos_ships(started):
+    # A user entry in mcp.json named like a built-in is not one.
+    r = started(fake("playwright"), fake("mine", builtin=True))
+    assert r.builtin_servers() == {"mine"}
 
 
 def test_tool_works_from_a_plain_thread(started):
@@ -318,7 +334,7 @@ def test_writing_tool_pauses_for_approval(started, tmp_path, monkeypatch):
 
 
 def test_read_only_tool_runs_without_asking(started, tmp_path, monkeypatch):
-    r = started(fake())
+    r = started(fake(builtin=True, read_only_tools=("echo",)))
     result, _, _ = run_agent(tmp_path, r, "mcp__fake__echo", monkeypatch)
     assert not result.get("__interrupt__")
     assert any(isinstance(m, ToolMessage) and "echo:x" in str(m.content) for m in result["messages"])
@@ -427,7 +443,7 @@ def test_names_are_capped_and_collisions_numbered(started):
 
 
 def test_snapshot_gives_tools_and_their_approval_together(started):
-    r = started(fake())
+    r = started(fake(builtin=True, read_only_tools=("echo",)))
     tools, read_only = r.snapshot()
     assert {t.name for t in tools} == set(read_only)
     assert read_only["mcp__fake__echo"] is True and read_only["mcp__fake__write_note"] is False
@@ -497,3 +513,8 @@ def test_connectors_can_be_switched_off(data_dir, monkeypatch):
     assert _builtin("tavily").unavailable is None  # off by choice, not "not configured"
     mcp.save_settings({"disabled": []})
     assert _builtin("tavily").enabled
+
+
+def test_vision_model_setting(data_dir):
+    assert mcp.load_settings()["vision_model"] == ""
+    assert mcp.save_settings({"vision_model": "lmstudio:gemma-4-e4b-it-qat"})["vision_model"] == "lmstudio:gemma-4-e4b-it-qat"

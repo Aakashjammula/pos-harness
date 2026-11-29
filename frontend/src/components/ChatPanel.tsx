@@ -12,13 +12,15 @@ import { Markdown } from "./Markdown";
 import { ActivityTrail, ThinkingRow } from "./ActivityTrail";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadDocument } from "@/lib/files";
-import { fetchTools } from "@/lib/tools";
+import { fetchSettings, fetchTools } from "@/lib/tools";
 import type { ImageAttachment } from "@/lib/chatStream";
 
 interface ChatPanelProps {
   lines: TranscriptLine[];
   lineCountLabel: string;
-  onSendText: (text: string, images?: ImageAttachment[]) => void;
+  onSendText: (text: string, images?: ImageAttachment[], modelOverride?: string) => void;
+  /** Models that can see images, for the 👁 mark and the switch offer. */
+  visionModels: string[];
   /** The selected model accepts images. */
   vision: boolean;
   onOpenSettings: () => void;
@@ -50,6 +52,8 @@ interface ChatPanelProps {
   onOpenFile: (path: string) => void;
   filesOpen: boolean;
   onToggleFiles: () => void;
+  /** Opens the folder's features (plans, their docs, files changed). */
+  onOpenFeatures?: () => void;
   /** The chat's folder is gone: show the transcript, refuse new messages. */
   readOnly: boolean;
   /** Shown above the composer, e.g. the missing-folder notice. */
@@ -115,7 +119,9 @@ function menuFor(value: string, caret: number): MenuState | null {
 function finalText(line: TranscriptLine): string {
   const rounds = line.usage?.rounds;
   if (!rounds || rounds.length < 2) return line.text;
-  return rounds[rounds.length - 1].text || line.text;
+  // Only the last step's own words: falling back to the whole text would
+  // repeat an earlier step's sentence when the last step only called a tool.
+  return rounds[rounds.length - 1].text ?? "";
 }
 
 export function ChatPanel({
@@ -123,6 +129,7 @@ export function ChatPanel({
   lineCountLabel,
   onSendText,
   vision,
+  visionModels,
   onOpenSettings,
   replying,
   stopping,
@@ -151,6 +158,7 @@ export function ChatPanel({
   onOpenFile,
   filesOpen,
   onToggleFiles,
+  onOpenFeatures,
   readOnly,
   notice,
   restoreDraft,
@@ -187,6 +195,8 @@ export function ChatPanel({
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  // Set when images are attached but the model can't see: offers a switch.
+  const [visionOffer, setVisionOffer] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   // Skills run as commands too, like Claude Code: "/pdf fill this form".
   const [skillCommands, setSkillCommands] = useState<MenuItem[]>([]);
@@ -215,9 +225,9 @@ export function ChatPanel({
   const menuItems: MenuItem[] = useMemo(() => {
     if (!menu) return [];
     if (menu.kind === "command") return [...COMMANDS, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
-    if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : "" }));
+    if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : visionModels.includes(m) ? "👁" : "" }));
     return fileItems;
-  }, [menu, models, model, fileItems, skillCommands]);
+  }, [menu, models, model, fileItems, skillCommands, visionModels]);
 
   // Files come from the server, a moment after typing pauses.
   const fileQuery = menu?.kind === "file" ? menu.query : null;
@@ -346,7 +356,7 @@ export function ChatPanel({
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [textValue]);
 
-  async function handleSend() {
+  async function handleSend(useModel?: string) {
     let value = textValue.trim();
     if ((!value && !attachments.length) || locked || sending) return;
     // "/pdf do X" runs the pdf skill, the way Claude Code runs a skill.
@@ -357,8 +367,15 @@ export function ChatPanel({
     if (attachments.length) {
       const images = attachments.filter((a) => a.image);
       const docs = attachments.filter((a) => !a.image);
-      if (images.length && !vision) {
-        setAttachError(`${model} can't see images. Switch to a vision model (e.g. Qwen 3.5 4B), or remove the images.`);
+      if (images.length && !vision && !useModel) {
+        // Offer the vision model chosen in Settings, else the first one there is.
+        const preferred = await fetchSettings().then((s) => s.vision_model).catch(() => "");
+        const offer = visionModels.includes(preferred) ? preferred : visionModels[0];
+        if (!offer) {
+          setAttachError(`${model} can't see images, and no model that can is available. Load one in LM Studio (e.g. Gemma 4 E4B).`);
+          return;
+        }
+        setVisionOffer(offer);
         return;
       }
       if (replying) {
@@ -381,7 +398,8 @@ export function ChatPanel({
         attachments.forEach((a) => a.url && URL.revokeObjectURL(a.url));
         setAttachments([]);
         setAttachError(null);
-        onSendText(message, imageData);
+        setVisionOffer(null);
+        onSendText(message, imageData, useModel);
         setLevelChanged(false);
       } catch (e) {
         setAttachError(e instanceof Error ? e.message : "Upload failed.");
@@ -441,6 +459,16 @@ export function ChatPanel({
             }`}
           >
             Files
+          </button>
+        )}
+        {folderName && onOpenFeatures && (
+          <button
+            type="button"
+            onClick={onOpenFeatures}
+            title="Plans, their HLD/LLD docs, and what each one changed"
+            className="rounded-full border border-border px-2.5 py-1 text-[12.5px] font-medium text-text-muted hover:border-text-muted hover:text-text"
+          >
+            Features
           </button>
         )}
         {lines.some((l) => l.usage) && (
@@ -551,6 +579,8 @@ export function ChatPanel({
                           <span className="text-[13.5px] italic text-text-faint">Stopped.</span>
                         ) : line.usage?.finish_reason === "approval" && !finalText(line).trim() ? (
                           <span className="text-[13.5px] italic text-text-faint">Paused for your approval.</span>
+                        ) : line.usage?.finish_reason === "plan" && !finalText(line).trim() ? (
+                          <span className="text-[13.5px] italic text-text-faint">Plan ready for your review.</span>
                         ) : line.usage && !finalText(line).trim() ? (
                           // A finished turn with nothing to say. Seen with Qwen
                           // on LM Studio: a round that ends inside its thinking.
@@ -722,6 +752,33 @@ export function ChatPanel({
             </div>
           )}
           {attachError && <div className="mb-2 text-[12px] text-danger">{attachError}</div>}
+          {visionOffer && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-[12.5px] text-text-muted">
+              <span>
+                <span className="text-text">{model}</span> can&apos;t see images.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onModelChange(visionOffer);
+                  void handleSend(visionOffer);
+                }}
+                className="rounded-md bg-text px-2.5 py-1 text-[12.5px] font-medium text-bg"
+              >
+                Use 👁 {visionOffer} for this
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachments((prev) => prev.filter((a) => !a.image));
+                  setVisionOffer(null);
+                }}
+                className="rounded-md border border-border px-2.5 py-1 hover:text-text"
+              >
+                Remove images
+              </button>
+            </div>
+          )}
           {menu && (
             <ComposerMenu
               title={menu.kind === "file" ? "Files" : menu.kind === "model" ? "Model" : "Commands"}
@@ -775,7 +832,7 @@ export function ChatPanel({
               }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                handleSend();
+                void handleSend();
               }
             }}
             placeholder={
@@ -811,6 +868,7 @@ export function ChatPanel({
                 <Dropdown
                   value={model}
                   options={models}
+                  labels={Object.fromEntries(visionModels.map((m) => [m, `👁 ${m}`]))}
                   onChange={onModelChange}
                   triggerClassName="text-text"
                   placement="top"
@@ -840,7 +898,7 @@ export function ChatPanel({
               ) : (
                 <button
                   type="button"
-                  onClick={handleSend}
+                  onClick={() => void handleSend()}
                   disabled={locked}
                   aria-label="Send"
                   className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-text text-bg transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"

@@ -32,12 +32,15 @@ def pick_folder():
     folder has to be set with POS_ROOT_DIR instead.
     """
     try:
-        return {"path": fs.pick_folder()}
+        path = fs.pick_folder()
     except fs.PickerUnavailableError as e:
         raise HTTPException(
             status_code=501,
             detail=f"{e}. Set POS_ROOT_DIR instead, or run the app directly on your machine.",
         ) from e
+    if path:
+        folders.remember(path)
+    return {"path": path}
 
 
 def _open_folder(folder: str) -> str:
@@ -45,11 +48,13 @@ def _open_folder(folder: str) -> str:
 
     Same rule as chat (see `folders.require_folder`): the panel only ever
     asks about the folder the user opened, so an absent or vanished one is
-    refused.
+    refused -- and so is one the user never opened (folders.is_opened).
     """
     try:
-        return folders.require_folder(folder)
+        return folders.require_opened(folder)
     except folders.FolderError as e:
+        if e.code == "not_opened":
+            raise HTTPException(status_code=403, detail="Open that folder in pos first.") from e
         raise HTTPException(status_code=400, detail="Open a folder first.") from e
 
 

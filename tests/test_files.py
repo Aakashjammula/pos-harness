@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from pos import files
+from pos import files, folders
 from pos.app import app
 
 
@@ -29,6 +29,7 @@ def project(tmp_path: Path) -> Path:
     outside.write_text("not yours\n")
     os.symlink(outside, root / "escape.txt")
     os.symlink(root / ".env", root / "env-link")
+    folders.remember(str(root))  # opened in pos: the file routes serve only those
     return root
 
 

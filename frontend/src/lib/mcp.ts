@@ -36,7 +36,41 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const checkServer = (url: string) => send<CheckResult>("POST", "/mcp/check", { url });
 export const listServers = () => send<{ servers: ServerInfo[] }>("GET", "/mcp/servers").then((d) => d.servers);
-export const addServer = (b: { name: string; url: string; auth: "oauth" | "none"; headers: Record<string, string> }) =>
+export const addServer = (b: {
+  name: string;
+  url: string;
+  auth: "oauth" | "none";
+  headers: Record<string, string>;
+  client_id?: string;
+  client_secret?: string;
+}) =>
   send<{ name: string }>("POST", "/mcp/servers", b).then((d) => d.name);
 export const removeServer = (name: string) => send<{ ok: boolean }>("DELETE", `/mcp/servers/${encodeURIComponent(name)}`);
 export const startLogin = (name: string) => send<{ url: string }>("POST", `/mcp/servers/${encodeURIComponent(name)}/login`).then((d) => d.url);
+
+/** A ready-made connector offered in Add connector. */
+export interface Preset {
+  name: string;
+  description: string;
+  url: string;
+  auth: "oauth" | "none" | "header";
+  /** The header to send, for auth "header" (e.g. Authorization). */
+  header?: string;
+  /** Pre-filled start of the header value, e.g. "Bearer ". */
+  value_prefix?: string;
+  category: string;
+  domain: string;
+  /** Its logo, shipped with the app (path under public/). */
+  icon: string;
+  /** The vendor's page about its MCP server. */
+  docs: string;
+  /** A caveat shown when it is picked. */
+  note?: string;
+  /** No automatic registration: needs the user's own OAuth app (client ID/secret). */
+  own_app?: boolean;
+  /** A connector with this URL is already added. */
+  added: boolean;
+}
+
+export const fetchPresets = () =>
+  send<{ presets: Preset[]; categories: string[]; redirect_uri: string }>("GET", "/mcp/presets");

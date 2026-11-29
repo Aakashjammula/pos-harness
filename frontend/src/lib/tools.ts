@@ -10,6 +10,12 @@ export interface ToolInfo {
 export interface SkillInfo {
   name: string;
   description: string;
+  /** Where it came from (an upstream repo URL), or "". */
+  source: string;
+  /** On unless the skill says `default: off`. */
+  default_on: boolean;
+  /** On right now: only these reach the prompt. */
+  enabled: boolean;
 }
 
 /** Whether the agent's shell commands run sandboxed, and if not, why. */
@@ -45,6 +51,10 @@ export interface UiSettings {
   browser_visible: boolean;
   /** Connectors switched off. */
   disabled: string[];
+  /** The model offered when an image goes to one that can't see. */
+  vision_model: string;
+  /** Skills switched on/off by the user, by name (the rest use their default). */
+  skills: Record<string, boolean>;
 }
 
 export async function fetchSettings(): Promise<UiSettings> {

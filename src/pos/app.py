@@ -68,9 +68,11 @@ from pos import models as models_mod
 from pos import pricing
 from pos import prompt
 from pos import routes_files
+from pos import routes_diff
+from pos import routes_features
 from pos import routes_mcp
 from pos import sandbox
-from pos import snapshots
+from pos import features, snapshots
 from pos import titles
 from pos import trace as trace_mod
 from pos import usage
@@ -89,11 +91,20 @@ _PARTIAL_PATH = re.compile(r'"(?:file_path|path)"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 class ResumeBody(BaseModel):
-    """The user's answer to an approval request (see `approval` in `done`)."""
+    """The user's answer to an approval request (see `approval` in `done`),
+    or to a plan (see `plan` in `done`)."""
 
-    decision: Literal["approve", "reject"]
+    decision: Literal["approve", "reject"] = "approve"
     # Stop asking about this tool for the rest of the chat.
     always: bool = False
+    # An answer to the plan card instead: build it (in Auto or Manual), or keep planning.
+    plan: Literal["approve_auto", "approve_manual", "revise"] | None = None
+    feedback: str = Field(default="", max_length=8000)
+
+
+def _plan_waiting(value: Any) -> dict | None:
+    """The plan an interrupt asks about ({"type": "plan", "feature_id"}), or None."""
+    return value if isinstance(value, dict) and value.get("type") == "plan" else None
 
 
 class ImageIn(BaseModel):
@@ -120,7 +131,7 @@ class ChatBody(BaseModel):
     images: list[ImageIn] = Field(default_factory=list, max_length=8)
     # "manual": ask before every action that changes things; "auto": run them
     # and stop only for unsafe-looking ones (agent._looks_unsafe).
-    permission_mode: Literal["manual", "auto"] = "manual"
+    permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
 
 
 class StopBody(BaseModel):
@@ -426,6 +437,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     building it is cheap (no I/O), unlike the checkpointer's connection.
     """
     db.connect().close()  # ensure the app's own tables exist before serving
+    # The browser needs the API token (http_headers); the first page load
+    # gets it, any other browser needs this link.
+    logger.info("Open pos in another browser with %s", http_headers.startup_link(port=os.environ.get("POS_PORT", "8000")))
     st = await asyncio.to_thread(sandbox.status)
     if not st.ok:
         logger.warning(
@@ -455,9 +469,11 @@ app = FastAPI(lifespan=lifespan)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 http_headers.add_security_headers(app)
-http_headers.add_host_guard(app)
+http_headers.add_host_guard(app, STATIC_DIR)
 app.include_router(routes_files.router)
 app.include_router(routes_mcp.router)
+app.include_router(routes_features.router)
+app.include_router(routes_diff.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -523,6 +539,13 @@ async def chat_stream(body: ChatBody):
                     (thread_id, body.folder, provisional),
                 )
                 conn.commit()
+            if body.resume is not None and body.resume.plan:
+                # The plan card's answer is the user's turn: the build (or
+                # the revision) after it is its own exchange in the chat.
+                answer = {"approve_auto": "Build it (Auto)", "approve_manual": "Build it (ask each step)"}.get(
+                    body.resume.plan, f"Keep planning: {body.resume.feedback}".strip())
+                conn.execute("INSERT INTO turns (thread_id, role, text) VALUES (?, 'user', ?)", (thread_id, answer))
+                conn.commit()
             if text or body.images:
                 # The transcript notes attached images by name; the images
                 # themselves live in the chat's checkpoint with the message.
@@ -546,6 +569,16 @@ async def chat_stream(body: ChatBody):
             if body.images and not (await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))).vision:
                 yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
                 return
+            # Approving a plan picks the mode the build runs in.
+            permission_mode = body.permission_mode
+            if body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
+                permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
+            elif thread_id and await asyncio.to_thread(_pending_approval, thread_id):
+                # An approval card is waiting. The run resumes by re-checking
+                # whether that call needs asking -- under a mode switched
+                # meanwhile it might not, and the user's answer would be
+                # dropped (a rejected delete would run). Manual always asks.
+                permission_mode = "manual"
             # "Always allow in this chat", saved so it survives a restart.
             always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
             try:
@@ -558,7 +591,8 @@ async def chat_stream(body: ChatBody):
                     model_name=body.model,
                     cache_key=thread_id,
                     always_allow=always_allowed,
-                    permission_mode=body.permission_mode,
+                    permission_mode=permission_mode,
+                    vision=(await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))).vision,
                     # Only a level this model has, in its provider's words; a
                     # model without thinking, or a level saved under another
                     # model, gets nothing and so its own default.
@@ -578,15 +612,39 @@ async def chat_stream(body: ChatBody):
             state = await asyncio.to_thread(agent.get_state, cfg)
             prior_messages = state.values.get("messages", [])
             prior_ids = {m.id for m in prior_messages}
-            pending = state.interrupts[0].value["action_requests"] if state.interrupts else []
-            if body.resume is not None and not pending:
+            waiting = state.interrupts[0].value if state.interrupts else None
+            plan_waiting = _plan_waiting(waiting)
+            pending = [] if plan_waiting or not waiting else waiting["action_requests"]
+            if body.resume is not None and body.resume.plan and not plan_waiting:
+                yield _sse("error", {"message": "No plan in this chat is waiting for an answer."})
+                return
+            if body.resume is not None and not body.resume.plan and not pending:
                 yield _sse("error", {"message": "Nothing in this chat is waiting for approval."})
                 return
 
             stop = threading.Event()
             # @-mentions become real paths for the tools, with small files
             # attached. The transcript keeps what was typed (stored above).
-            if body.resume is not None:
+            if body.resume is not None and body.resume.plan:
+                if body.resume.plan != "revise":
+                    start: str | None = None
+                    try:
+                        start = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
+                    except snapshots.SnapshotError as e:
+                        logger.warning("No snapshot for %s: %s", thread_id, e)
+                    await asyncio.to_thread(features.update, plan_waiting["feature_id"], status="building", start_snapshot=start)
+                agent_input = Command(resume={"plan": body.resume.plan, "feedback": body.resume.feedback})
+            elif plan_waiting:
+                # A new message while a plan waits: it is what to change.
+                agent_input = Command(resume={"plan": "revise", "feedback": text})
+            elif body.resume is not None:
+                if body.resume.decision == "approve":
+                    # A site the user let the agent fetch from: Auto mode may
+                    # fetch from it again in this chat (agent._URL_TOOLS).
+                    for action in pending:
+                        for host in agent_mod.approved_hosts(action["name"], action.get("args") or {}):
+                            await asyncio.to_thread(db.allow_tool, thread_id, f"host:{host}")
+                            always_allowed.add(f"host:{host}")
                 if body.resume.always and body.resume.decision == "approve":
                     for name in {a["name"] for a in pending}:
                         # Never for an unsandboxed shell: each command is shown.
@@ -701,7 +759,12 @@ async def chat_stream(body: ChatBody):
                 payload["usage"]["snapshot"] = snapshot
                 if stopped:
                     payload["finish_reason"] = "stopped"
-                if after.interrupts:
+                plan_asked = _plan_waiting(after.interrupts[0].value) if after.interrupts else None
+                if plan_asked:
+                    feature = await asyncio.to_thread(features.get, plan_asked["feature_id"])
+                    payload["finish_reason"] = "plan"
+                    payload["plan"] = {"feature_id": plan_asked["feature_id"], "title": feature.title if feature else ""}
+                elif after.interrupts:
                     asked = after.interrupts[0].value["action_requests"]
                     payload["finish_reason"] = "approval"
                     payload["approval"] = {
@@ -854,6 +917,19 @@ def _pending_approval(session_id: str) -> dict | None:
     return None
 
 
+def _pending_plan(session_id: str) -> dict | None:
+    """The plan a chat is waiting on an answer for, or None (see _pending_approval)."""
+    saved = app.state.checkpointer.get_tuple({"configurable": {"thread_id": session_id}})
+    for _task, channel, value in (saved.pending_writes or []) if saved else []:
+        if channel == "__interrupt__":
+            for interrupt in value if isinstance(value, (list, tuple)) else [value]:
+                plan = _plan_waiting(getattr(interrupt, "value", None))
+                if plan:
+                    feature = features.get(plan["feature_id"])
+                    return {"feature_id": plan["feature_id"], "title": feature.title if feature else ""}
+    return None
+
+
 @app.get("/sessions/{session_id}")
 def get_session(session_id: str):
     """One session's stored turns, oldest first."""
@@ -878,7 +954,7 @@ def get_session(session_id: str):
             turn["usage"] = json.loads(usage_json) if usage_json else None
             turn["tool_calls"] = json.loads(tool_calls_json) if tool_calls_json else None
             turns.append(turn)
-        return {"turns": turns, "pending_approval": _pending_approval(session_id)}
+        return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id)}
     finally:
         conn.close()
 
@@ -1010,6 +1086,9 @@ def clear_deleted_usage():
 class SettingsBody(BaseModel):
     browser_visible: bool | None = None
     disabled: list[str] | None = None  # connectors switched off
+    vision_model: str | None = None  # offered when a model that can't see gets an image
+    skills: dict[str, bool] | None = None  # skills switched on/off, by name
+    private_design_folders: list[str] | None = None  # plan docs kept in pos's data folder
 
 
 @app.get("/settings")
@@ -1021,8 +1100,10 @@ def get_settings():
 @app.put("/settings")
 async def put_settings(body: SettingsBody):
     """Saves settings; connectors restart in the background to pick them up."""
-    saved = mcp.save_settings(body.model_dump(exclude_none=True))
-    asyncio.create_task(asyncio.to_thread(_restart_mcp))
+    changes = body.model_dump(exclude_none=True)
+    saved = mcp.save_settings(changes)
+    if changes.keys() & {"browser_visible", "disabled"}:  # only these change the connectors
+        asyncio.create_task(asyncio.to_thread(_restart_mcp))
     return saved
 
 

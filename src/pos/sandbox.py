@@ -9,7 +9,8 @@ Inside the sandbox a command sees:
   writable;
 - the home folder hidden, except toolchain folders (read-only) so `uv`,
   `node`, `cargo` and friends still run;
-- `.env` files in the folder blanked out;
+- `.env` files and other secrets in the folder blanked out, the folder's
+  git hooks and config read-only, and pos's own data folder hidden;
 - its own process list, so other processes' environments can't be read;
 - no network, unless the server was started with POS_SHELL_NETWORK=1.
 
@@ -35,7 +36,7 @@ from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import ExecuteResponse
 
 from pos import config
-from pos.guards import is_secret_name
+from pos.guards import SECRET_DIRS, is_secret_path
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +84,8 @@ def status() -> SandboxStatus:
 
 
 # Folders that hold credentials as a whole; hidden behind an empty tmpfs.
-_SECRET_DIRS = {".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"}
+# The same list the file tools and the UI use (guards.py).
+_SECRET_DIRS = SECRET_DIRS
 
 
 def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
@@ -95,7 +97,8 @@ def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
         depth = len(Path(dirpath).parts) - base
         dirs.extend(Path(dirpath) / d for d in dirnames if d in _SECRET_DIRS)
         dirnames[:] = [d for d in dirnames if d not in _SKIP and d not in _SECRET_DIRS and depth < _MAX_DEPTH]
-        files.extend(Path(dirpath) / f for f in filenames if is_secret_name(f))
+        rel = Path(dirpath).relative_to(root).as_posix()
+        files.extend(Path(dirpath) / f for f in filenames if is_secret_path(f"{rel}/{f}"))
     return files, dirs
 
 
@@ -141,21 +144,25 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
             path = home / sub
             if path.is_dir():
                 args += ["--ro-bind", str(path), str(path)]
+    args += ["--bind", str(root), str(root)]
+    # pos's own data (chats, OAuth tokens and clients, connector API keys,
+    # the API token) is hidden wherever it is -- inside the open folder too;
+    # mounted after the folder so it wins. Opening the data folder itself
+    # (or one inside it) brings just that folder back.
+    from pos import db
+
+    data = Path(db.DB_DIR).resolve()
+    if data.is_dir():
+        args += ["--tmpfs", str(data)]
+        if data == root or data in root.parents:
+            args += ["--bind", str(root), str(root)]
+    # Read-only extras after the folder, so they stay read-only even when the
+    # folder contains them (working on pos itself).
     for extra in read_only or []:
         path = Path(extra).resolve()
         if path.is_dir():
             args += ["--ro-bind", str(path), str(path)]
-    args += ["--bind", str(root), str(root)]
-    # pos's own data (chats, connector config) stays read-only even when the
-    # open folder contains it; mounted after the folder so it wins.
-    from pos import db
-
-    data = Path(db.DB_DIR).resolve()
-    if data.is_dir() and (data == root or root in data.parents):
-        args += ["--ro-bind", str(data), str(data)]
-    elif data.is_dir() and data != root and data not in root.parents:
-        # Elsewhere (Docker's /data) it would be readable: hide it.
-        args += ["--tmpfs", str(data)]
+    args += _git_protection(root)
     secret_files, secret_dirs = _secrets(root)
     for secret in secret_files:
         args += ["--ro-bind", "/dev/null", str(secret)]
@@ -165,6 +172,35 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
     if cargo_credentials.is_file():
         args += ["--ro-bind", "/dev/null", str(cargo_credentials)]
     args += ["--chdir", str(root)]
+    return args
+
+
+def _git_protection(root: Path) -> list[str]:
+    """Keeps the folder's git hooks and config out of a command's reach.
+
+    Both run later, outside the sandbox, in the user's own git: a hook on
+    the next commit, `core.fsmonitor` or `core.pager` on the next `git
+    status`. They are mounted read-only; `.git` itself is bound onto itself
+    so that it is a mount point and can't be renamed away and replaced by a
+    copy with new hooks. Everything else in `.git` stays writable, so
+    `git commit` still works.
+    """
+    git = root / ".git"
+    if git.is_symlink():
+        return ["--ro-bind", str(git), str(git)]
+    if git.is_file():  # a worktree's or submodule's pointer to its gitdir
+        return ["--ro-bind", str(git), str(git)]
+    if not git.is_dir():
+        return []
+    hooks = git / "hooks"
+    try:
+        hooks.mkdir(exist_ok=True)  # else a command could create it
+    except OSError:
+        pass
+    args = ["--bind", str(git), str(git)]
+    for part in (hooks, git / "config"):
+        if part.exists() and not part.is_symlink():
+            args += ["--ro-bind", str(part), str(part)]
     return args
 
 

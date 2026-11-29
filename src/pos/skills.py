@@ -13,6 +13,7 @@ out, no secret files.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from langchain_core.tools import BaseTool, StructuredTool
@@ -30,14 +31,20 @@ Skills are instructions for specific kinds of task. When one fits, call `skill(n
 """
 
 
-def _skill_dirs(skills_dir: Path) -> dict[str, Path]:
-    if not skills_dir.is_dir():
-        return {}
-    return {
-        p.name: p
-        for p in sorted(skills_dir.iterdir(), key=lambda p: p.name.lower())
-        if p.is_dir() and (p / "SKILL.md").is_file()
-    }
+def skill_folders(skills_dirs: Path | list[Path]) -> dict[str, Path]:
+    """Each skill's folder by name; with several dirs, a later one wins
+    (built-in first, then the user's own)."""
+    found: dict[str, Path] = {}
+    for skills_dir in [skills_dirs] if isinstance(skills_dirs, Path) else skills_dirs:
+        if not skills_dir.is_dir():
+            continue
+        for p in sorted(skills_dir.iterdir(), key=lambda p: p.name.lower()):
+            if p.is_dir() and (p / "SKILL.md").is_file():
+                found[p.name] = p
+    return found
+
+
+_skill_dirs = skill_folders
 
 
 def _extra_files(skill: Path) -> list[str]:
@@ -74,8 +81,9 @@ def prompt_section(skills: list[dict]) -> str:
     return PROMPT_HEADER + "\n" + "\n".join(lines) + "\n"
 
 
-def make_skill_tool(skills_dir: Path) -> BaseTool:
-    """The `skill` tool over the skills in `skills_dir`."""
+def make_skill_tool(skills_dir: Path | list[Path], allowed: Callable[[], set[str]] | None = None) -> BaseTool:
+    """The `skill` tool over the skills in `skills_dir` that `allowed()`
+    names; asked on every call, so a switch in Settings applies at once."""
 
     def skill(name: str, file: str | None = None) -> str:
         """Load a skill's instructions, or one of its files.
@@ -84,7 +92,10 @@ def make_skill_tool(skills_dir: Path) -> BaseTool:
             name: The skill's name, as listed under Skills.
             file: Optional. One of the skill's extra files (as listed when the skill loads), to read it.
         """
-        found = _skill_dirs(skills_dir)
+        on = allowed() if allowed else set(_skill_dirs(skills_dir))
+        found = {n: p for n, p in _skill_dirs(skills_dir).items() if n in on}
+        if name in _skill_dirs(skills_dir) and name not in on:
+            return f"Skill {name!r} is switched off (Settings → Skills). Skills: {', '.join(found) or 'none'}."
         folder = found.get(name)
         if folder is None:
             return f"Unknown skill {name!r}. Skills: {', '.join(found) or 'none'}."
@@ -103,8 +114,14 @@ def make_skill_tool(skills_dir: Path) -> BaseTool:
             f"Skill folder: {folder.resolve()}",
             "Run its scripts with `execute`, using that folder's path (read-only: write outputs into the open folder).",
         ]
-        if extras:
-            lines.append(f"Other files (read with skill({name!r}, file=...)): {', '.join(extras)}")
+        # Docs by name; scripts only counted -- SKILL.md names the ones to run,
+        # and a list of every helper would be re-read on every request.
+        docs = [f for f in extras if f.endswith((".md", ".txt")) and "LICENSE" not in f.upper()]
+        scripts = [f for f in extras if f not in docs and "LICENSE" not in f.upper()]
+        if docs:
+            lines.append(f"More docs (read with skill({name!r}, file=...)): {', '.join(docs)}")
+        if scripts:
+            lines.append(f"{len(scripts)} scripts in the folder; run the ones SKILL.md names.")
         return "\n".join(lines)
 
     return StructuredTool.from_function(skill, name="skill")

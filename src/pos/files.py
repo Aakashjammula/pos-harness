@@ -2,7 +2,7 @@
 
 The agent reaches the folder through deepagents' sandboxed backend; the UI
 needs its own way in to show a tree and open files. Same rule as the agent:
-nothing outside the folder, and never a `.env`.
+nothing outside the folder, and never a secret file (guards.is_secret_path).
 
 Containment is checked on the *resolved* path. `Path.resolve()` follows
 symlinks, so a link inside the folder that points out of it resolves to
@@ -18,6 +18,8 @@ import dataclasses
 import os
 import re
 from pathlib import Path
+
+from pos.guards import is_secret_path
 
 # Big enough for any source file worth reading in a browser; small enough
 # that opening a log or a data dump can't freeze the page.
@@ -43,8 +45,12 @@ class FileAccessError(Exception):
 
 
 def is_secret(name: str) -> bool:
-    """Whether a file holds secrets: `.env` and its variants (`.env.local`)."""
-    return name == ".env" or name.startswith(".env.")
+    """Whether a file or folder name (or a relative path) holds secrets.
+
+    The same list the agent's tools and the shell sandbox use
+    (guards.is_secret_path): `.env`, keys, `.ssh`, `.aws`, `.npmrc`...
+    """
+    return is_secret_path(name)
 
 
 def resolve_inside(root: str, relative: str) -> Path:
@@ -66,8 +72,8 @@ def resolve_inside(root: str, relative: str) -> Path:
     target = (base / relative.lstrip("/\\")).resolve()
     if not target.is_relative_to(base):
         raise FileAccessError(403, "That path is outside the open folder.")
-    if any(is_secret(part) for part in target.relative_to(base).parts):
-        raise FileAccessError(403, ".env files are not shown.")
+    if is_secret(target.relative_to(base).as_posix()):
+        raise FileAccessError(403, "Files that hold secrets (keys, passwords) are not shown.")
     if not target.exists():
         raise FileAccessError(404, "No such file or folder.")
     return target
@@ -166,28 +172,55 @@ def read_text(root: str, relative: str) -> str:
         raise FileAccessError(415, "Not UTF-8 text — not shown.") from e
 
 
+def _key_proof(folder: str) -> str:
+    """A short MAC of the folder under the API token (http_headers)."""
+    import hashlib
+    import hmac
+
+    from pos import http_headers
+
+    mac = hmac.new(http_headers.api_token().encode(), folder.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(mac[:18]).decode()
+
+
 def folder_key(folder: str) -> str:
     """The open folder as one URL path segment, for preview URLs.
 
     It has to live in the *path*, not the query string: a previewed page's
     relative links ("style.css") resolve against the path and would drop a
     query, so its CSS and images would never load.
+
+    Preview requests may not carry the API cookie (the page runs in an
+    opaque-origin sandbox), so the key proves itself: the folder plus a MAC
+    under the API token. Only the UI, which has the token, is ever handed
+    one; nothing else can make a key for `/`.
     """
-    return base64.urlsafe_b64encode(folder.encode()).decode().rstrip("=")
+    encoded = base64.urlsafe_b64encode(folder.encode()).decode().rstrip("=")
+    return f"{encoded}.{_key_proof(folder)}"
 
 
 def folder_from_key(key: str) -> str:
     """Reverses folder_key.
 
     Raises:
-        FileAccessError: 400 if `key` isn't one, or names no folder.
+        FileAccessError: 400 if `key` isn't one, or names no folder; 403 if
+            it is forged or names a folder the user never opened.
     """
+    import hmac
+
+    from pos import folders
+
+    encoded, _, proof = key.partition(".")
     try:
-        folder = base64.urlsafe_b64decode(key + "=" * (-len(key) % 4)).decode()
+        folder = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode()
     except (binascii.Error, UnicodeDecodeError, ValueError) as e:
         raise FileAccessError(400, "Bad preview link.") from e
+    if not proof or not hmac.compare_digest(proof.encode(), _key_proof(folder).encode()):
+        raise FileAccessError(403, "Bad preview link.")
     if not Path(folder).is_dir():
         raise FileAccessError(400, "That folder no longer exists.")
+    if not folders.is_opened(folder):
+        raise FileAccessError(403, "That folder hasn't been opened in pos.")
     return folder
 
 

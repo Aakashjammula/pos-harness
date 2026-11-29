@@ -10,6 +10,13 @@ export interface ChatDone {
   tool_calls: ToolCall[];
   /** Set when the reply paused for the user's approval of a tool call. */
   approval?: Approval | null;
+  /** Set when plan mode submitted a plan for the user to approve. */
+  plan?: PendingPlan | null;
+}
+
+export interface PendingPlan {
+  feature_id: string;
+  title: string;
 }
 
 export interface Approval {
@@ -22,8 +29,11 @@ export interface Approval {
 }
 
 export interface Resume {
-  decision: "approve" | "reject";
+  decision?: "approve" | "reject";
   always?: boolean;
+  /** An answer to a plan card instead of a tool approval. */
+  plan?: "approve_auto" | "approve_manual" | "revise";
+  feedback?: string;
 }
 
 export interface ChatHandlers {
@@ -52,7 +62,7 @@ export interface ChatRequest {
   resume?: Resume;
   /** Images for a vision model: base64 data without the data: prefix. */
   images?: ImageAttachment[];
-  permission_mode?: "manual" | "auto";
+  permission_mode?: "manual" | "auto" | "full" | "plan";
 }
 
 export interface ImageAttachment {

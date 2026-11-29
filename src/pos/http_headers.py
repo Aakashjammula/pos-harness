@@ -9,6 +9,8 @@ the only place that can send them once FastAPI is serving the UI itself.
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 from collections.abc import Awaitable, Callable
@@ -72,7 +74,113 @@ def _hostname(value: str) -> str:
     return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
 
 
-def add_host_guard(app: Any) -> None:
+# -- the API token -------------------------------------------------------------
+#
+# Host and Origin checks stop other *web pages*; they do nothing against a
+# program on this machine. The agent's own shell can be one: with
+# POS_SHELL_NETWORK=1 it shares the network, so `curl localhost:8000` could
+# approve its own tool calls, add a connector or read any file. So every API
+# route also needs a random token, held by the user's browser as an
+# HttpOnly, SameSite=Strict cookie.
+#
+# How the browser gets it:
+# - `/?token=<token>` -- the link pos prints (and `pos` opens) at start;
+# - the first load of the UI's page after the server starts. Nothing the
+#   agent runs can be first: a chat only starts from the page, so by then
+#   the page has loaded. Any later page load without the cookie is told to
+#   use the link instead.
+#
+# The token is kept in pos's data folder (owner-only), so a restart -- every
+# save under `--reload` -- doesn't log the open tab out. That folder is out
+# of the agent's reach: hidden in the shell sandbox (sandbox.py) and refused
+# to the file tools (guards.py).
+
+COOKIE = "pos_token"
+_COOKIE_MAX_AGE = 400 * 24 * 3600  # the longest browsers keep one
+_UI_PAGES = ("/", "/index.html")
+# Reached by the sign-in provider's redirect -- a cross-site navigation, so
+# the SameSite=Strict cookie isn't sent. It needs the sign-in's own `state`.
+_PUBLIC_PATHS = ("/mcp/oauth/callback",)
+# Preview links carry their own proof (files.folder_key): a sandboxed
+# preview page's requests come from an opaque origin and may not carry the
+# cookie.
+_PUBLIC_PREFIXES = ("/fs/preview/",)
+_ASSET_SUFFIXES = (".html", ".txt", ".ico", ".svg", ".png", ".jpg", ".webp", ".css", ".js", ".woff", ".woff2", ".map")
+
+_state: dict[str, bool] = {"claimed": False}
+_cached: dict[str, str] = {}
+
+
+def api_token() -> str:
+    """This install's API token, made on first use; read once per process."""
+    import secrets
+
+    from pos import db
+
+    if "token" in _cached:
+        return _cached["token"]
+    path = Path(db.DB_DIR) / "api-token"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if len(token) < 32:
+        token = secrets.token_urlsafe(32)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(token)
+    _cached["token"] = token
+    return token
+
+
+def claim() -> None:
+    """Marks the token as handed out by a page load (see above)."""
+    _state["claimed"] = True
+
+
+def _has_token(request: Any) -> bool:
+    import hmac
+
+    sent = request.cookies.get(COOKIE) or ""
+    return bool(sent) and hmac.compare_digest(sent.encode(), api_token().encode())
+
+
+def _is_asset(path: str, static_dir: Path | None) -> bool:
+    """A file of the built UI -- nothing secret, served to anyone."""
+    if path.startswith("/_next/"):
+        return True
+    if static_dir is None or not path.endswith(_ASSET_SUFFIXES):
+        return False
+    try:
+        base = static_dir.resolve()
+        target = (base / path.lstrip("/")).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target.is_relative_to(base) and target.is_file()
+
+
+def _with_cookie(response: Any) -> Any:
+    response.set_cookie(COOKIE, api_token(), max_age=_COOKIE_MAX_AGE, httponly=True, samesite="strict", path="/")
+    return response
+
+
+_LOCKED_PAGE = (
+    "<!doctype html><meta charset=utf-8><title>pos</title>"
+    "<body style='font-family:system-ui;padding:3rem;background:#111;color:#eee'>"
+    "<p>pos is already open in another browser.</p>"
+    "<p>To open it here, use the link pos printed when it started "
+    "(<code>http://127.0.0.1:8000/?token=…</code>).</p></body>"
+)
+
+
+def startup_link(host: str = "127.0.0.1", port: int | str = 8000) -> str:
+    """The link that signs a browser in to this server."""
+    return f"http://{host}:{port}/?token={api_token()}"
+
+
+def add_host_guard(app: Any, static_dir: Path | None = None) -> None:
+
     """Refuses requests not addressed to, or not sent from, this machine.
 
     Host: a page on evil.example can make its own name resolve to 127.0.0.1
@@ -83,7 +191,7 @@ def add_host_guard(app: Any) -> None:
     """
     from urllib.parse import urlsplit
 
-    from starlette.responses import PlainTextResponse
+    from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 
     from pos import config
 
@@ -101,4 +209,29 @@ def add_host_guard(app: Any) -> None:
                 return PlainTextResponse("Cross-site request refused.", status_code=403)
             if request.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
                 return PlainTextResponse("Cross-site request refused.", status_code=403)
-        return await call_next(request)
+        return await _token_guard(request, call_next)
+
+    async def _token_guard(request: Any, call_next: Any) -> Any:
+        import hmac
+
+        path = request.url.path
+        if path in _PUBLIC_PATHS or path.startswith(_PUBLIC_PREFIXES):
+            return await call_next(request)
+        if request.method in ("GET", "HEAD") and path in _UI_PAGES:
+            link = request.query_params.get("token")
+            if link is not None:
+                if not hmac.compare_digest(link.encode(), api_token().encode()):
+                    return HTMLResponse(_LOCKED_PAGE, status_code=401)
+                claim()
+                return _with_cookie(RedirectResponse("/", status_code=303))
+            if _has_token(request):
+                return await call_next(request)
+            if not _state["claimed"]:
+                claim()
+                return _with_cookie(await call_next(request))
+            return HTMLResponse(_LOCKED_PAGE, status_code=401)
+        if _has_token(request):
+            return await call_next(request)
+        if request.method in ("GET", "HEAD") and _is_asset(path, static_dir):
+            return await call_next(request)
+        return JSONResponse({"detail": "Missing or wrong API token. Reload pos."}, status_code=401)

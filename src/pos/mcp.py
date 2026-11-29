@@ -51,7 +51,10 @@ class ServerConfig:
     tools: tuple[str, ...] | None = None  # allowlist of the server's own tool names
     builtin: bool = False
     cwd: str | None = None  # stdio only: the directory the server runs in
-    # Tools to treat as read-only even though the server doesn't say so.
+    # Tools that never ask first. Honoured only for pos's own built-ins: a
+    # server's readOnlyHint is its own claim, and a tool marked read-only
+    # could still send data anywhere. URL fetchers (browser_navigate,
+    # web_url_read, tavily_extract) are never on it -- see agent._looks_unsafe.
     read_only_tools: tuple[str, ...] = ()
     # Why a built-in is off until configured, e.g. "set TAVILY_API_KEY in .env".
     unavailable: str | None = None
@@ -71,6 +74,7 @@ BUILTINS = (
             "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_press_key",
             "browser_wait_for", "browser_navigate_back", "browser_tabs", "browser_close",
         ),
+        read_only_tools=("browser_snapshot", "browser_wait_for"),
         builtin=True,
     ),
     # Search connectors: offered, but each switches on only once configured
@@ -81,6 +85,7 @@ BUILTINS = (
         args=("-y", "mcp-searxng"),
         env={"SEARXNG_URL": "${SEARXNG_URL}"},
         tools=("searxng_web_search", "web_url_read"),
+        read_only_tools=("searxng_web_search",),
         builtin=True,
         needs=("SEARXNG_URL",),
     ),
@@ -90,7 +95,7 @@ BUILTINS = (
         args=("-y", "tavily-mcp@latest"),
         env={"TAVILY_API_KEY": "${TAVILY_API_KEY}"},
         tools=("tavily_search", "tavily_extract"),
-        read_only_tools=("tavily_search", "tavily_extract"),
+        read_only_tools=("tavily_search",),
         builtin=True,
         needs=("TAVILY_API_KEY",),
     ),
@@ -123,7 +128,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "disabled": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -136,7 +141,11 @@ def load_settings() -> dict[str, Any]:
 
 
 def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
-    settings = {**load_settings(), **{k: v for k, v in changes.items() if k in SETTINGS_DEFAULTS}}
+    current = load_settings()
+    changes = {k: v for k, v in changes.items() if k in SETTINGS_DEFAULTS}
+    if isinstance(changes.get("skills"), dict):  # per-skill switches merge, so quick toggles all stick
+        changes["skills"] = {**current["skills"], **changes["skills"]}
+    settings = {**current, **changes}
     db.DB_DIR.mkdir(parents=True, exist_ok=True)
     (db.DB_DIR / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     return settings
@@ -198,14 +207,43 @@ def server_name(label: str) -> str:
     return _NAME.sub("-", label.strip().lower()).strip("-")[:40] or "connector"
 
 
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def allowed_server_url(url: str) -> bool:
+    """https:// anywhere, or plain http:// to this machine only.
+
+    The host is parsed and compared exactly: a prefix test let
+    `http://localhost.evil.com` through as "localhost".
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url.strip())
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme == "https":
+        return bool(host)
+    return parts.scheme == "http" and host in _LOOPBACK and not parts.username and not parts.password
+
+
 def add_server(name: str, url: str, headers: dict[str, str] | None = None, auth: str = "none") -> str:
-    """Adds a remote server (Plugins → Add custom connector) to data/mcp.json."""
+    """Adds a remote server (Plugins → Add connector) to data/mcp.json.
+    An existing one by that name is never replaced, so adding a preset twice
+    can't drop a connector that is already signed in. Any sign-in left
+    stored under the name (from an earlier connector) is dropped."""
+    from pos import mcp_auth
+
     key = server_name(name)
     if key in {b.name for b in BUILTINS}:
         raise ValueError(f"{key} is a built-in connector; pick another name.")
-    if not url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+    if not allowed_server_url(url):
         raise ValueError("Use an https:// address (or http://localhost for a server on this machine).")
     data = _user_file()
+    if key in data["mcpServers"]:
+        raise ValueError(f"{key} already exists; remove it first or pick another name.")
+    mcp_auth.forget(key)
     data["mcpServers"][key] = {"type": "http", "url": url, **({"headers": headers} if headers else {}), "auth": auth}
     _write_user_file(data)
     return key
@@ -342,7 +380,7 @@ class Registry:
     async def _start_one(self, server: _Server) -> None:
         from pos import mcp_auth
 
-        if server.config.auth == "oauth" and not mcp_auth.signed_in(server.config.name):
+        if server.config.auth == "oauth" and not mcp_auth.signed_in(server.config.name, server.config.url or ""):
             server.status = "needs sign-in"
             return
         for wait in (0.0, *RETRY_DELAYS):
@@ -418,7 +456,8 @@ class Registry:
                     n += 1
                     name = base[: NAME_LIMIT - len(f"_{n}")] + f"_{n}"
                 taken.add(name)
-                read_only = (tool.metadata or {}).get("readOnlyHint") is True or tool.name in server.config.read_only_tools
+                # pos's own list, never the server's readOnlyHint (see ServerConfig).
+                read_only = server.config.builtin and tool.name in server.config.read_only_tools
                 built.append((name, self._sync_tool(name, tool, server.config.name), read_only, server.config.name))
         built.sort(key=lambda b: b[0])
         with self._lock:
@@ -499,8 +538,12 @@ class Registry:
         with self._lock:
             return list(self._tools), dict(self._read_only)
 
+    def builtin_servers(self) -> set[str]:
+        """Servers pos ships (not a user entry in mcp.json by the same name)."""
+        return {n for n, s in self._servers.items() if s.config.builtin}
+
     def read_only(self, name: str) -> bool:
-        """Whether the server marked this tool `readOnlyHint: true` (anything else asks first)."""
+        """Whether a built-in's tool is on pos's read-only list (anything else asks first)."""
         return self._read_only.get(name, False)
 
     def server_of(self, name: str) -> str | None:

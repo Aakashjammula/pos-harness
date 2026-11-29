@@ -19,14 +19,14 @@ from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, SummarizationMiddleware
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from pos import config
 from pos import mcp
 from pos import pricing
-from pos.guards import GuardMiddleware
-from pos.prompt import SYSTEM_PROMPT
+from pos.guards import GuardMiddleware, is_autorun_path
+from pos.prompt import SYSTEM_PROMPT, system_prompt
 from pos import sandbox
 from pos import skills as skills_mod
 from pos.sandbox import SandboxedShellBackend
@@ -62,6 +62,14 @@ def _content_dir(name: str) -> Path:
 
 
 SKILLS_DIR = _content_dir("skills")
+# Your own skills, outside the repo (never committed). One named like a
+# built-in replaces it -- e.g. a skill you may not redistribute.
+USER_SKILLS_DIR = Path(os.environ.get("POS_USER_SKILLS_DIR") or Path.home() / ".config" / "pos" / "skills")
+
+
+def skill_dirs() -> list[Path]:
+    """Where skills come from, lowest priority first: built-in, then yours."""
+    return [d for d in (SKILLS_DIR, USER_SKILLS_DIR) if d.is_dir()]
 
 # AGENTS.md (agents.md spec): standing context, always in the prompt, unlike
 # skills which load on demand. Two layers -- a global file that applies
@@ -115,9 +123,36 @@ _SHELL_ENV_ALLOWLIST = (
 )
 
 
+def sandbox_read_only_dirs() -> list[str]:
+    """Folders the agent's shell may read but not change: skills (built-in
+    and yours), the global memory, and pos's Python for skill scripts."""
+    return [str(d) for d in (*skill_dirs(), MEMORY_DIR) if d.is_dir()] + skill_runtime_dirs()
+
+
+def skill_runtime_dirs() -> list[str]:
+    """pos's own Python environment, for the agent's sandboxed shell.
+
+    Skills run Python scripts that need pypdf, python-docx, openpyxl...;
+    pos installs those into its own venv (pyproject.toml). The sandbox hides
+    the home folder, where that venv -- and the Python uv keeps for it --
+    usually live, so commands got the bare system Python without them.
+    Shared read-only: usable, never changeable. Empty outside a venv.
+    """
+    import sys
+
+    if sys.prefix == sys.base_prefix:
+        return []
+    return list(dict.fromkeys(str(Path(p).resolve()) for p in (sys.prefix, sys.base_prefix)))
+
+
 def _shell_env() -> dict[str, str]:
-    """The environment the agent's shell commands run with (no secrets)."""
-    return {key: os.environ[key] for key in _SHELL_ENV_ALLOWLIST if key in os.environ}
+    """The environment the agent's shell commands run with (no secrets).
+    pos's venv comes first on PATH, so `python3` has the skills' libraries."""
+    env = {key: os.environ[key] for key in _SHELL_ENV_ALLOWLIST if key in os.environ}
+    runtime = skill_runtime_dirs()
+    if runtime:
+        env["PATH"] = os.pathsep.join([str(Path(runtime[0]) / "bin"), env.get("PATH", "/usr/local/bin:/usr/bin:/bin")])
+    return env
 
 # The file tools FilesystemMiddleware contributes. They aren't passed to
 # create_agent as `tools=`, so they don't show up in a tool list the way
@@ -135,8 +170,11 @@ TOOL_RESULT_TOKEN_LIMIT = 6000
 # context window, keeping about this much of the most recent history as is.
 SUMMARIZE_AT = 0.65
 # Tools that run only after the user approves (each time, or always in a chat).
-# File writes and edits don't ask: they stay inside the folder.
+# File writes and edits don't ask: they stay inside the folder -- except for
+# files that run later outside the sandbox (git hooks, .envrc...) or steer
+# future chats (AGENTS.md), which always ask (guards.is_autorun_path).
 NEEDS_APPROVAL = ("execute", "delete")
+WATCHED_WRITES = ("write_file", "edit_file")
 KEEP_AFTER_SUMMARY = 0.25
 SHELL_OUTPUT_LIMIT = 30_000
 
@@ -234,6 +272,83 @@ def _is_empty(response: Any) -> bool:
     return isinstance(last, AIMessage) and not last.tool_calls and not (last.text or "").strip()
 
 
+# A command that failed for want of network: pip/uv/npm/curl/git wording.
+_NETWORK_ERROR = re.compile(
+    r"could not resolve host|temporary failure in name resolution|name or service not known|"
+    r"failed to lookup address|network is unreachable|failed to fetch|connection refused|"
+    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN",
+    re.I,
+)
+_NETWORK_HINT = (
+    "\n\n[pos] This failed because the sandbox has no network. Don't retry or investigate: "
+    "finish what works offline and tell the user the exact command to run themselves (e.g. `uv sync`)."
+)
+
+
+def _network_hint(output: str, network: bool) -> str:
+    """The note to add to a shell result that failed for lack of network."""
+    return _NETWORK_HINT if not network and _NETWORK_ERROR.search(output or "") else ""
+
+
+def _shell_limit(context_window: int | None) -> int:
+    """Characters of shell output to keep: less on a small window, where one
+    `find /` would otherwise crowd out the conversation."""
+    if not context_window or context_window >= 128_000:
+        return SHELL_OUTPUT_LIMIT
+    return 8_000
+
+
+def _is_image_block(block: Any) -> bool:
+    return isinstance(block, dict) and block.get("type") in ("image", "image_url", "input_image")
+
+
+class NoImagesMiddleware(AgentMiddleware):
+    """A model that can't see gets a note instead of an image from a tool.
+
+    read_file returns images (and PDF pages) as image blocks; sent to a
+    text-only model, the provider rejects the whole request and the turn
+    fails. The note says what the file is and to use text tools instead.
+    """
+
+    def __init__(self, vision: bool) -> None:
+        super().__init__()
+        self.vision = vision
+
+    def _strip(self, request: Any, result: Any) -> Any:
+        if self.vision or not isinstance(result, ToolMessage) or not isinstance(result.content, list):
+            return result
+        if not any(_is_image_block(b) for b in result.content):
+            return result
+        kept = [b.get("text", "") if isinstance(b, dict) else str(b) for b in result.content if not _is_image_block(b)]
+        path = (request.tool_call.get("args") or {}).get("file_path", "this file")
+        note = (f"{path} is an image. The current model can't view images, so it isn't shown. "
+                "Use text instead: extract the text or data with the relevant skill's commands.")
+        return result.model_copy(update={"content": "\n".join([*filter(None, kept), note])})
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._strip(request, handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._strip(request, await handler(request))
+
+
+class NetworkHintMiddleware(AgentMiddleware):
+    """Adds _NETWORK_HINT to a shell result that failed on the network, so a
+    small model stops hunting for packages it can't download."""
+
+    def _add(self, request: Any, result: Any) -> Any:
+        if request.tool_call.get("name") != "execute" or not isinstance(result, ToolMessage):
+            return result
+        hint = _network_hint(str(result.content), config.SHELL_NETWORK)
+        return result.model_copy(update={"content": f"{result.content}{hint}"}) if hint else result
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._add(request, handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._add(request, await handler(request))
+
+
 class EmptyReplyMiddleware(AgentMiddleware):
     """Asks once more when a round ends with only thinking.
 
@@ -287,23 +402,88 @@ class FolderMiddleware(AgentMiddleware):
 
 
 # Auto mode stops for these shell commands: hard to undo, or reach past the
-# folder (privileges, git remotes, piping a download into a shell).
-_RISKY_COMMAND = re.compile(
-    r"\brm\s+(-\w+\s+)*-\w*[rRf]"
-    r"|\bsudo\b|\bsu\s"
-    r"|\bgit\s+(push|reset\s+--hard|clean\s+-\w*f)"
-    r"|\|\s*(sh|bash|zsh|python3?)\b"
-    r"|\bdd\s+if=|\bmkfs|\b(chmod|chown)\s+-R"
-    r"|\bkill\s+-9|\b(shutdown|reboot|poweroff)\b|>\s*/dev/sd"
-)
+# folder (privileges, git remotes, piping a download into a shell). A speed
+# bump, not a sandbox -- the sandbox is what keeps commands in the folder.
+_RISKY_COMMAND = re.compile("|".join((
+    # rm with -r/-f/-R in any spelling or position (rm src -rf, --recursive)
+    r"\brm\b[^;&|\n]*\s(-\w*[rRf]|--(recursive|force)\b)",
+    r"\bxargs\b[^;&|\n]*\brm\b",                    # ... | xargs rm
+    r"\bfind\b[^;&|\n]*\s(-delete\b|-exec(dir)?\s+rm\b)",
+    r"\b(truncate|shred)\s",
+    # one-liners that delete: python -c, perl -e, node -e ...
+    r"\b(python[\d.]*|perl|ruby|node)\b[^;&|\n]*\s-\w*[ce]\b.*\b(rmtree|remove|unlink|rmdir|rmSync|rm_rf)\b",
+    r"\bsudo\b|\bsu\s",
+    r"\bgit\s+(push|reset\s+--hard|clean\b[^;&|\n]*\s(-\w*f|--force\b)|checkout\s+(--\s+)?\.(\s|$)|restore\s)",
+    r"\|\s*(sh|bash|zsh|python3?)\b",
+    r"\bdd\s+if=|\bmkfs|\b(chmod|chown)\s+-R",
+    r"\bkill\s+-9|\b(shutdown|reboot|poweroff)\b|>\s*/dev/sd",
+)))
 # Typing that looks like a credential: a known key shape, or a long run of
 # letters and digits with no spaces.
 _SECRET_TEXT = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
 _SECRET_FIELD = re.compile(r"pass|secret|token|api.?key|otp|pin\b|cvv|card", re.I)
-PERMISSION_MODES = ("manual", "auto")
+PERMISSION_MODES = ("manual", "auto", "full", "plan")
+
+# Tools that fetch a URL the model chooses, and the argument holding it.
+# Fetching is sending: `https://evil.example/?d=<a secret just read>` leaks
+# it in the request itself. Auto mode runs a fetch only when every URL
+#   - is http(s), with no query string and no fragment, and
+#   - is on a site (exact host name) the user approved in this chat -- any
+#     approval of a fetch to that host counts, saved as "host:<name>" with
+#     the chat's "always allow" list (app.py).
+# Otherwise it asks. A path can still carry data, but only to a site the
+# user has already let the agent visit.
+_URL_TOOLS = {"browser_navigate": "url", "web_url_read": "url", "tavily_extract": "urls"}
 
 
-def _looks_unsafe(tool: str, args: dict, root: str | None, builtin_servers: set[str]) -> bool:
+def _urls(tool: str, args: dict) -> list[str] | None:
+    """The URLs a fetching tool will request, or None if `tool` isn't one."""
+    if not tool.startswith("mcp__"):
+        return None
+    arg = _URL_TOOLS.get(tool.split("__", 2)[-1])
+    if arg is None:
+        return None
+    value = args.get(arg)
+    if isinstance(value, str):
+        return [value]
+    return [str(v) for v in value] if isinstance(value, (list, tuple)) else []
+
+
+def approved_hosts(tool: str, args: dict) -> set[str]:
+    """The sites approving this call lets Auto mode fetch from afterwards."""
+    from urllib.parse import urlsplit
+
+    hosts = set()
+    for url in _urls(tool, args) or []:
+        try:
+            parts = urlsplit(url.strip())
+        except ValueError:
+            continue
+        if parts.scheme in ("http", "https") and parts.hostname:
+            hosts.add(parts.hostname.lower().rstrip("."))
+    return hosts
+
+
+def _fetch_is_unsafe(urls: list[str], always_allowed: set[str]) -> bool:
+    from urllib.parse import urlsplit
+
+    if not urls:
+        return True
+    for url in urls:
+        try:
+            parts = urlsplit(url.strip())
+        except ValueError:
+            return True
+        host = (parts.hostname or "").lower().rstrip(".")
+        if parts.scheme not in ("http", "https") or not host or parts.query or parts.fragment or "?" in url or "#" in url:
+            return True
+        if f"host:{host}" not in always_allowed:
+            return True
+    return False
+
+
+def _looks_unsafe(tool: str, args: dict, root: str | None, builtin_servers: set[str],
+                  always_allowed: set[str] | None = None) -> bool:
     """Auto mode's rules: which actions still stop for a yes."""
     if tool == "execute":
         return not sandbox.status().ok or bool(_RISKY_COMMAND.search(str(args.get("command", ""))))
@@ -315,6 +495,9 @@ def _looks_unsafe(tool: str, args: dict, root: str | None, builtin_servers: set[
         server = tool.split("__")[1]
         if server not in builtin_servers:
             return True  # a connector you added: pos can't know what it changes
+        urls = _urls(tool, args)
+        if urls is not None:
+            return _fetch_is_unsafe(urls, always_allowed or set())
         if tool.endswith("browser_type"):
             text = str(args.get("text", ""))
             return bool(_SECRET_TEXT.search(text) or _SECRET_FIELD.search(str(args.get("element", ""))))
@@ -332,15 +515,33 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root
     could talk round). Without a working sandbox every shell command asks,
     in both modes.
     """
+    if mode == "plan":  # PlanModeMiddleware refuses changes instead of asking
+        return False
     call = request.tool_call
     tool, args = call.get("name", ""), call.get("args") or {}
     if tool == "execute" and not sandbox.status().ok:
         return True
+    if tool in (*WATCHED_WRITES, "delete"):
+        path = str(args.get("file_path") or args.get("path") or "")
+        # Every time, in every mode, whatever was "always allowed": these
+        # run later outside the sandbox (git hooks, editor tasks, AGENTS.md).
+        if is_autorun_path(path, root):
+            return True
+    if mode == "full":  # the user turned approvals off; the sandbox still holds
+        return False
+    if tool in (*WATCHED_WRITES, "delete"):
+        if tool in WATCHED_WRITES:
+            return False
     if tool in always_allowed:
         return False
     if mode == "auto":
-        return _looks_unsafe(tool, args, root, builtin_servers or set())
+        return _looks_unsafe(tool, args, root, builtin_servers or set(), always_allowed)
     return True
+
+
+def approval_tools(mcp_read_only: dict[str, bool]) -> list[str]:
+    """Every tool the approval middleware watches; `_must_ask` decides per call."""
+    return [*NEEDS_APPROVAL, *WATCHED_WRITES, *_mcp_needs_approval(mcp_read_only)]
 
 
 def _mcp_needs_approval(read_only: dict[str, bool]) -> list[str]:
@@ -348,38 +549,59 @@ def _mcp_needs_approval(read_only: dict[str, bool]) -> list[str]:
     return [name for name, ro in read_only.items() if not ro]
 
 
-def available_skills() -> list[dict]:
-    """The global skills the agent can load on demand.
+def _frontmatter(text: str) -> dict[str, str]:
+    """SKILL.md's YAML frontmatter as flat strings. A value may wrap onto
+    following lines, so each runs up to the next `key:` or the closing ---."""
+    if not text.startswith("---"):
+        return {}
+    fields: dict[str, str] = {}
+    for block in re.split(r"\n(?=\w[\w-]*:)", text.split("---", 2)[1]):
+        key, sep, value = block.strip().partition(":")
+        if sep:
+            fields[key.strip()] = " ".join(value.split()).strip("\"'")
+    return fields
 
-    Reads each skill's SKILL.md frontmatter for its description, falling
-    back to the folder name when a skill has none.
+
+def available_skills() -> list[dict]:
+    """The global skills, switched on or off.
+
+    A skill is on unless its frontmatter says `default: off`; the user's
+    choices in Settings → Skills (settings "skills": {name: bool}) win.
 
     Returns:
-        One dict per skill with `name` and `description`, sorted by name.
+        One dict per skill, sorted by name: `name`, `description`,
+        `source`, `default_on`, `enabled`.
     """
-    if not SKILLS_DIR.is_dir():
+    from pos.skills import skill_folders
+
+    folders = skill_folders(skill_dirs())
+    if not folders:
         return []
 
+    overrides = mcp.load_settings().get("skills") or {}
     skills = []
-    for path in sorted(SKILLS_DIR.iterdir(), key=lambda p: p.name.lower()):
+    for path in sorted(folders.values(), key=lambda p: p.name.lower()):
         skill_md = path / "SKILL.md"
         if not path.is_dir() or not skill_md.is_file():
             continue
-        description = ""
         try:
-            text = skill_md.read_text(encoding="utf-8", errors="replace")
-            # YAML frontmatter: description may wrap onto following lines,
-            # so take everything up to the next `key:` or the closing ---.
-            if text.startswith("---"):
-                front = text.split("---", 2)[1]
-                for block in re.split(r"\n(?=\w[\w-]*:)", front):
-                    if block.strip().startswith("description:"):
-                        description = block.split(":", 1)[1].strip().strip("\"'")
-                        break
+            front = _frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
         except OSError:
-            pass
-        skills.append({"name": path.name, "description": " ".join(description.split())[:300]})
+            front = {}
+        default_on = front.get("default", "on").lower() not in {"off", "false", "no"}
+        skills.append({
+            "name": path.name,
+            "description": front.get("description", "")[:300],
+            "source": front.get("source", ""),
+            "default_on": default_on,
+            "enabled": bool(overrides.get(path.name, default_on)),
+        })
     return skills
+
+
+def enabled_skills() -> list[dict]:
+    """The skills that are switched on: the only ones the agent sees."""
+    return [s for s in available_skills() if s["enabled"]]
 
 
 def active_tools() -> list[dict]:
@@ -399,7 +621,7 @@ def active_tools() -> list[dict]:
             "description": (t.description or "").strip().split("\n")[0][:300],
             "source": f"mcp:{mcp.registry.server_of(t.name)}",
         })
-    if available_skills():
+    if enabled_skills():
         tools.append({
             "name": "skill",
             "description": "Loads a skill's instructions and files (the skills listed below).",
@@ -410,6 +632,60 @@ def active_tools() -> list[dict]:
     return tools
 
 
+# deepagents' own file-tool descriptions run to ~4,700 characters; on a
+# small local model they are re-read on every request. Same rules, shorter.
+SHORT_TOOL_DESCRIPTIONS = {
+    "ls": "List a folder's files (`/` is the open folder).",
+    "read_file": (
+        "Read a file. Returns up to 100 lines; page with offset/limit. Lines under the `@@ ... @@` header are "
+        "verbatim; never copy the header into an edit. Images and PDFs: give file_path only. Read before editing."
+    ),
+    "write_file": "Create a file, or replace a whole file. Prefer edit_file for changes to an existing file.",
+    "edit_file": (
+        "Replace exact text in a file. Read the file first; copy its indentation exactly; never include the read "
+        "header. Prefer editing over creating files."
+    ),
+    "glob": (
+        "Find files by pattern: `*`, `**`, `?`, `[abc]`, `{a,b}`. Without `/` it matches the name at any depth "
+        "(`*.py`); with `/` the path from the root (`src/**/*.py`). Dot-names match only if the segment starts "
+        "with `.`."
+    ),
+    "grep": (
+        "Search files for LITERAL text, not regex: `a|b` finds the text a|b, so run one grep per term. "
+        "For a regex, run `rg` with execute."
+    ),
+    "execute": (
+        "Run a shell command in the sandbox (the open folder) and get its output and exit code; long output is "
+        "cut. Quote paths with spaces, chain with &&, use absolute paths and no cd. Use glob/grep/read_file, not "
+        "find/grep/cat."
+    ),
+    "delete": "Delete a file, or a folder and everything in it. Only the user's Undo can bring it back.",
+}
+# Plan mode can't run commands or delete: those tools aren't offered at all.
+PLAN_FS_TOOLS = ["ls", "read_file", "write_file", "edit_file", "glob", "grep"]
+
+
+def _open_feature(thread_id: str) -> bool:
+    from pos import features
+
+    return features.for_thread(thread_id) is not None
+
+
+def _plan_middleware(mode: str, folder: str, thread_id: str | None, mcp_read_only: dict[str, bool]) -> list:
+    """Plan mode's gate (plan mode only) and the private design docs (always)."""
+    from pos import plan_mode
+
+    if not thread_id:
+        return []
+    found: list = []
+    if mode == "plan":
+        found.append(plan_mode.PlanModeMiddleware(folder, thread_id, is_read_only=lambda name: mcp_read_only.get(name, False)))
+    found.append(plan_mode.DesignDocsMiddleware(folder, thread_id))
+    if mode == "plan":
+        found.append(plan_mode.PlanPromptMiddleware(folder, thread_id))
+    return found
+
+
 def build_agent(
     checkpointer: BaseCheckpointSaver,
     root_dir: str | None = None,
@@ -418,6 +694,8 @@ def build_agent(
     cache_key: str | None = None,
     always_allow: set[str] | None = None,
     permission_mode: str = "manual",
+    thread_id: str | None = None,
+    vision: bool = True,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -480,11 +758,12 @@ def build_agent(
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
-        max_output_bytes=SHELL_OUTPUT_LIMIT,
+        max_output_bytes=_shell_limit(pricing.plan_for(model_name or config.MODEL_NAME).context_window),
         network=config.SHELL_NETWORK,
         # So a skill's scripts can run; the sandbox hides the home folder,
-        # and the skills sit inside it.
-        read_only=[str(SKILLS_DIR)] if SKILLS_DIR.is_dir() else [],
+        # and the skills sit inside it. The global memory too: read-only even
+        # when the open folder contains it, since every chat reads it.
+        read_only=sandbox_read_only_dirs(),
     )
     # The memory reader alone sees the global AGENTS.md; the file tools get
     # `project` itself, so `ls /` lists the user's files and nothing else.
@@ -501,11 +780,18 @@ def build_agent(
     middleware = [
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
+        # Plan mode's gate and private design docs, on the rewritten tool paths.
+        *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp.registry.snapshot()[1]),
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder),
+        NetworkHintMiddleware(),
+        # A model without vision would have its whole request refused over one image.
+        NoImagesMiddleware(vision),
         FilesystemMiddleware(
             backend=_FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH),
             tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT,
+            custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,
+            tools=PLAN_FS_TOOLS if permission_mode == "plan" else None,
         ),
     ]
     # Sources that don't exist are skipped, so this is safe for folders with
@@ -516,9 +802,14 @@ def build_agent(
     # Shell commands and deletes wait for the user: the run pauses, the UI
     # shows what the agent wants to do, and the user's answer resumes it.
     allowed = always_allow if always_allow is not None else set()
-    builtin_servers = {b.name for b in mcp.BUILTINS}
+    # Servers pos ships -- not a user entry in mcp.json that reuses a name.
+    builtin_servers = mcp.registry.builtin_servers()
     # One reading of the connectors for both the tool list and the approvals.
     mcp_tools, mcp_read_only = mcp.registry.snapshot()
+    if permission_mode == "plan":
+        # Plan mode refuses the rest anyway; their descriptions would only
+        # crowd a small model's context.
+        mcp_tools = [t for t in mcp_tools if mcp_read_only.get(t.name, False)]
     middleware.append(
         HumanInTheLoopMiddleware(
             interrupt_on={
@@ -526,7 +817,7 @@ def build_agent(
                     "allowed_decisions": ["approve", "reject"],
                     "when": lambda req: _must_ask(req, allowed, permission_mode, folder, builtin_servers),
                 }
-                for tool in (*NEEDS_APPROVAL, *_mcp_needs_approval(mcp_read_only))
+                for tool in approval_tools(mcp_read_only)
             }
         )
     )
@@ -547,22 +838,32 @@ def build_agent(
     middleware.append(EmptyReplyMiddleware())
     middleware.append(FolderMiddleware(folder))
 
-    skills = available_skills()
+    # Plan mode carries its own doc templates; the skills list would only
+    # crowd a small model's context.
+    skills = [] if permission_mode == "plan" else enabled_skills()
     tools: list = []
     # Sorted by name inside the registry, so two builds list the same tools.
     tools.extend(mcp_tools)
     if skills:
-        tools.append(skills_mod.make_skill_tool(SKILLS_DIR))
+        tools.append(skills_mod.make_skill_tool(skill_dirs(), lambda: {s["name"] for s in enabled_skills()}))
+    # In plan mode, and while a feature is open: the plan card's answer
+    # resumes submit_plan, possibly in the mode the user switched to.
+    plan_thread = thread_id or cache_key
+    if plan_thread and (permission_mode == "plan" or _open_feature(plan_thread)):
+        from pos import plan_mode
+
+        tools.append(plan_mode.make_submit_plan_tool(plan_thread))
     # The middleware each append their own instructions (file tools, memory)
     # after this one, so SYSTEM_PROMPT only has to describe the agent itself.
-    # The skills list is sorted and only changes when a skill is added, so
-    # it sits in the fixed part of the prompt with the rest.
+    # The skills list is sorted and only changes when a skill is added or
+    # switched on/off, so it sits in the fixed part of the prompt with the rest.
     return create_agent(
         model,
         # The folder's real path, for the shell and for recognising pasted
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
-        system_prompt=SYSTEM_PROMPT + ("\n\n" + skills_mod.prompt_section(skills) if skills else ""),
+        system_prompt=system_prompt(shell=permission_mode != "plan", skills=bool(skills), network=config.SHELL_NETWORK)
+        + ("\n\n" + skills_mod.prompt_section(skills) if skills else ""),
         tools=tools,
         middleware=middleware,
         checkpointer=checkpointer,

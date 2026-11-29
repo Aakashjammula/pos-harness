@@ -9,6 +9,7 @@ interface DropdownProps {
   onChange: (value: string) => void;
   triggerClassName?: string; // text color/weight for the trigger button
   placement?: "top" | "bottom"; // which side of the trigger the menu opens on (default: bottom)
+  labels?: Record<string, string>; // shown instead of the raw option, e.g. "👁 gemma"
 }
 
 /**
@@ -18,7 +19,7 @@ interface DropdownProps {
  * platform's own light chrome and flickers between that and the hover
  * state. This draws the whole menu itself instead.
  */
-export function Dropdown({ value, options, onChange, triggerClassName, placement = "bottom" }: DropdownProps) {
+export function Dropdown({ value, options, onChange, triggerClassName, placement = "bottom", labels }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -33,7 +34,7 @@ export function Dropdown({ value, options, onChange, triggerClassName, placement
         aria-expanded={open}
         className={`rounded-md px-1.5 py-1 text-[12.5px] font-medium outline-none transition-colors hover:bg-border ${triggerClassName ?? "text-text"}`}
       >
-        {value}
+        {labels?.[value] ?? value}
       </button>
       {open && (
         <div
@@ -56,7 +57,7 @@ export function Dropdown({ value, options, onChange, triggerClassName, placement
                 opt === value ? "font-medium text-text" : "text-text-muted"
               }`}
             >
-              {opt}
+              {labels?.[opt] ?? opt}
             </button>
           ))}
         </div>

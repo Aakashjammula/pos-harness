@@ -22,6 +22,19 @@ from langchain_core.messages import ToolMessage
 _PATH_ARGS = ("file_path", "path")
 
 
+# The one list of what holds credentials, used by the file tools (here), the
+# shell sandbox (sandbox.py) and the UI's file routes (files.py).
+# Folders that hold credentials as a whole.
+SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"})
+# Files whose exact name says they hold credentials.
+SECRET_FILE_NAMES = frozenset({
+    ".netrc", ".pgpass", "credentials.json", ".git-credentials", ".npmrc", ".pypirc", ".dockercfg",
+})
+# Files that are secret only at this place in a path (parts, in order).
+SECRET_TAILS = (("gh", "hosts.yml"), ("cargo", "credentials.toml"), (".cargo", "credentials.toml"),
+                (".cargo", "credentials"))
+
+
 def is_secret_name(name: str) -> bool:
     """Whether a file name looks like it holds credentials."""
     name = name.lower()
@@ -30,14 +43,54 @@ def is_secret_name(name: str) -> bool:
         or name.startswith(".env.")
         or name.startswith(("id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"))
         or name.endswith((".pem", ".key", ".p12", ".pfx"))
-        or name in (".netrc", ".pgpass", "credentials.json")
+        or name in SECRET_FILE_NAMES
     )
 
 
 def is_secret_path(path: str) -> bool:
-    """Whether any part of a path is a secret file or a `.ssh` folder."""
+    """Whether any part of a path is a secret file or a credentials folder."""
     parts = [p for p in path.replace("\\", "/").split("/") if p]
-    return any(p == ".ssh" or is_secret_name(p) for p in parts)
+    lowered = [p.lower() for p in parts]
+    if any(p in SECRET_DIRS or is_secret_name(p) for p in lowered):
+        return True
+    return any(tuple(lowered[-len(tail):]) == tail for tail in SECRET_TAILS if len(lowered) >= len(tail))
+
+
+# Files another program runs, or reads as instructions, later and outside
+# the sandbox: git's hooks and config (core.fsmonitor, core.pager...),
+# direnv, editor tasks and settings, git hook managers -- and AGENTS.md,
+# which every future chat in the folder reads as standing context.
+# Writing one is allowed, but always asks first (agent._must_ask).
+_AUTORUN_DIRS = frozenset({".git", ".idea", ".husky"})
+_AUTORUN_NAMES = frozenset({".envrc", "agents.md"})
+_AUTORUN_TAILS = ((".vscode", "tasks.json"), (".vscode", "settings.json"), (".vscode", "launch.json"))
+
+
+def _is_autorun_parts(parts: list[str]) -> bool:
+    lowered = [p.lower() for p in parts if p not in ("", ".")]
+    if not lowered:
+        return False
+    if any(p in _AUTORUN_DIRS for p in lowered) or lowered[-1] in _AUTORUN_NAMES:
+        return True
+    return any(tuple(lowered[-len(t):]) == t for t in _AUTORUN_TAILS if len(lowered) >= len(t))
+
+
+def is_autorun_path(path: str, root: str | None = None) -> bool:
+    """Whether writing `path` (a tool path, `/` = the folder) could run code
+    or steer future chats later. Checks the name and, with `root`, where it
+    really leads (a link named notes.txt can point at a git hook)."""
+    if _is_autorun_parts(path.replace("\\", "/").split("/")):
+        return True
+    if not root:
+        return False
+    try:
+        base = Path(root).resolve()
+        real = (base / path.strip().lstrip("/")).resolve()
+    except (OSError, RuntimeError):
+        return True
+    if not real.is_relative_to(base):
+        return False  # outside the folder: the tools refuse it anyway
+    return _is_autorun_parts(list(real.relative_to(base).parts))
 
 
 def _refusal(request: Any, message: str) -> ToolMessage:

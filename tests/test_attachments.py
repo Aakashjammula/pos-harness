@@ -11,6 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import app as app_mod
 from pos import config
+from pos import folders
 from pos import models as models_mod
 
 H = {"host": "localhost:8000", "origin": "http://localhost:8000"}
@@ -82,6 +83,7 @@ def test_non_image_type_is_refused(client, tmp_path, monkeypatch):
 
 
 def test_document_upload_lands_in_uploads(client, tmp_path):
+    folders.remember(str(tmp_path))  # the user opened it
     data = base64.b64encode(b"%PDF-1.4 hello").decode()
     r = client.post("/fs/upload", headers=H, json={"folder": str(tmp_path), "name": "report.pdf", "data": data})
     assert r.json()["path"] == "uploads/report.pdf"
@@ -93,6 +95,7 @@ def test_document_upload_lands_in_uploads(client, tmp_path):
 
 @pytest.mark.parametrize("name", ["../escape.txt", ".env", "id_rsa", "/etc/passwd"])
 def test_upload_names_are_made_safe(client, tmp_path, name):
+    folders.remember(str(tmp_path))  # the user opened it
     data = base64.b64encode(b"x").decode()
     r = client.post("/fs/upload", headers=H, json={"folder": str(tmp_path), "name": name, "data": data})
     if r.status_code == 200:

@@ -26,12 +26,17 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true", help="don't open a browser")
     args = parser.parse_args()
 
+    from pos import http_headers
+
     url = f"http://{args.host}:{args.port}"
+    # With the API token, so this browser is signed in even if another got
+    # there first (see http_headers).
+    link = http_headers.startup_link(args.host, args.port)
     if not args.no_browser:
         # A timer, not a call: uvicorn.run blocks, so the browser has to be
         # opened from a thread, and a moment's delay lets the server bind
         # before the first request arrives.
-        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+        threading.Timer(1.0, webbrowser.open, args=(link,)).start()
 
-    print(f"pos is running at {url}")
+    print(f"pos is running at {url}\nOpen it in another browser with {link}")
     uvicorn.run("pos.app:app", host=args.host, port=args.port, log_level="info")

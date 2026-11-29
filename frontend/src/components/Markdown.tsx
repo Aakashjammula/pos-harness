@@ -1,5 +1,6 @@
 "use client";
 
+import { Mermaid } from "./Mermaid";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -45,11 +46,20 @@ const COMPONENTS: Components = {
   // react-markdown gives inline code a bare <code>, and fenced blocks a
   // <pre> wrapping a <code> -- so <pre> carries the block styling and
   // <code> only styles itself when it isn't inside one.
-  pre: ({ children }) => (
-    <pre className="my-2.5 overflow-x-auto rounded-lg border border-border bg-surface-sunken p-3 font-mono text-[12.5px] leading-[1.55]">
-      {children}
-    </pre>
-  ),
+  pre: ({ children, node }) => {
+    // ```mermaid blocks become diagrams.
+    const code = node?.children?.[0];
+    const classes = code && "properties" in code ? code.properties?.className : undefined;
+    if (Array.isArray(classes) && classes.includes("language-mermaid") && code && "children" in code) {
+      const text = code.children.map((c) => ("value" in c ? String(c.value) : "")).join("");
+      return <Mermaid code={text.trim()} />;
+    }
+    return (
+      <pre className="my-2.5 overflow-x-auto rounded-lg border border-border bg-surface-sunken p-3 font-mono text-[12.5px] leading-[1.55]">
+        {children}
+      </pre>
+    );
+  },
   code: ({ children, className }) => {
     const fenced = typeof className === "string" && className.startsWith("language-");
     if (fenced) return <code className={className}>{children}</code>;
