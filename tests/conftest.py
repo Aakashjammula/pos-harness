@@ -1,6 +1,16 @@
 """Shared test setup."""
 
+import os
+
 import pytest
+
+# Tests never depend on the developer's .env: pin a provider before pos's
+# config is imported (load_dotenv doesn't override what's already set).
+# Nothing listens on this port, so no test reaches a real model.
+for _key in ("AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT", "OPENAI_API_KEY", "LMSTUDIO_API_KEY", "TAVILY_API_KEY"):
+    os.environ[_key] = ""
+os.environ["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:9/v1"
+os.environ["POS_MODEL"] = "lmstudio:test-model"
 
 
 @pytest.fixture(autouse=True)
