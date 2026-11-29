@@ -5,6 +5,14 @@ All notable changes to pos. The format follows
 [Semantic Versioning](https://semver.org/) (while the major version is 0, a
 minor bump can include breaking changes).
 
+## [Unreleased]
+
+### Security
+- Upgraded dependencies with known vulnerabilities: pypdf 7.2, Pillow 13.0,
+  langgraph 1.2.24, langgraph-checkpoint-sqlite 3.1.3, langgraph-sdk 0.4.14,
+  certifi, soupsieve, pyasn1, wcmatch, and Next.js 16.4.6 (plus sharp and
+  source-map-js) for the UI build.
+
 ## [0.6.0] — 2026-11-29
 
 Plan mode, a connector catalog, curated skills, and a security hardening pass.
