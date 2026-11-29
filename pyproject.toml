@@ -1,8 +1,11 @@
 [project]
-name = "pos-backend"
-version = "0.1.0"
-description = "Single-user local agent server built on LangChain's create_agent."
+name = "pos-harness"
+version = "0.6.0"
+description = "The local AI agent that plans before it builds: connectors, skills and plan mode with any model."
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Aakash Jammula" }]
 requires-python = ">=3.14"
 dependencies = [
     "deepagents>=0.7.15",
@@ -28,7 +31,7 @@ dependencies = [
 ]
 
 # `pos` starts the server and opens the app -- this is what makes
-# `uvx pos-backend` and `uv tool install` work.
+# `uvx pos-harness` and `uv tool install` work.
 [project.scripts]
 pos = "pos.cli:main"
 

@@ -1,0 +1,53 @@
+pos
+Copyright 2026 Aakash Jammula and contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+------------------------------------------------------------------------------
+Bundled third-party skills
+------------------------------------------------------------------------------
+
+The skills/ folder includes skills written by others. Each keeps its own
+LICENSE file and a `source:` line in its SKILL.md naming where it came from.
+Some were lightly adapted to pos's tools (for example, replacing references
+to tools pos doesn't have).
+
+From superpowers (https://github.com/obra/superpowers)
+  MIT License, Copyright (c) 2025 Jesse Vincent
+    brainstorming, systematic-debugging, test-driven-development,
+    verification-before-completion, writing-plans
+
+From Anthropic's skills (https://github.com/anthropics/skills)
+  Apache License 2.0
+    frontend-design, mcp-builder, skill-creator, webapp-testing
+
+From Anthropic's knowledge-work plugins
+(https://github.com/anthropics/knowledge-work-plugins)
+  Apache License 2.0
+    architecture, code-review, data-analysis, data-visualization,
+    financial-statements, reconciliation, sql-queries, statistical-analysis,
+    task-management, variance-analysis
+
+Original to pos (Apache License 2.0, as the rest of pos)
+    docx, pdf, pptx, xlsx
+  Written from the public documentation of python-docx, pypdf, pdfplumber,
+  reportlab, openpyxl, python-pptx, pandoc, poppler and LibreOffice. See
+  docs/clean-room.md for how they were written.
+
+------------------------------------------------------------------------------
+Bundled in the web UI (src/pos/static)
+------------------------------------------------------------------------------
+
+The built UI includes open-source JavaScript libraries under MIT, ISC, BSD
+and Apache-2.0 licenses, among them React, Next.js, react-markdown and
+Mermaid. DOMPurify (bundled with Mermaid) is dual-licensed MPL-2.0 or
+Apache-2.0 and is used under Apache-2.0.
+
+------------------------------------------------------------------------------
+Trademarks
+------------------------------------------------------------------------------
+
+Connector names and logos shown in the connector catalog (for example
+GitHub, Linear, Notion, Stripe) are trademarks of their respective owners.
+They are used only to identify those services; pos is not affiliated with or
+endorsed by them.

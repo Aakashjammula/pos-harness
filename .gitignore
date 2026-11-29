@@ -26,8 +26,11 @@ wheels/
 # ...except the README's screenshots.
 !/.github/screenshots/*.png
 
-# Scratch notes and fetched reference docs -- useful locally, not part of the app
-/docs/
+# Scratch notes and fetched reference docs -- useful locally, not part of the app.
+# Only the public guides are tracked.
+/docs/*
+!/docs/USAGE.md
+!/docs/clean-room.md
 
 # Postgres data volume (docker-compose)
 /pgdata/

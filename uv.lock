@@ -1341,8 +1341,8 @@ wheels = [
 ]
 
 [[package]]
-name = "pos-backend"
-version = "0.1.0"
+name = "pos-harness"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "deepagents" },
