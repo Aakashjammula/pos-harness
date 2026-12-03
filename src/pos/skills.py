@@ -108,11 +108,15 @@ def make_skill_tool(skills_dir: Path | list[Path], allowed: Callable[[], set[str
             return target.read_text(encoding="utf-8", errors="replace")[:_MAX_FILE_CHARS]
         body = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:_MAX_FILE_CHARS]
         extras = _extra_files(folder)
+        # Forward slashes even on Windows: bash reads `\` as an escape, and
+        # Python, PowerShell and cmd's programs all take `C:/...` as well.
+        location = folder.resolve().as_posix()
+        quote = " (quote it: it has spaces)" if " " in location else ""
         lines = [
             body.rstrip(),
             "",
-            f"Skill folder: {folder.resolve()}",
-            "Run its scripts with `execute`, using that folder's path (read-only: write outputs into the open folder).",
+            f"Skill folder: {location}",
+            f"Run its scripts with `execute`, using that folder's path{quote} (read-only: write outputs into the open folder).",
         ]
         # Docs by name; scripts only counted -- SKILL.md names the ones to run,
         # and a list of every helper would be re-read on every request.

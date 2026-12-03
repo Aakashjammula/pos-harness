@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from _util import die, dump_json, load_json, open_reader, parse_pages, write_pdf  # noqa: F401
+from _util import die, dump_json, find_soffice, load_json, open_reader, parse_pages, write_pdf  # noqa: F401
 
 
 # ---- _boxes ----
@@ -251,7 +251,7 @@ def convert_main(argv=None):
     ap.add_argument("inputs", nargs="+")
     ap.add_argument("-o", "--outdir", default=".", help="output folder (default: current)")
     a = ap.parse_args(argv)
-    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    soffice = find_soffice()
     if not soffice:
         die("LibreOffice (soffice) is not installed")
     for f in a.inputs:
@@ -260,7 +260,7 @@ def convert_main(argv=None):
     os.makedirs(a.outdir, exist_ok=True)
     try:
         res = subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", a.outdir, *a.inputs],
-                             capture_output=True, text=True, timeout=300)
+                             capture_output=True, encoding="utf-8", errors="replace", timeout=300)
     except subprocess.TimeoutExpired:
         die("soffice timed out (close other LibreOffice windows and retry)")
     bad = []
@@ -321,7 +321,7 @@ def render_main(argv=None):
             cmd += ["-scale-to", str(a.max_side)]
         if a.password:
             cmd += ["-upw", a.password]
-        res = subprocess.run(cmd + [a.pdf, prefix], capture_output=True, text=True)
+        res = subprocess.run(cmd + [a.pdf, prefix], capture_output=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             die(f"pdftoppm failed on page {i + 1}: {res.stderr.strip()}")
         path = f"{prefix}.{ext}"
@@ -510,7 +510,7 @@ def preview_boxes_main(argv=None):
             w.write(fh)
         prefix = os.path.splitext(a.out)[0]
         res = subprocess.run(["pdftoppm", "-png", "-singlefile", "-r", "150", "-scale-to", str(a.max_side),
-                              src, prefix], capture_output=True, text=True)
+                              src, prefix], capture_output=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             die(f"pdftoppm failed: {res.stderr.strip()}")
     print(f"wrote {prefix}.png with {n} field(s): red = entry boxes, blue = label boxes")

@@ -38,6 +38,41 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def find_soffice():
+    """LibreOffice's soffice: on PATH, else where its installers put it
+    (the Windows installer doesn't add it to PATH)."""
+    import shutil
+
+    for name in ("soffice", "libreoffice"):
+        path = shutil.which(name)
+        if path:
+            return path
+    cands = ["/usr/lib/libreoffice/program/soffice", "/opt/libreoffice/program/soffice",
+             "/Applications/LibreOffice.app/Contents/MacOS/soffice"]
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(var):
+            # soffice.com is the console build: it waits, and passes output through.
+            cands += [os.path.join(os.environ[var], "LibreOffice", "program", exe) for exe in ("soffice.com", "soffice.exe")]
+    return next((c for c in cands if os.path.isfile(c)), None)
+
+
+def soffice_env(**extra):
+    """The environment for a headless soffice run. `svp` (render with no
+    display) exists only in Linux builds; Windows and macOS are headless as is."""
+    env = dict(os.environ, **extra)
+    if sys.platform.startswith("linux"):
+        env["SAL_USE_VCLPLUGIN"] = "svp"
+    return env
+
+
+def profile_url(folder):
+    """A folder as the file: URL LibreOffice's -env:UserInstallation wants
+    (`file:///C:/...` on Windows, not `file://C:\\...`)."""
+    from pathlib import Path
+
+    return Path(folder).resolve().as_uri()
+
+
 def now_iso():
     return _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 

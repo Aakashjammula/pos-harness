@@ -1,0 +1,4 @@
+# Files that run inside the Linux image (docker compose on Windows builds
+# from a Windows checkout): CRLF there breaks them -- `$'\r': command not found`.
+*.sh text eol=lf
+Dockerfile text eol=lf

@@ -35,7 +35,7 @@ from typing import Any
 from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import ExecuteResponse
 
-from pos import config
+from pos import config, winshell
 from pos.guards import SECRET_DIRS, is_secret_path
 
 logger = logging.getLogger(__name__)
@@ -67,7 +67,9 @@ def status() -> SandboxStatus:
     would then fail. So this runs a real, empty sandbox.
     """
     if not sys.platform.startswith("linux"):
-        return SandboxStatus(False, "shell sandboxing is only available on Linux (on Windows, run pos in WSL2)")
+        hint = " (on Windows, run pos with `docker compose up` for it)" if sys.platform == "win32" else ""
+        return SandboxStatus(False, f"shell sandboxing is only available on Linux{hint}; "
+                             "every command asks for approval instead")
     if shutil.which("bwrap") is None:
         return SandboxStatus(False, "bubblewrap is not installed (install the `bubblewrap` package)")
     try:
@@ -224,6 +226,39 @@ class SandboxedShellBackend(LocalShellBackend):
                 )
             # Reached only after the user approved this exact command (the
             # approval card always asks when there is no sandbox).
+            if winshell.IS_WINDOWS:
+                return self._execute_windows(command, timeout=timeout)
             return super().execute(command, timeout=timeout)
         wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network, self.read_only), "/bin/sh", "-c", command])
         return super().execute(wrapped, timeout=timeout)
+
+    def _execute_windows(self, command: str, *, timeout: int | None = None) -> ExecuteResponse:
+        """LocalShellBackend.execute, in the shell winshell picks rather than
+        `cmd.exe`, decoding output as UTF-8 and killing the whole process
+        tree on a timeout. Same output shape, so nothing downstream changes."""
+        if not command or not isinstance(command, str):
+            return ExecuteResponse(output="Error: Command must be a non-empty string.", exit_code=1, truncated=False)
+        effective = timeout if timeout is not None else self._default_timeout
+        if effective <= 0:
+            raise ValueError(f"timeout must be positive, got {effective}")
+        try:
+            code, out, err = winshell.run(command, cwd=str(self.cwd), env=self._env, timeout=effective)
+        except subprocess.TimeoutExpired:
+            return ExecuteResponse(
+                output=f"Error: Command timed out after {effective} seconds. For long-running commands, "
+                "re-run using the timeout parameter.",
+                exit_code=124,
+                truncated=False,
+            )
+        except OSError as e:
+            return ExecuteResponse(output=f"Error executing command ({type(e).__name__}): {e}", exit_code=1, truncated=False)
+        parts = [out] if out else []
+        if err:
+            parts.extend(f"[stderr] {line}" for line in err.strip().split("\n"))
+        output = "\n".join(parts) if parts else "<no output>"
+        truncated = len(output) > self._max_output_bytes
+        if truncated:
+            output = output[: self._max_output_bytes] + f"\n\n... Output truncated at {self._max_output_bytes} bytes."
+        if code != 0:
+            output = f"{output.rstrip()}\n\nExit code: {code}"
+        return ExecuteResponse(output=output, exit_code=code, truncated=truncated)

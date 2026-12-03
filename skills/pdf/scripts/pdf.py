@@ -80,18 +80,18 @@ def ocr_page(pdf, pno, lang="eng", dpi=300, fmt="txt", password=None):
     cmd = ["pdftoppm", "-f", str(pno), "-l", str(pno), "-r", str(dpi), "-png", "-gray", "-singlefile"]
     if password:
         cmd += ["-upw", password]
-    res = subprocess.run(cmd + [pdf, img], capture_output=True, text=True)
+    res = subprocess.run(cmd + [pdf, img], capture_output=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die(f"pdftoppm failed: {res.stderr.strip()}")
     if fmt == "pdf":
-        res = subprocess.run(["tesseract", img + ".png", img, "-l", lang, "pdf"], capture_output=True, text=True)
+        res = subprocess.run(["tesseract", img + ".png", img, "-l", lang, "pdf"], capture_output=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             die(f"tesseract failed on page {pno}: {res.stderr.strip()}")
         with open(img + ".pdf", "rb") as f:
             data = f.read()
         shutil.rmtree(tmp, ignore_errors=True)
         return io.BytesIO(data)
-    res = subprocess.run(["tesseract", img + ".png", "stdout", "-l", lang], capture_output=True, text=True)
+    res = subprocess.run(["tesseract", img + ".png", "stdout", "-l", lang], capture_output=True, encoding="utf-8", errors="replace")
     shutil.rmtree(tmp, ignore_errors=True)
     if res.returncode != 0:
         die(f"tesseract failed on page {pno}: {res.stderr.strip()}")

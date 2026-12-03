@@ -4,9 +4,10 @@
 # `npm run build:app` and committed to src/pos/static/, so this image
 # only has to install Python dependencies and copy the source.
 #
-# This image is for deploying the app somewhere, not for daily local use:
-# a container has no display, so the native folder picker cannot open, and
-# `execute` runs inside the container rather than on your machine.
+# Also the way to run pos sandboxed on Windows (docker-compose.yml): the
+# agent's commands run inside the container, and inside it in bubblewrap,
+# the same sandbox as on Linux. A container has no display, so the native
+# folder picker cannot open; the workspace you mount is the folder.
 
 FROM python:3.14-slim AS builder
 # Pinned rather than :latest, per Astral's Docker guide -- a moving uv is a
@@ -30,13 +31,26 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY . /app/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --compile-bytecode
+# Built from a Windows checkout, shell scripts can arrive with CRLF line
+# endings, and bash then fails on `$'\r'`.
+RUN find /app/skills -name '*.sh' -exec sed -i 's/\r$//' {} +
 
 
 FROM python:3.14-slim
 
-# git because the agent shells out to it; the document skills need nothing
-# beyond what pip installed.
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+# git because the agent shells out to it; bubblewrap for the shell sandbox
+# (sandbox.py) -- without it every command would run unsandboxed in the
+# container, able to read the API keys from /proc/1/environ.
+#
+# DOC_TOOLS=1 adds what the document skills use beyond Python: LibreOffice
+# (convert, recalculate), poppler (render), pandoc and tesseract (OCR).
+# About 600 MB, so off unless asked for (POS_DOC_TOOLS=1 in .env).
+ARG DOC_TOOLS=0
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates bubblewrap \
+    && if [ "$DOC_TOOLS" = "1" ]; then \
+        apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress \
+            poppler-utils pandoc tesseract-ocr; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 # uid 1000 matches a typical host user, so files the agent writes into the

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -96,7 +97,26 @@ PROVIDER, CONFIG_ERROR = _detect_provider()
 # Needs no key -- build_model below sends a placeholder one, since the
 # OpenAI SDK requires the field to be non-empty even when the server
 # ignores it.
-LMSTUDIO_BASE_URL = os.environ.get("LMSTUDIO_BASE_URL")
+def _ipv4_loopback(url: str | None) -> str | None:
+    """`localhost` as `127.0.0.1`, on Windows.
+
+    There `localhost` resolves to `::1` first, and a connection to a port
+    nothing listens on over IPv6 takes ~2 s to be refused before Windows
+    tries IPv4 -- where LM Studio listens. That was 2 s on every new
+    connection, and pos asks LM Studio about the model on every turn.
+    """
+    if sys.platform != "win32" or not url:
+        return url
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    if (parts.hostname or "").lower() != "localhost":
+        return url
+    port = f":{parts.port}" if parts.port else ""
+    return urlunsplit(parts._replace(netloc=f"127.0.0.1{port}"))
+
+
+LMSTUDIO_BASE_URL = _ipv4_loopback(os.environ.get("LMSTUDIO_BASE_URL"))
 # Only when LM Studio's server has "Require API token" on.
 LMSTUDIO_API_KEY = os.environ.get("LMSTUDIO_API_KEY") or None
 

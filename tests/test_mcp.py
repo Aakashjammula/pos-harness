@@ -192,7 +192,11 @@ def test_missing_command_is_failed_and_others_work(started):
 
 
 def test_hanging_server_times_out(started, monkeypatch):
-    monkeypatch.setattr(mcp, "START_TIMEOUT", 1.0)
+    import sys
+
+    # A Python MCP server takes ~1.5 s just to start on Windows; still far
+    # below the hanging one's 30 s.
+    monkeypatch.setattr(mcp, "START_TIMEOUT", 5.0 if sys.platform == "win32" else 1.0)
     r = started(fake("slow", "--sleep", "30"), fake("ok"))
     assert r.statuses()["slow"].startswith("failed")
     assert r.statuses()["ok"] == "running"
@@ -424,7 +428,8 @@ def test_dead_session_drops_its_tools_without_a_call(started, monkeypatch):
     import time
 
     r = started(fake("a"), fake("b"))
-    os.kill(int(text(get(r, "pid", "a").invoke({}))), signal.SIGKILL)
+    # SIGTERM on Windows is TerminateProcess -- as abrupt; there is no SIGKILL.
+    os.kill(int(text(get(r, "pid", "a").invoke({}))), getattr(signal, "SIGKILL", signal.SIGTERM))
     for _ in range(50):
         if not any(t.name.startswith("mcp__a__") for t in r.tools()):
             break

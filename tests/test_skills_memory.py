@@ -99,7 +99,7 @@ def test_skills_are_listed_by_name_and_loaded_with_the_tool(content):
     assert 'skill("pdf")' in system or "skill(name" in system
     _, loaded = run(content["folder"], {"name": "skill", "args": {"name": "pdf"}})
     assert "Run scripts/fill.py." in loaded
-    assert str(content["pdf"].resolve()) in loaded  # the real folder, for running its scripts
+    assert content["pdf"].resolve().as_posix() in loaded  # the real folder (forward slashes), for running its scripts
     assert "scripts/fill.py" in loaded and "reference.md" in loaded  # its extra files
     assert ".env" not in loaded
 

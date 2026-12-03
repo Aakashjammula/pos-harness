@@ -19,7 +19,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _ooxml import Package, die, w  # noqa: E402
+from _ooxml import Package, die, find_soffice, profile_url, soffice_env, w  # noqa: E402
 
 PART_RE = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
 PROP_CHANGES = ["rPrChange", "pPrChange", "sectPrChange", "tblPrChange", "tblGridChange",
@@ -154,23 +154,23 @@ def accept_all(*args):
 
 
 def soffice_accept(src, out, accept, timeout):
-    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    exe = find_soffice()
     if not exe:
         die("LibreOffice (soffice) is not installed")
     profile = tempfile.mkdtemp(prefix="lo-profile-")
     try:
         scripts = os.path.join(profile, "user", "Scripts", "python")
         os.makedirs(scripts)
-        with open(os.path.join(scripts, "posdocx.py"), "w") as fh:
+        with open(os.path.join(scripts, "posdocx.py"), "w", encoding="utf-8") as fh:
             fh.write(MACRO)
         shutil.copyfile(src, out)
-        env = dict(os.environ, SAL_USE_VCLPLUGIN="svp", POS_DOCX_PATH=os.path.abspath(out),
-                   POS_DOCX_ACTION="AcceptAllTrackedChanges" if accept else "RejectAllTrackedChanges")
-        cmd = [exe, "-env:UserInstallation=file://" + profile, "--headless", "--norestore",
+        env = soffice_env(POS_DOCX_PATH=os.path.abspath(out),
+                          POS_DOCX_ACTION="AcceptAllTrackedChanges" if accept else "RejectAllTrackedChanges")
+        cmd = [exe, "-env:UserInstallation=" + profile_url(profile), "--headless", "--norestore",
                "--nologo", "--nolockcheck",
                "vnd.sun.star.script:posdocx.py$accept_all?language=Python&location=user"]
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+            res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             res = None  # soffice sometimes hangs on exit after saving
         done = os.path.exists(out + ".done")

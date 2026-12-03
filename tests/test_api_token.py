@@ -90,7 +90,8 @@ def test_static_files_and_the_oauth_callback_need_no_token(stranger):
 
 
 def test_file_routes_only_serve_folders_the_user_opened(client, project):
-    assert client.get("/fs/file", params={"folder": "/", "path": "etc/passwd"}).status_code == 403
+    root = str(Path("/").resolve())  # `C:\` on Windows, where a bare `/` isn't absolute
+    assert client.get("/fs/file", params={"folder": root, "path": "etc/passwd"}).status_code == 403
     assert client.get("/fs/file", params={"folder": str(project), "path": "a.txt"}).status_code == 403
     folders.remember(str(project))
     assert client.get("/fs/file", params={"folder": str(project), "path": "a.txt"}).json()["content"] == "hi"

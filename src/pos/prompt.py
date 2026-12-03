@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import sys
 
+from pos import winshell
+
 if sys.platform == "win32":
-    _SHELL_LINE = (
-        "The shell is Windows `cmd.exe`, not bash: `dir`, `copy`, `move`, `del`, `type`. "
-        "`cp`, `mv` and `rm` will fail, sometimes silently. When a command is awkward in "
-        "`cmd`, run Python instead."
-    )
+    _SHELL_LINE = winshell.prompt_line()
 else:
     _SHELL_LINE = "The shell is a POSIX shell (bash-compatible): `ls`, `cp`, `mv`, `rm`, `cat` all work normally."
 
@@ -57,6 +55,16 @@ _SKILLS_SECTION = SYSTEM_PROMPT[SYSTEM_PROMPT.index("## Skills"):SYSTEM_PROMPT.i
 
 
 _MAYBE_NETWORK = "there is usually no network (installs and downloads fail; ask the user to run them)"
+_SANDBOXED = (
+    "in a sandbox: only the open folder is writable, the home folder and `.env` files are hidden, and "
+    + _MAYBE_NETWORK
+)
+# Where there is no sandbox (Windows, macOS): said plainly, so the model
+# neither refuses installs that would work nor counts on walls that aren't there.
+_UNSANDBOXED = (
+    "with no sandbox, and the user approves each command before it runs. Stay inside the open folder, "
+    "never read secrets such as `.env` files or keys, and expect network access to work"
+)
 _NO_NETWORK = (
     "it has NO network: package installs and downloads (`uv sync`, `uv add`, `pip install`, `npm install`, `curl`) "
     "always fail. Don't try them or investigate why; tell the user the exact command to run themselves"
@@ -64,11 +72,14 @@ _NO_NETWORK = (
 _WITH_NETWORK = "it has network access, so installs and downloads work"
 
 
-def system_prompt(shell: bool = True, skills: bool = True, network: bool = False) -> str:
+def system_prompt(shell: bool = True, skills: bool = True, network: bool = False, sandboxed: bool = True) -> str:
     """SYSTEM_PROMPT without the parts that describe what this run doesn't
     have: the shell (plan mode offers none) or skills (none listed). Every
     line saved is re-read on every request by a small local model."""
-    text = SYSTEM_PROMPT.replace(_MAYBE_NETWORK, _WITH_NETWORK if network else _NO_NETWORK)
+    text = SYSTEM_PROMPT
+    if not sandboxed:
+        text = text.replace(_SANDBOXED, _UNSANDBOXED)
+    text = text.replace(_MAYBE_NETWORK, _WITH_NETWORK if network else _NO_NETWORK)
     if not skills:
         text = text.replace(_SKILLS_SECTION, "")
     if not shell:

@@ -26,11 +26,17 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 - **Linux:** [bubblewrap](https://github.com/containers/bubblewrap)
   (`bwrap`), for the shell sandbox. Most distributions package it
   (`apt install bubblewrap`, `pacman -S bubblewrap`, `dnf install bubblewrap`).
+- **Windows:** [Git for Windows](https://git-scm.com/download/win)
+  (`winget install Git.Git`). pos runs the agent's commands in its Git Bash,
+  so the bash commands models write just work; without it, PowerShell.
 - **Node.js** — only for the built-in browser connector (Playwright runs with
   `npx`).
 - **Optional, for documents:** LibreOffice (`soffice`) for converting and
   recalculating Office files, poppler (`pdftotext`, `pdftoppm`), pandoc, and
-  tesseract for OCR of scanned PDFs.
+  tesseract for OCR of scanned PDFs. On Windows:
+  `winget install TheDocumentFoundation.LibreOffice JohnMacFarlane.Pandoc UB-Mannheim.TesseractOCR`
+  (pos finds LibreOffice in Program Files, no PATH change needed); for
+  poppler, `scoop install poppler` or `conda install -c conda-forge poppler`.
 
 **Install and run**
 
@@ -40,6 +46,19 @@ uv sync
 cp .env.example .env      # then set up a model, below
 uv run pos                # serves http://127.0.0.1:8000 and opens it
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+git clone https://github.com/Aakashjammula/pos-harness.git; cd pos-harness
+uv sync
+Copy-Item .env.example .env   # then set up a model, below
+uv run pos
+```
+
+`uv run` needs no activated venv. To activate it anyway, PowerShell must be
+allowed to run its script once per session:
+`Set-ExecutionPolicy -Scope Process RemoteSigned; .venv\Scripts\Activate.ps1`.
 
 `uv run pos --port 9000` picks another port; `--no-browser` skips opening one.
 
@@ -235,6 +254,45 @@ Settings: `POS_SHELL_NETWORK=1` gives the sandbox network (turn it off again
 when you don't need it); `POS_REQUIRE_SANDBOX=1` refuses to run commands at
 all if bubblewrap is missing.
 
+### On Windows
+
+Windows has no bubblewrap. Run natively (`uv run pos`), commands run
+unsandboxed and **every shell command asks for your approval**, in every
+mode, Full auto included; the agent is told so, and that it has network.
+
+**For the sandbox, run pos in Docker** ([Docker Desktop](https://www.docker.com/products/docker-desktop/)).
+The image includes bubblewrap, so the agent's commands get the same sandbox
+as on Linux — only your project writable, `.env` files and the API keys
+hidden, no network — and Auto and Full auto work as they do on Linux.
+
+```powershell
+# in .env (Docker reads it from there)
+WORKSPACE=C:/Users/you/projects   # the folder the agent may work in
+POS_DOC_TOOLS=1                   # optional: LibreOffice, poppler, pandoc, tesseract (~600 MB)
+
+docker compose up -d --build      # then open http://127.0.0.1:8000
+```
+
+- The workspace is the only folder the agent can see; it appears in pos as
+  `/workspace`. There's no folder picker in a container: mount a parent
+  folder to switch between projects.
+- LM Studio on your machine is `LMSTUDIO_BASE_URL=http://host.docker.internal:1234/v1`
+  from inside the container, with **Serve on Local Network** turned on in LM
+  Studio. Azure and OpenAI need no change.
+- The compose file turns off Docker's seccomp filter, which blocks the user
+  namespaces bubblewrap needs, and drops every capability in exchange.
+- Not in the image: Node.js, so the built-in browser (Playwright) connector
+  doesn't start.
+
+Running natively:
+
+- **Shell:** Git Bash if Git for Windows is installed, else PowerShell, else
+  `cmd.exe`. `POS_SHELL=bash|powershell|cmd` (or a path to the executable)
+  picks one. The system prompt describes whichever is used.
+- `python` and `python3` both run pos's own Python, with the libraries the
+  skills need; output is UTF-8 throughout.
+- A command that times out is stopped with everything it started.
+
 ## Trace
 
 **Trace** shows a chat as a graph: each model request with tokens in/out,
@@ -258,6 +316,7 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
 | `POS_TITLE_MODEL` | A cheaper model for chat titles |
 | `POS_SHELL_NETWORK`, `POS_REQUIRE_SANDBOX` | Sandbox network and strictness |
+| `POS_SHELL` | Windows only: the agent's shell (`bash`, `powershell`, `cmd`, or a path) |
 
 ## Troubleshooting
 
@@ -273,6 +332,19 @@ pull && uv sync`); skills use pos's own Python inside the sandbox.
 
 **Installs fail inside the agent** — expected: the sandbox has no network.
 Run the command yourself (e.g. `uv add fastapi`), then tell the agent.
+
+**Windows: "running scripts is disabled on this system"** when activating
+the venv — PowerShell's execution policy. Use `uv run pos` (no activation
+needed), or allow it for this window only:
+`Set-ExecutionPolicy -Scope Process RemoteSigned`.
+
+**Windows: the agent's commands fail with bash errors in PowerShell (or the
+reverse)** — install Git for Windows for Git Bash, or set `POS_SHELL` and
+restart pos.
+
+**Windows: "LibreOffice (soffice) is not installed"** although it is — pos
+looks on PATH and in Program Files; for another location, add its `program`
+folder to PATH.
 
 **401 / "sign in" after restarting pos** — refresh the page; for another
 browser use the `?token=` link from the startup log.

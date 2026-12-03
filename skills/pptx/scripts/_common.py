@@ -7,10 +7,27 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
 TMPL_CT = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
 EMU_PER_INCH = 914400
+
+
+def find_soffice():
+    """LibreOffice's soffice: on PATH, else where its installers put it
+    (the Windows installer doesn't add it to PATH)."""
+    for name in ("soffice", "libreoffice"):
+        path = shutil.which(name)
+        if path:
+            return path
+    cands = ["/usr/lib/libreoffice/program/soffice", "/opt/libreoffice/program/soffice",
+             "/Applications/LibreOffice.app/Contents/MacOS/soffice"]
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(var):
+            # soffice.com is the console build: it waits, and passes output through.
+            cands += [os.path.join(os.environ[var], "LibreOffice", "program", exe) for exe in ("soffice.com", "soffice.exe")]
+    return next((c for c in cands if os.path.isfile(c)), None)
 
 
 def die(msg, code=1):
@@ -88,9 +105,9 @@ def is_hidden(slide):
 
 def soffice_convert(src, fmt, outdir, timeout=180):
     """Run headless LibreOffice with a throwaway profile. Returns the output file path."""
-    exe = shutil.which("soffice") or shutil.which("libreoffice")
+    exe = find_soffice()
     if not exe:
-        die("LibreOffice (soffice) not found on PATH")
+        die("LibreOffice (soffice) is not installed")
     src = os.path.abspath(src)
     work = tempfile.mkdtemp(prefix="pptx-skill-")
     try:
@@ -103,12 +120,14 @@ def soffice_convert(src, fmt, outdir, timeout=180):
                 data = _swap_content_type(f.read(), TMPL_CT, PRES_CT)
             with open(feed, "wb") as f:
                 f.write(data)
-        profile = "file://" + os.path.join(work, "profile")
+        profile = Path(work, "profile").resolve().as_uri()  # file:///C:/... on Windows
         cmd = [exe, f"-env:UserInstallation={profile}", "--headless", "--norestore",
                "--nolockcheck", "--convert-to", fmt, "--outdir", os.path.abspath(outdir), feed]
-        env = dict(os.environ, SAL_USE_VCLPLUGIN="svp")
+        env = dict(os.environ)
+        if sys.platform.startswith("linux"):
+            env["SAL_USE_VCLPLUGIN"] = "svp"  # render with no display; Linux builds only
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+            res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             die(f"soffice timed out after {timeout}s (is another LibreOffice stuck? sandbox blocking sockets?)")
         target_ext = fmt.split(":")[0]

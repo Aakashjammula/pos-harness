@@ -123,7 +123,7 @@ def via_pandoc(md, meta, src_dir, out, template):
                "--reference-doc", ref, "--resource-path", src_dir or "."]
         if str(meta.get("toc", "")).lower() in ("true", "yes", "1"):
             cmd.append("--toc")
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=180)
         if res.returncode != 0:
             raise RuntimeError(res.stderr.strip() or "pandoc failed")
         return [l.strip() for l in res.stderr.splitlines() if l.strip()]

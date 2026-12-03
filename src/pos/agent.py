@@ -29,6 +29,7 @@ from pos.guards import GuardMiddleware, is_autorun_path
 from pos.prompt import SYSTEM_PROMPT, system_prompt
 from pos import sandbox
 from pos import skills as skills_mod
+from pos import winshell
 from pos.sandbox import SandboxedShellBackend
 
 # Global skills and memory, shared by every project -- skills/ and memory/
@@ -121,6 +122,33 @@ _SHELL_ENV_ALLOWLIST = (
     "LANG",
     "LC_ALL",
 )
+# What Windows programs expect besides: npm, pip and uv keep their caches
+# and config under APPDATA/LOCALAPPDATA, installers look up Program Files,
+# and Python's own startup reads several of these. None holds a secret.
+_WINDOWS_ENV_ALLOWLIST = (
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "ALLUSERSPROFILE",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "SYSTEMDRIVE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "OS",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PSMODULEPATH",
+    "PUBLIC",
+)
 
 
 def sandbox_read_only_dirs() -> list[str]:
@@ -148,10 +176,15 @@ def skill_runtime_dirs() -> list[str]:
 def _shell_env() -> dict[str, str]:
     """The environment the agent's shell commands run with (no secrets).
     pos's venv comes first on PATH, so `python3` has the skills' libraries."""
-    env = {key: os.environ[key] for key in _SHELL_ENV_ALLOWLIST if key in os.environ}
+    keys = _SHELL_ENV_ALLOWLIST + (_WINDOWS_ENV_ALLOWLIST if winshell.IS_WINDOWS else ())
+    env = {key: os.environ[key] for key in keys if key in os.environ}
     runtime = skill_runtime_dirs()
     if runtime:
-        env["PATH"] = os.pathsep.join([str(Path(runtime[0]) / "bin"), env.get("PATH", "/usr/local/bin:/usr/bin:/bin")])
+        # A venv keeps its programs in Scripts\ on Windows, bin/ elsewhere.
+        scripts = Path(runtime[0]) / ("Scripts" if winshell.IS_WINDOWS else "bin")
+        env["PATH"] = os.pathsep.join([str(scripts), env.get("PATH", "/usr/local/bin:/usr/bin:/bin")])
+    if winshell.IS_WINDOWS:
+        env.update(winshell.shell_env())
     return env
 
 # The file tools FilesystemMiddleware contributes. They aren't passed to
@@ -202,10 +235,21 @@ class RealPathMiddleware(AgentMiddleware):
     def _fix(self, value: Any) -> Any:
         if not isinstance(value, str) or not self.root:
             return value
-        if value.rstrip("/") == self.root:
+        candidate, root = value, self.root
+        if winshell.IS_WINDOWS:
+            # `C:\Users\me\proj\a.py`, `c:/users/me/proj/a.py` and Git Bash's
+            # `/c/Users/me/proj/a.py` all name the same file; Windows paths
+            # ignore case.
+            candidate = candidate.replace("\\", "/")
+            if re.match(r"^/[a-zA-Z]/", candidate):
+                candidate = f"{candidate[1]}:{candidate[2:]}"
+            if not candidate.lower().startswith(root.lower()):
+                return value
+            candidate, root = root + candidate[len(root):], root
+        if candidate.rstrip("/") == root:
             return "/"
-        if value.startswith(self.root + "/"):
-            return value[len(self.root):]
+        if candidate.startswith(root + "/"):
+            return candidate[len(root):]
         return value
 
     def _rewrite(self, request: Any) -> Any:
@@ -285,6 +329,12 @@ _NETWORK_HINT = (
 )
 
 
+def shell_has_network() -> bool:
+    """Whether the agent's commands can reach the network: always when they
+    run unsandboxed (Windows, macOS, no bubblewrap), else only if allowed."""
+    return config.SHELL_NETWORK or not sandbox.status().ok
+
+
 def _network_hint(output: str, network: bool) -> str:
     """The note to add to a shell result that failed for lack of network."""
     return _NETWORK_HINT if not network and _NETWORK_ERROR.search(output or "") else ""
@@ -339,7 +389,7 @@ class NetworkHintMiddleware(AgentMiddleware):
     def _add(self, request: Any, result: Any) -> Any:
         if request.tool_call.get("name") != "execute" or not isinstance(result, ToolMessage):
             return result
-        hint = _network_hint(str(result.content), config.SHELL_NETWORK)
+        hint = _network_hint(str(result.content), shell_has_network())
         return result.model_copy(update={"content": f"{result.content}{hint}"}) if hint else result
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
@@ -862,7 +912,10 @@ def build_agent(
         # The folder's real path, for the shell and for recognising pasted
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
-        system_prompt=system_prompt(shell=permission_mode != "plan", skills=bool(skills), network=config.SHELL_NETWORK)
+        system_prompt=system_prompt(
+            shell=permission_mode != "plan", skills=bool(skills), network=shell_has_network(),
+            sandboxed=sandbox.status().ok,
+        )
         + ("\n\n" + skills_mod.prompt_section(skills) if skills else ""),
         tools=tools,
         middleware=middleware,

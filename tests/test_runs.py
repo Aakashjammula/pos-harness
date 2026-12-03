@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import app as app_mod
 from pos import config, db
+
+
+# Set once the model is answering: a turn first takes a snapshot, which
+# takes longer on Windows (git starts slowly there), so a fixed sleep can
+# leave before the model has said anything.
+ANSWERING = threading.Event()
 
 
 class SlowModel(BaseChatModel):
@@ -30,6 +37,7 @@ class SlowModel(BaseChatModel):
         return self
 
     def _generate(self, messages: list[BaseMessage], stop=None, run_manager=None, **kwargs: Any) -> ChatResult:
+        ANSWERING.set()
         time.sleep(self.delay)
         return ChatResult(generations=[ChatGeneration(message=AIMessage("ok"))])
 
@@ -41,6 +49,7 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(db, "DB_PATH", data / "checkpoint.db")
     monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
     monkeypatch.setattr(config, "build_model", lambda *a, **k: SlowModel())
+    ANSWERING.clear()
     app_mod.app.state.checkpointer = InMemorySaver()
     folder = tmp_path / "project"
     folder.mkdir()
@@ -69,7 +78,11 @@ def test_reply_is_saved_when_the_browser_leaves(setup):
                 pass
 
         reader = asyncio.create_task(browser())
-        await asyncio.sleep(0.3)  # mid-reply: the model is still answering
+        for _ in range(100):  # until the model is answering
+            if ANSWERING.is_set():
+                break
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.1)  # mid-reply: the model is still answering
         reader.cancel()  # what Starlette does when the browser disconnects
         await asyncio.gather(reader, return_exceptions=True)
         for _ in range(50):  # the finished turn is saved in the background

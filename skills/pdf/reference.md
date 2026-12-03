@@ -62,4 +62,4 @@ Skip this whole section if you cannot look at images.
 - 72 points = 1 inch. US Letter = 612x792 pt, A4 = 595x842 pt.
 - Empty text or `(cid:123)` junk = scan or broken font: use `ocr`.
 - Large PDFs: work in `--pages` ranges. Many files: loop in the shell, continue on failure.
-- Installed: pypdf, pdfplumber, reportlab, pandas, poppler, soffice, tesseract. Not PyMuPDF/qpdf.
+- Always there: pypdf, pdfplumber, reportlab, pandas. Not PyMuPDF/qpdf. System tools may be missing (often on Windows): poppler (`pdftoppm`, for render/OCR), LibreOffice (`soffice`, for convert), tesseract (OCR). A script says which is missing; tell the user, don't work around it.
