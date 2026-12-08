@@ -426,6 +426,11 @@ def test_playwright_writes_only_in_its_own_folder_and_blocks_pos(data_dir, monke
     assert "browser_take_screenshot" not in pw.tools
 
 
+def test_browser_keeps_sign_ins_in_the_data_dir(data_dir):
+    pw = next(c for c in mcp.load_configs() if c.name == "playwright")
+    assert pw.env["POS_BROWSER_PROFILE"] == str(data_dir / "browser-profile")
+
+
 def test_server_runs_in_its_cwd(started, tmp_path):
     r = started(fake(cwd=str(tmp_path)))
     assert text(get(r, "cwd").invoke({})) == str(tmp_path)

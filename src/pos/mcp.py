@@ -190,6 +190,9 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
         out = db.DB_DIR / "playwright"
         out.mkdir(parents=True, exist_ok=True)
         b = replace(b, cwd=str(out))
+        # Sign-ins kept across restarts, so scheduled jobs stay logged in.
+        # Inside the data dir, which the agent's commands can't read.
+        b = replace(b, env={**b.env, "POS_BROWSER_PROFILE": str(db.DB_DIR / "browser-profile")})
         if exe := os.environ.get("PLAYWRIGHT_BROWSER_PATH"):
             b = replace(b, env={**b.env, "PLAYWRIGHT_BROWSER_PATH": exe})
     return b

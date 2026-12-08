@@ -1,6 +1,7 @@
 """The browser connector: a real browser the agent can drive.
 
     python -m pos.servers.browser [--headed]
+    python -m pos.servers.browser --login [URL]   # sign in once, by hand
 
 Replaces `npx @playwright/mcp`, keeping its tool names and arguments, with
 Playwright's Python package -- so it needs no Node.js. It uses a browser
@@ -10,12 +11,20 @@ only if it was installed (`playwright install chromium`).
 
 A snapshot is the page's text in reading order, with every control the
 agent can use tagged `[e12 button "Sign in"]`; clicks and typing name a
-control by that ref. Each session starts with no cookies or history, and
-pos's own address can't be opened: a page could otherwise drive pos's UI.
+control by that ref. pos's own address can't be opened: a page could
+otherwise drive pos's UI.
+
+Sign-ins are kept: the browser runs on a profile of its own in pos's data
+folder (POS_BROWSER_PROFILE, set by mcp.py), so cookies survive restarts
+and a scheduled job stays logged in. `--login` opens that profile in a
+window to sign in by hand; it needs the agent's browser closed first, as
+Chromium lets one process at a time use a profile. While the profile is
+taken, the agent's browser starts with a fresh one instead.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -30,7 +39,10 @@ from mcp.server.fastmcp import FastMCP
 # model's whole window may be 32K). After a click or typing, less: see `brief`.
 MAX_CHARS = 8_000
 BRIEF_TEXT_CHARS = 1_500
+# Controls listed after an action: a menu-heavy page has hundreds.
+BRIEF_CONTROLS_CHARS = 3_000
 TIMEOUT_MS = 10_000
+PROFILE_ENV = "POS_BROWSER_PROFILE"
 
 # Tags each visible control with data-pos-ref and returns the page as text.
 _SNAPSHOT_JS = r"""
@@ -105,12 +117,26 @@ def find_browser() -> dict[str, Any]:
     return {}
 
 
+def profile_dir() -> Path | None:
+    """The browser profile to keep sign-ins in, or None for none."""
+    path = os.environ.get(PROFILE_ENV, "").strip()
+    return Path(path) if path else None
+
+
+def default_profile_dir() -> Path:
+    """The profile pos's browser uses: POS_BROWSER_PROFILE, else the data folder's."""
+    from pos import db
+
+    return profile_dir() or Path(db.DB_DIR) / "browser-profile"
+
+
 class Browser:
     """One browser, started on the first call and kept for the session."""
 
-    def __init__(self, headed: bool, blocked: set[tuple[str, int]]) -> None:
+    def __init__(self, headed: bool, blocked: set[tuple[str, int]], profile: Path | None = None) -> None:
         self.headed = headed
         self.blocked = blocked
+        self.profile = profile
         self._pw: Any = None
         self._browser: Any = None
         self._context: Any = None
@@ -127,7 +153,10 @@ class Browser:
 
             self._pw = await async_playwright().start()
             try:
-                self._browser = await self._pw.chromium.launch(headless=not self.headed, **find_browser())
+                self._context = await self._open_profile()
+                if self._context is None:
+                    self._browser = await self._pw.chromium.launch(headless=not self.headed, **find_browser())
+                    self._context = await self._browser.new_context()
             except Exception as e:  # noqa: BLE001 -- any launch failure gets the same advice
                 await self._pw.stop()
                 self._pw = None
@@ -135,11 +164,24 @@ class Browser:
                     "No browser could be started. Install Chrome, Chromium or Edge, set PLAYWRIGHT_BROWSER_PATH, "
                     f"or run `uv run playwright install chromium`. ({str(e).splitlines()[0]})"
                 ) from None
-            self._context = await self._browser.new_context()
             await self._context.route("**/*", self._guard)
         pages = self._context.pages
         self.page = pages[-1] if pages else await self._context.new_page()
         return self.page
+
+    async def _open_profile(self) -> Any:
+        """A context on the saved profile, or None to use a fresh one."""
+        if self.profile is None:
+            return None
+        try:
+            self.profile.mkdir(parents=True, exist_ok=True)
+            return await self._pw.chromium.launch_persistent_context(
+                str(self.profile), headless=not self.headed, **find_browser()
+            )
+        except Exception as e:  # noqa: BLE001 -- in use (--login is open), or unreadable
+            print(f"pos browser: saved profile unavailable, using a fresh one ({str(e).splitlines()[0]})",
+                  file=sys.stderr)
+            return None
 
     async def _guard(self, route: Any) -> None:
         parts = urlsplit(route.request.url)
@@ -182,8 +224,8 @@ class Browser:
         parts = [f"Page URL: {page.url}", f"Page title: {await page.title()}", "", start]
         controls = "\n".join(_CONTROL.findall(text))
         if controls:
-            if len(controls) > MAX_CHARS:
-                controls = controls[:MAX_CHARS] + "\n[Truncated.]"
+            if len(controls) > BRIEF_CONTROLS_CHARS:
+                controls = controls[:BRIEF_CONTROLS_CHARS].rsplit("\n", 1)[0] + "\n[More controls: see browser_snapshot.]"
             parts += ["", "Controls:", controls]
         parts += ["", "(Short view: call browser_snapshot for the full page.)"]
         return "\n".join(parts)
@@ -210,7 +252,7 @@ def _blocked_origins() -> set[tuple[str, int]]:
 
 def browser_server(headed: bool = False) -> FastMCP:
     server = FastMCP("playwright")
-    b = Browser(headed, _blocked_origins())
+    b = Browser(headed, _blocked_origins(), profile_dir())
 
     async def after(action: str) -> str:
         return f"{action}\n\n{await b.brief()}"
@@ -300,8 +342,34 @@ def browser_server(headed: bool = False) -> FastMCP:
     return server
 
 
+async def login(url: str = "about:blank", profile: Path | None = None) -> None:
+    """Opens the saved profile in a window; returns when it is closed."""
+    from playwright.async_api import async_playwright
+
+    profile = profile or default_profile_dir()
+    profile.mkdir(parents=True, exist_ok=True)
+    async with async_playwright() as pw:
+        try:
+            context = await pw.chromium.launch_persistent_context(str(profile), headless=False, **find_browser())
+        except Exception as e:  # noqa: BLE001
+            sys.exit(f"Could not open the browser profile {profile} (is pos's browser still open? "
+                     f"Ask the agent to close it, or stop pos): {str(e).splitlines()[0]}")
+        closed = asyncio.Event()
+        context.on("close", lambda *_: closed.set())
+        page = context.pages[0] if context.pages else await context.new_page()
+        if url != "about:blank":
+            await page.goto(url)
+        print(f"Sign in, then close the window. Profile: {profile}")
+        await closed.wait()
+
+
 def main() -> None:
-    browser_server(headed="--headed" in sys.argv[1:]).run("stdio")
+    args = sys.argv[1:]
+    if "--login" in args:
+        rest = [a for a in args if not a.startswith("--")]
+        asyncio.run(login(rest[0] if rest else "about:blank"))
+        return
+    browser_server(headed="--headed" in args).run("stdio")
 
 
 if __name__ == "__main__":
