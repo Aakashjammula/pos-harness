@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from pos import files, folders, fs
+from pos import config, files, folders, fs
 from pos.guards import is_secret_name
 
 router = APIRouter()
@@ -40,6 +40,74 @@ def pick_folder():
         ) from e
     if path:
         folders.remember(path)
+    return {"path": path}
+
+
+# Where pos has no desktop (Docker, a server), the UI browses for a folder
+# through these instead of /fs/pick's dialog -- only under DEFAULT_ROOT_DIR
+# (POS_ROOT_DIR, e.g. the container's mounted folder), never the whole disk.
+
+
+def _chooser_root() -> Path:
+    return Path(config.DEFAULT_ROOT_DIR).resolve()
+
+
+def _inside_chooser_root(path: str | None) -> Path:
+    """`path` (default: the root), resolved; a 403 outside the root, a 404 if
+    it is not a folder. Resolved first, so `..` and links can't climb out."""
+    root = _chooser_root()
+    if not path:
+        return root
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        raise HTTPException(status_code=400, detail="Give an absolute path.")
+    try:
+        target = candidate.resolve()
+    except (OSError, RuntimeError) as e:
+        raise HTTPException(status_code=404, detail="No such folder.") from e
+    if target != root and root not in target.parents:
+        raise HTTPException(status_code=403, detail=f"Only folders inside {root} can be opened.")
+    if not target.is_dir():
+        raise HTTPException(status_code=404, detail="No such folder.")
+    return target
+
+
+@router.get("/fs/folders")
+def list_folders(path: str | None = None):
+    """The subfolders of `path` (default: the root), for the folder chooser."""
+    root = _chooser_root()
+    target = _inside_chooser_root(path)
+    found = []
+    try:
+        for entry in target.iterdir():
+            if entry.name.startswith(".") or entry.name in files.HEAVY_DIRS:
+                continue
+            try:
+                # A link that leads out of the root is left out, not followed.
+                if entry.is_dir() and (entry.resolve() == root or root in entry.resolve().parents):
+                    found.append({"name": entry.name, "path": str(entry)})
+            except OSError:
+                continue  # unreadable, or a broken link
+    except OSError as e:
+        raise HTTPException(status_code=403, detail="That folder can't be read.") from e
+    found.sort(key=lambda f: f["name"].lower())
+    return {
+        "root": str(root),
+        "path": str(target),
+        "parent": None if target == root else str(target.parent),
+        "folders": found,
+    }
+
+
+class ChooseBody(BaseModel):
+    path: str
+
+
+@router.post("/fs/choose")
+def choose_folder(body: ChooseBody):
+    """Opens a folder picked in the chooser -- as /fs/pick does for the dialog's."""
+    path = str(_inside_chooser_root(body.path))
+    folders.remember(path)
     return {"path": path}
 
 

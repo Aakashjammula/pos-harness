@@ -64,3 +64,31 @@ def test_lmstudio_requests_have_no_cache_key(tmp_path, monkeypatch: pytest.Monke
     monkeypatch.setattr(config, "build_model", lambda spec, **k: built.setdefault("m", real(spec, **k)))
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", cache_key="thread-1")
     assert "prompt_cache_key" not in built["m"]._get_request_payload([HumanMessage("hi")])
+
+
+def test_azure_requests_carry_the_chat_as_cache_key(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Azure goes through the same Responses API, which takes the field."""
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import agent
+
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.invalid")
+    monkeypatch.setenv("OPENAI_API_VERSION", "2025-04-01-preview")
+    built = {}
+    real = config.build_model
+    monkeypatch.setattr(config, "build_model", lambda spec, **k: built.setdefault("m", real(spec, **k)))
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="azure_openai:dep", cache_key="thread-1")
+    assert built["m"]._get_request_payload([HumanMessage("hi")])["prompt_cache_key"] == "thread-1"
+
+
+def test_lmstudio_caps_output_and_calls_one_tool_at_a_time(monkeypatch: pytest.MonkeyPatch):
+    from langchain_core.messages import HumanMessage
+
+    monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
+    payload = config.build_model("lmstudio:x")._get_request_payload([HumanMessage("hi")])
+    assert payload["max_output_tokens"] == 8192 and payload["parallel_tool_calls"] is False
+    # A caller's own limit wins (titles ask for a few tokens).
+    titles = config.build_model("lmstudio:x", max_tokens=30)._get_request_payload([HumanMessage("hi")])
+    assert titles["max_output_tokens"] == 30

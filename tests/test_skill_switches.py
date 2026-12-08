@@ -69,3 +69,27 @@ def test_skill_switches_merge_so_quick_toggles_all_stick(skills_dir):
     mcp.save_settings({"skills": {"a": False}})
     mcp.save_settings({"skills": {"b": True}})  # sent before the first reply came back
     assert mcp.load_settings()["skills"] == {"a": False, "b": True}
+
+
+def test_how_to_work_skills_are_off_until_switched_on(skills_dir):
+    _skill(skills_dir, "brainstorming")
+    _skill(skills_dir, "writing-plans")
+    mcp.save_settings({"skills": {"writing-plans": True}})  # the user's choice wins
+    s = _by_name()
+    assert s["brainstorming"]["default_on"] is False and s["brainstorming"]["enabled"] is False
+    assert s["writing-plans"]["enabled"] is True
+
+
+def test_listed_descriptions_are_short_and_skills_say_how_to_use_them():
+    long = {"name": "x", "description": "word " * 60}
+    text = skills_mod.prompt_section([long, {"name": "y", "description": "short one"}])
+    line = next(l for l in text.splitlines() if l.startswith("- x:"))
+    assert len(line) <= len("- x: ") + 100 and line.endswith("…")
+    assert "- y: short one" in text
+    assert "call `skill(name)`" in text and "scripts" in text
+
+
+def test_a_skills_file_is_cut_at_the_given_size(skills_dir):
+    (skills_dir / "a" / "SKILL.md").write_text("x" * 20_000)
+    tool = skills_mod.make_skill_tool(skills_dir, max_chars=12_000)
+    assert tool.invoke({"name": "a"}).startswith("x" * 12_000 + "\n\nSkill folder:")

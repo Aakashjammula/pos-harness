@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 import pytest
@@ -61,9 +62,14 @@ def test_system_prompt_is_identical_up_to_the_folder_across_folders(tmp_path):
     assert a.resolve().as_posix() not in head_a
 
 
-def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch: pytest.MonkeyPatch):
+@pytest.mark.parametrize("window, result_tokens, shell_chars", [(None, 6000, 30_000), (32_768, 2000, 8000)])
+def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch: pytest.MonkeyPatch,
+                                                          window, result_tokens, shell_chars):
+    from pos import pricing
+
     seen = {}
-    real_fs, real_shell = agent.FilesystemMiddleware, agent.SandboxedShellBackend
+    real_fs, real_shell = agent._FilesystemMiddleware, agent.SandboxedShellBackend
+    real_plan = pricing.plan_for
 
     def fs(*a, **k):
         seen["fs"] = k
@@ -73,11 +79,13 @@ def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch:
         seen["shell"] = k
         return real_shell(*a, **k)
 
-    monkeypatch.setattr(agent, "FilesystemMiddleware", fs)
+    monkeypatch.setattr(agent, "_FilesystemMiddleware", fs)
     monkeypatch.setattr(agent, "SandboxedShellBackend", shell)
+    monkeypatch.setattr(pricing, "plan_for",
+                        lambda spec, reported=None: dataclasses.replace(real_plan(spec, reported), context_window=window))
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
-    assert seen["fs"]["tool_token_limit_before_evict"] == 6000
-    assert seen["shell"]["max_output_bytes"] == 30_000
+    assert seen["fs"]["tool_token_limit_before_evict"] == result_tokens
+    assert seen["shell"]["max_output_bytes"] == shell_chars
 
 
 def test_guard_runs_right_after_path_rewriting(tmp_path, monkeypatch: pytest.MonkeyPatch):
@@ -109,3 +117,45 @@ def test_long_chats_are_summarized_before_the_window_fills(tmp_path, monkeypatch
     last = Recorder.seen[-1]
     notes = [m for m in last if m.type == "human" and str(m.content).startswith("note ")]
     assert len(notes) < 6  # older notes were replaced by the summary
+
+
+def test_one_skills_section_in_the_prompt(tmp_path):
+    text = system_text(tmp_path)
+    if "## Skills" in text:
+        assert text.count("## Skills") == 1 and "reference material" not in text
+
+
+def test_connectors_are_described_only_when_on():
+    from pos import prompt
+
+    assert "mcp__" not in prompt.system_prompt()
+    both = prompt.system_prompt(connectors={"tavily", "searxng", "playwright"})
+    assert "`mcp__searxng__*` and `mcp__tavily__*` are **search tools**" in both
+    assert "`mcp__playwright__*` drive a real browser" in both and "untrusted" in both
+    # The same set gives the same text, whatever order it came in.
+    assert both == prompt.system_prompt(connectors=["playwright", "searxng", "tavily"])
+    browser_only = prompt.system_prompt(connectors={"playwright"})
+    assert "search tools" not in browser_only and "prefer plain search" not in browser_only
+    # A user's server that reuses a built-in's name isn't described as it.
+    assert "search tools" not in prompt.system_prompt(connectors={"searxng"}, builtin=set())
+
+
+@pytest.mark.parametrize("window, summarize_at", [(32_768, 0.5), (200_000, 0.65)])
+def test_old_tool_results_are_cleared_before_summarizing(tmp_path, monkeypatch: pytest.MonkeyPatch,
+                                                         window, summarize_at):
+    from langchain.agents.middleware import ContextEditingMiddleware, SummarizationMiddleware
+
+    from pos import pricing
+
+    real_plan = pricing.plan_for
+    monkeypatch.setattr(pricing, "plan_for",
+                        lambda spec, reported=None: dataclasses.replace(real_plan(spec, reported), context_window=window))
+    seen = {}
+    real = agent.create_agent
+    monkeypatch.setattr(agent, "create_agent", lambda *a, **k: seen.update(k) or real(*a, **k))
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
+    summary = next(m for m in seen["middleware"] if isinstance(m, SummarizationMiddleware))
+    assert summary.trigger == ("tokens", int(window * summarize_at))
+    edit = next(m for m in seen["middleware"] if isinstance(m, ContextEditingMiddleware)).edits[0]
+    assert (edit.trigger, edit.clear_at_least, edit.keep) == (int(window * 0.4), int(window * 0.2), 3)
+    assert "skill" in edit.exclude_tools

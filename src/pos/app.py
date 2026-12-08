@@ -566,7 +566,9 @@ async def chat_stream(body: ChatBody):
                 yield _sse("error", {"message": e.message, "code": e.code})
                 return
             model_spec = body.model or config.MODEL_NAME
-            if body.images and not (await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))).vision:
+            # Once per turn: for LM Studio it is a request to the server.
+            model_info = await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))
+            if body.images and not model_info.vision:
                 yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
                 return
             # Approving a plan picks the mode the build runs in.
@@ -592,13 +594,13 @@ async def chat_stream(body: ChatBody):
                     cache_key=thread_id,
                     always_allow=always_allowed,
                     permission_mode=permission_mode,
-                    vision=(await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))).vision,
+                    vision=model_info.vision,
                     # Only a level this model has, in its provider's words; a
                     # model without thinking, or a level saved under another
                     # model, gets nothing and so its own default.
                     reasoning_effort=models_mod.effort_to_send(
                         config.split_model(model_spec)[0],
-                        await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec)),
+                        model_info,
                         body.reasoning_effort,
                     ),
                 )

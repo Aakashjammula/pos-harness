@@ -20,7 +20,9 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 TIMEOUT = 20.0
-MAX_CHARS = 20_000
+# Characters of a page per call (about 2,000 tokens): a small local model's
+# whole window may be 32K. Longer pages are read on with startChar.
+MAX_CHARS = 8_000
 _UA = "Mozilla/5.0 (compatible; pos-harness)"
 
 
@@ -127,6 +129,8 @@ def _blocked(url: str) -> str | None:
 
 async def read_url(url: str, start_char: int = 0, max_length: int = MAX_CHARS) -> str:
     """A page's text, or a one-line error."""
+    # The model may ask for more, but gets no more than MAX_CHARS per call.
+    max_length = max(1, min(max_length, MAX_CHARS))
     if why := _blocked(url):
         return f"Error: {why}."
     try:
@@ -236,7 +240,9 @@ def tavily_server() -> FastMCP:
             if isinstance(data, str):
                 return data
             for x in data.get("results", []):
-                parts.append(f"# {x.get('url', '')}\n\n{(x.get('raw_content') or '')[:MAX_CHARS]}")
+                raw = x.get("raw_content") or ""
+                more = f"\n\n[Truncated: {len(raw)} characters in all.]" if len(raw) > MAX_CHARS else ""
+                parts.append(f"# {x.get('url', '')}\n\n{raw[:MAX_CHARS]}{more}")
             for x in data.get("failed_results", []):
                 parts.append(f"Error: {x.get('url', '')}: {x.get('error', 'failed')}")
         return "\n\n".join(parts) or "Nothing to read."

@@ -110,8 +110,25 @@ def test_plan_middleware_only_in_plan_mode(tmp_path):
     from pos import agent
 
     names = lambda mode: [type(m).__name__ for m in agent._plan_middleware(mode, str(tmp_path), "t", {})]
-    assert names("plan") == ["PlanModeMiddleware", "DesignDocsMiddleware", "PlanPromptMiddleware"]
+    assert names("plan") == ["PlanModeMiddleware", "DesignDocsMiddleware"]
     assert names("manual") == ["DesignDocsMiddleware"]
+    assert [type(m).__name__ for m in agent._plan_prompt_middleware("plan", str(tmp_path), "t")] == ["PlanPromptMiddleware"]
+    assert agent._plan_prompt_middleware("manual", str(tmp_path), "t") == []
+
+
+def test_plan_prompt_sits_just_before_the_folder_block(tmp_path, monkeypatch):
+    """Its doc lines change between turns: only the folder block may follow it."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import agent
+
+    seen = {}
+    real = agent.create_agent
+    monkeypatch.setattr(agent, "create_agent", lambda *a, **k: seen.update(k) or real(*a, **k))
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", thread_id="t",
+                      permission_mode="plan")
+    kinds = [type(m).__name__ for m in seen["middleware"]]
+    assert kinds[-2:] == ["PlanPromptMiddleware", "FolderMiddleware"]
 
 
 # -- Task 3: the plan prompt, templates and submit_plan ---------------------------

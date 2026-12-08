@@ -17,6 +17,7 @@ pos's own address can't be opened: a page could otherwise drive pos's UI.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -25,7 +26,10 @@ from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP
 
-MAX_CHARS = 25_000
+# Characters of page text per snapshot (about 2,000 tokens; a small local
+# model's whole window may be 32K). After a click or typing, less: see `brief`.
+MAX_CHARS = 8_000
+BRIEF_TEXT_CHARS = 1_500
 TIMEOUT_MS = 10_000
 
 # Tags each visible control with data-pos-ref and returns the page as text.
@@ -156,15 +160,33 @@ class Browser:
             await self._pw.stop()
         self._pw = self._browser = self._context = self.page = None
 
-    async def snapshot(self) -> str:
+    async def _read(self) -> tuple[Any, str]:
         page = await self.ensure()
         try:
-            text = await page.evaluate(_SNAPSHOT_JS)
+            return page, await page.evaluate(_SNAPSHOT_JS)
         except Exception as e:  # noqa: BLE001 -- e.g. navigating mid-snapshot
-            text = f"(could not read the page: {str(e).splitlines()[0]})"
+            return page, f"(could not read the page: {str(e).splitlines()[0]})"
+
+    async def snapshot(self) -> str:
+        page, text = await self._read()
         if len(text) > MAX_CHARS:
             text = text[:MAX_CHARS] + "\n[Truncated.]"
         return f"Page URL: {page.url}\nPage title: {await page.title()}\n\n{text}"
+
+    async def brief(self) -> str:
+        """The page after an action, short: the start of its text and its
+        controls. The whole page after every click filled a small model's
+        context with copies of the same page."""
+        page, text = await self._read()
+        start = text[:BRIEF_TEXT_CHARS] + ("…" if len(text) > BRIEF_TEXT_CHARS else "")
+        parts = [f"Page URL: {page.url}", f"Page title: {await page.title()}", "", start]
+        controls = "\n".join(_CONTROL.findall(text))
+        if controls:
+            if len(controls) > MAX_CHARS:
+                controls = controls[:MAX_CHARS] + "\n[Truncated.]"
+            parts += ["", "Controls:", controls]
+        parts += ["", "(Short view: call browser_snapshot for the full page.)"]
+        return "\n".join(parts)
 
     async def control(self, ref: str) -> Any:
         page = await self.ensure()
@@ -172,6 +194,10 @@ class Browser:
         if await loc.count() == 0:
             raise ValueError(f"No control {ref} on the page; take a new browser_snapshot.")
         return loc.first
+
+
+# A control as the snapshot tags it: [e12 button "Sign in"], maybe with a value.
+_CONTROL = re.compile(r'\[e\d+ [a-z]+ "[^\n]*?\]')
 
 
 def _blocked_origins() -> set[tuple[str, int]]:
@@ -187,7 +213,7 @@ def browser_server(headed: bool = False) -> FastMCP:
     b = Browser(headed, _blocked_origins())
 
     async def after(action: str) -> str:
-        return f"{action}\n\n{await b.snapshot()}"
+        return f"{action}\n\n{await b.brief()}"
 
     @server.tool()
     async def browser_navigate(url: str) -> str:

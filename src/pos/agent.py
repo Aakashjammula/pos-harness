@@ -18,7 +18,13 @@ from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, HumanInTheLoopMiddleware, SummarizationMiddleware
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ClearToolUsesEdit,
+    ContextEditingMiddleware,
+    HumanInTheLoopMiddleware,
+    SummarizationMiddleware,
+)
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
@@ -199,9 +205,21 @@ FILESYSTEM_TOOLS = ("ls", "read_file", "write_file", "edit_file", "delete", "glo
 # with a ~64K window, one such result is a third of the context. Bigger
 # results are saved to a file the model can page through instead.
 TOOL_RESULT_TOKEN_LIMIT = 6000
+# Below this window (a 4B model loaded at 32K, say) everything is tighter.
+SMALL_WINDOW = 64_000
+SMALL_TOOL_RESULT_TOKEN_LIMIT = 2000  # about 8,000 characters
 # Summarize the chat when its messages reach this share of the model's
 # context window, keeping about this much of the most recent history as is.
 SUMMARIZE_AT = 0.65
+SMALL_SUMMARIZE_AT = 0.5
+# Before that, old tool results (file reads, pages, command output) are
+# blanked in what is sent -- the model has already used them. At most in
+# rare batches of a fifth of the window, so the cached prefix stays the
+# same for many turns in between; the last few results are always kept.
+CLEAR_TOOL_RESULTS_AT = 0.4
+CLEAR_AT_LEAST = 0.2
+KEEP_TOOL_RESULTS = 3
+_CLEARED = "[Old tool result cleared to save context. Run the tool again if you need it.]"
 # Tools that run only after the user approves (each time, or always in a chat).
 # File writes and edits don't ask: they stay inside the folder -- except for
 # files that run later outside the sandbox (git hooks, .envrc...) or steer
@@ -338,6 +356,18 @@ def shell_has_network() -> bool:
 def _network_hint(output: str, network: bool) -> str:
     """The note to add to a shell result that failed for lack of network."""
     return _NETWORK_HINT if not network and _NETWORK_ERROR.search(output or "") else ""
+
+
+def _result_token_limit(context_window: int | None) -> int:
+    """Tokens one tool result may add before it goes to a file instead."""
+    if context_window and context_window < SMALL_WINDOW:
+        return SMALL_TOOL_RESULT_TOKEN_LIMIT
+    return TOOL_RESULT_TOKEN_LIMIT
+
+
+def _summarize_at(context_window: int) -> float:
+    """A small window is summarized sooner: its fixed prompt is a bigger share."""
+    return SMALL_SUMMARIZE_AT if context_window < SMALL_WINDOW else SUMMARIZE_AT
 
 
 def _shell_limit(context_window: int | None) -> int:
@@ -612,11 +642,39 @@ def _frontmatter(text: str) -> dict[str, str]:
     return fields
 
 
+# Read once per change: every build lists the skills, and each SKILL.md
+# would otherwise be read again on every chat turn.
+_FRONTMATTER: dict[Path, tuple[int, dict[str, str]]] = {}
+
+
+def _skill_frontmatter(skill_md: Path) -> dict[str, str]:
+    """`_frontmatter` of a SKILL.md, cached until the file changes."""
+    try:
+        mtime = skill_md.stat().st_mtime_ns
+        cached = _FRONTMATTER.get(skill_md)
+        if cached is None or cached[0] != mtime:
+            cached = (mtime, _frontmatter(skill_md.read_text(encoding="utf-8", errors="replace")))
+            _FRONTMATTER[skill_md] = cached
+        return cached[1]
+    except OSError:
+        return {}
+
+
+# How to work rather than what to do: useful when asked for, but on in every
+# chat they cost a small model ~150 tokens of descriptions and pull it into
+# long rituals. Off unless switched on in Settings → Skills.
+DEFAULT_OFF_SKILLS = frozenset({
+    "brainstorming", "systematic-debugging", "test-driven-development", "verification-before-completion",
+    "writing-plans",
+})
+
+
 def available_skills() -> list[dict]:
     """The global skills, switched on or off.
 
-    A skill is on unless its frontmatter says `default: off`; the user's
-    choices in Settings → Skills (settings "skills": {name: bool}) win.
+    A skill is on unless its frontmatter says `default: off` or it is in
+    DEFAULT_OFF_SKILLS; the user's choices in Settings → Skills (settings
+    "skills": {name: bool}) win.
 
     Returns:
         One dict per skill, sorted by name: `name`, `description`,
@@ -634,11 +692,8 @@ def available_skills() -> list[dict]:
         skill_md = path / "SKILL.md"
         if not path.is_dir() or not skill_md.is_file():
             continue
-        try:
-            front = _frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            front = {}
-        default_on = front.get("default", "on").lower() not in {"off", "false", "no"}
+        front = _skill_frontmatter(skill_md)
+        default_on = front.get("default", "on").lower() not in {"off", "false", "no"} and path.name not in DEFAULT_OFF_SKILLS
         skills.append({
             "name": path.name,
             "description": front.get("description", "")[:300],
@@ -722,7 +777,8 @@ def _open_feature(thread_id: str) -> bool:
 
 
 def _plan_middleware(mode: str, folder: str, thread_id: str | None, mcp_read_only: dict[str, bool]) -> list:
-    """Plan mode's gate (plan mode only) and the private design docs (always)."""
+    """Plan mode's gate (plan mode only) and the private design docs (always).
+    Plan mode's prompt is separate: see `_plan_prompt_middleware`."""
     from pos import plan_mode
 
     if not thread_id:
@@ -731,9 +787,35 @@ def _plan_middleware(mode: str, folder: str, thread_id: str | None, mcp_read_onl
     if mode == "plan":
         found.append(plan_mode.PlanModeMiddleware(folder, thread_id, is_read_only=lambda name: mcp_read_only.get(name, False)))
     found.append(plan_mode.DesignDocsMiddleware(folder, thread_id))
-    if mode == "plan":
-        found.append(plan_mode.PlanPromptMiddleware(folder, thread_id))
     return found
+
+
+def _plan_prompt_middleware(mode: str, folder: str, thread_id: str | None) -> list:
+    """Plan mode's prompt block. Its doc lines change between turns, so it
+    goes near the end of the system prompt, beside the folder block --
+    earlier, every change would void the cache for all that follows it."""
+    from pos import plan_mode
+
+    return [plan_mode.PlanPromptMiddleware(folder, thread_id)] if mode == "plan" and thread_id else []
+
+
+class _FilesystemMiddleware(FilesystemMiddleware):
+    """deepagents' file tools, minus moving a skill's instructions to a file.
+
+    Big tool results are saved to a file with only a preview left inline;
+    for a skill that would hide the very instructions it was loaded for.
+    skills.py caps those itself.
+    """
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        if request.tool_call.get("name") == "skill":
+            return handler(request)
+        return super().wrap_tool_call(request, handler)
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        if request.tool_call.get("name") == "skill":
+            return await handler(request)
+        return await super().awrap_tool_call(request, handler)
 
 
 def build_agent(
@@ -785,14 +867,16 @@ def build_agent(
         # reaches the request (checked against LM Studio).
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
         # OpenAI routes requests with the same key to the same cache, so a
-        # chat keeps hitting its own cached prefix. (Not Azure: whether it
-        # accepts the field depends on the API version.)
+        # chat keeps hitting its own cached prefix. Azure too: it goes through
+        # the same Responses API (/openai/responses), which takes the field.
         **(
             {"model_kwargs": {"prompt_cache_key": cache_key}}
-            if cache_key and config.split_model(model_name or config.MODEL_NAME)[0] == "openai"
+            if cache_key and config.split_model(model_name or config.MODEL_NAME)[0] in ("openai", "azure_openai")
             else {}
         ),
     )
+    # Looked up once per build: everything below is sized from it.
+    window = pricing.plan_for(model_name or config.MODEL_NAME).context_window
 
     # The project folder stays sandboxed (virtual_mode), and the global
     # skills folder is mounted at /skills/ rather than being copied into
@@ -808,7 +892,7 @@ def build_agent(
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
-        max_output_bytes=_shell_limit(pricing.plan_for(model_name or config.MODEL_NAME).context_window),
+        max_output_bytes=_shell_limit(window),
         network=config.SHELL_NETWORK,
         # So a skill's scripts can run; the sandbox hides the home folder,
         # and the skills sit inside it. The global memory too: read-only even
@@ -827,19 +911,21 @@ def build_agent(
     # with no result, and every provider rejects the whole thread after
     # that. This answers each such call with "cancelled" before the turn.
     folder = root_dir or config.DEFAULT_ROOT_DIR
+    # One reading of the connectors for the tool list, the approvals and the prompt.
+    mcp_tools, mcp_read_only = mcp.registry.snapshot()
     middleware = [
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
         # Plan mode's gate and private design docs, on the rewritten tool paths.
-        *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp.registry.snapshot()[1]),
+        *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder),
         NetworkHintMiddleware(),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
-        FilesystemMiddleware(
+        _FilesystemMiddleware(
             backend=_FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH),
-            tool_token_limit_before_evict=TOOL_RESULT_TOKEN_LIMIT,
+            tool_token_limit_before_evict=_result_token_limit(window),
             custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,
             tools=PLAN_FS_TOOLS if permission_mode == "plan" else None,
         ),
@@ -854,8 +940,6 @@ def build_agent(
     allowed = always_allow if always_allow is not None else set()
     # Servers pos ships -- not a user entry in mcp.json that reuses a name.
     builtin_servers = mcp.registry.builtin_servers()
-    # One reading of the connectors for both the tool list and the approvals.
-    mcp_tools, mcp_read_only = mcp.registry.snapshot()
     if permission_mode == "plan":
         # Plan mode refuses the rest anyway; their descriptions would only
         # crowd a small model's context.
@@ -874,18 +958,34 @@ def build_agent(
     # Long chats would otherwise grow until the model's window overflows and
     # every request fails. Near the limit, older messages are replaced by a
     # summary (one extra model call, and one cache miss, each time).
-    window = pricing.plan_for(model_name or config.MODEL_NAME).context_window
     if window:
         middleware.append(
             SummarizationMiddleware(
                 model,
-                trigger=("tokens", int(window * SUMMARIZE_AT)),
+                trigger=("tokens", int(window * _summarize_at(window))),
                 keep=("tokens", int(window * KEEP_AFTER_SUMMARY)),
             )
         )
-    # Last, so the folder -- the only part that varies -- ends the system prompt.
+        # Old tool results go first, in what is sent only (the chat keeps
+        # them): rarely, and in batches, so the cached prefix holds between.
+        middleware.append(
+            ContextEditingMiddleware(
+                edits=[
+                    ClearToolUsesEdit(
+                        trigger=int(window * CLEAR_TOOL_RESULTS_AT),
+                        clear_at_least=int(window * CLEAR_AT_LEAST),
+                        keep=KEEP_TOOL_RESULTS,
+                        # A skill's instructions apply for the whole task.
+                        exclude_tools=("skill",),
+                        placeholder=_CLEARED,
+                    )
+                ]
+            )
+        )
     # Outside FolderMiddleware, so a retried request still names the folder.
     middleware.append(EmptyReplyMiddleware())
+    middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))
+    # Last, so the folder -- the only part that varies -- ends the system prompt.
     middleware.append(FolderMiddleware(folder))
 
     # Plan mode carries its own doc templates; the skills list would only
@@ -895,7 +995,10 @@ def build_agent(
     # Sorted by name inside the registry, so two builds list the same tools.
     tools.extend(mcp_tools)
     if skills:
-        tools.append(skills_mod.make_skill_tool(skill_dirs(), lambda: {s["name"] for s in enabled_skills()}))
+        tools.append(skills_mod.make_skill_tool(
+            skill_dirs(), lambda: {s["name"] for s in enabled_skills()},
+            max_chars=skills_mod.SMALL_MAX_FILE_CHARS if window and window < SMALL_WINDOW else skills_mod.MAX_FILE_CHARS,
+        ))
     # In plan mode, and while a feature is open: the plan card's answer
     # resumes submit_plan, possibly in the mode the user switched to.
     plan_thread = thread_id or cache_key
@@ -913,8 +1016,10 @@ def build_agent(
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
         system_prompt=system_prompt(
-            shell=permission_mode != "plan", skills=bool(skills), network=shell_has_network(),
-            sandboxed=sandbox.status().ok,
+            shell=permission_mode != "plan", network=shell_has_network(), sandboxed=sandbox.status().ok,
+            # The connectors this chat is offered (plan mode: read-only ones).
+            connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},
+            builtin=builtin_servers,
         )
         + ("\n\n" + skills_mod.prompt_section(skills) if skills else ""),
         tools=tools,

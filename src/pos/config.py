@@ -263,5 +263,11 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     if provider == "lmstudio":
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
+        # A small model left unbounded can think or repeat itself until the
+        # window is full; a caller's own limit (titles) wins.
+        kwargs.setdefault("max_tokens", 8192)
+        # Small local models get several calls at once wrong (mixed-up
+        # arguments, a call answered twice); one at a time is reliable.
+        kwargs["model_kwargs"] = {"parallel_tool_calls": False, **kwargs.get("model_kwargs", {})}
         return lmstudio.chat_model(name, base_url=LMSTUDIO_BASE_URL, api_key=LMSTUDIO_API_KEY, **kwargs)
     return init_chat_model(f"{provider}:{name}", **kwargs)
