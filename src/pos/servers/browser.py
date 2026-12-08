@@ -149,7 +149,7 @@ class Browser:
             try:
                 from playwright.async_api import async_playwright
             except ImportError:
-                raise RuntimeError("The browser isn't installed: run `uv sync --extra browser`.") from None
+                raise RuntimeError("The browser isn't installed: run `uv sync` (pip: `pip install pos-harness[browser]`).") from None
 
             self._pw = await async_playwright().start()
             try:

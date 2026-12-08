@@ -17,6 +17,21 @@ from pos import config
 # (status code, text that must appear, what to tell the user). Checked in
 # order, so put the specific cases above the general ones.
 _RULES: list[tuple[int | None, str | None, str]] = [
+    # A local server loaded the model with too small a window: LM Studio
+    # loads on first request at its own default (often 4-8K), and its error
+    # says nothing about what to change.
+    (
+        None,
+        "context size has been exceeded",
+        'The chat no longer fits "{model}"\'s context window. In LM Studio, reload the model '
+        "with a context length of 32K or more (64K is comfortable), then try again.",
+    ),
+    (
+        None,
+        "exceeds the available context size",
+        'The chat no longer fits "{model}"\'s context window. In LM Studio, reload the model '
+        "with a context length of 32K or more (64K is comfortable), then try again.",
+    ),
     (
         404,
         "deploymentnotfound",

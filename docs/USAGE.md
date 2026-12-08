@@ -43,7 +43,7 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync --extra browser   # plain `uv sync` skips the browser connector
+uv sync                   # --no-group browser skips the browser connector
 cp .env.example .env      # then set up a model, below
 uv run pos                # serves http://127.0.0.1:8000 and opens it
 ```
@@ -52,7 +52,7 @@ On Windows, in PowerShell:
 
 ```powershell
 git clone https://github.com/Aakashjammula/pos-harness.git; cd pos-harness
-uv sync --extra browser
+uv sync
 Copy-Item .env.example .env   # then set up a model, below
 uv run pos
 ```
@@ -63,8 +63,7 @@ allowed to run its script once per session:
 
 `uv run pos --port 9000` picks another port; `--no-browser` skips opening one.
 
-**Updating:** `git pull && uv sync --extra browser`. A plain `uv sync`
-removes the browser connector's package again.
+**Updating:** `git pull && uv sync`.
 
 **Signing in.** The browser that opens when pos starts is signed in
 automatically. For another browser, either set a password once with
@@ -212,8 +211,8 @@ Some services (Slack, HubSpot, GitHub OAuth…) don't let apps register
 themselves: create an OAuth app on their developer site with the redirect URL
 pos shows, then paste its client ID and secret under **Advanced**.
 
-**Built in:** a browser and web search. The browser needs `uv sync --extra
-browser` (then click **Check again** in Settings, no restart needed) and a
+**Built in:** a browser and web search. The browser is installed with pos
+(`uv sync`; skipped with `--no-group browser`) and needs a
 Chrome, Chromium or Edge already installed. It keeps sign-ins in its own
 profile, so log in to a site once. For web search, set `TAVILY_API_KEY`, or
 run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
@@ -386,7 +385,7 @@ folder to PATH.
 browser, sign in at `/login` with the password from `uv run pos password`,
 or use the link from `uv run pos link`.
 
-**The browser connector says "Not set up"** — run `uv sync --extra browser`,
+**The browser connector says "Not set up"** — run `uv sync`,
 then click **Check again** in Settings. If no browser is found, install
 Chrome or Chromium, or set `PLAYWRIGHT_BROWSER_PATH`.
 

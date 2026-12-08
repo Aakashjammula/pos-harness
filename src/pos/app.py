@@ -1434,7 +1434,7 @@ def get_settings():
 @app.post("/mcp/reload")
 async def reload_connectors():
     """Restarts the connectors and re-checks what's installed -- after
-    `uv sync --extra browser`, without restarting pos."""
+    `uv sync`, without restarting pos."""
     await asyncio.to_thread(_restart_mcp)
     return {"mcp": mcp.registry.statuses()}
 

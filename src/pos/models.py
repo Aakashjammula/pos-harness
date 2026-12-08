@@ -323,8 +323,23 @@ def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
             "http://localhost:1234/v1".
 
     Returns:
-        Sorted model ids, and a message if the call failed.
+        Model ids, the loaded ones first (so an unset POS_MODEL defaults to a
+        model that is running, not one LM Studio would load on demand at its
+        own small default context), then the rest; each group sorted.
+        Embedding models are left out: they can't chat. And a message if
+        the call failed.
     """
+    # The native API says which models are loaded and what type each is; the
+    # OpenAI-compatible list (the fallback) says neither.
+    host = base_url.rstrip("/").removesuffix("/v1")
+    try:
+        native = _lmstudio_get(host, "/api/v0/models").get("data") or []
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        native = []
+    if native:
+        chat = [m for m in native if m.get("id") and m.get("type") != "embeddings"]
+        loaded = sorted(m["id"] for m in chat if m.get("state") == "loaded")
+        return loaded + sorted(m["id"] for m in chat if m.get("state") != "loaded"), None
     request = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_lmstudio_headers())
     try:
         with urllib.request.urlopen(request, timeout=5) as response:

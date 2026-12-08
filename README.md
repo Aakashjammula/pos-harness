@@ -34,7 +34,7 @@ so a 4B model in LM Studio can plan and build real projects. Bigger models
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync --extra browser   # or plain `uv sync` to skip the browser connector
+uv sync                   # add --no-group browser to skip the browser connector
 cp .env.example .env      # choose your model, below
 uv run pos                # opens http://127.0.0.1:8000
 ```

@@ -152,7 +152,7 @@ def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
-BROWSER_INSTALL_HINT = "install it with `uv sync --extra browser`, then click Check again"
+BROWSER_INSTALL_HINT = "install it with `uv sync`, then click Check again"
 
 
 def browser_installed() -> bool:

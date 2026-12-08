@@ -126,7 +126,7 @@ def test_the_browser_is_optional(data_dir, monkeypatch):
     # Playwright is the `browser` extra: without it the connector says how to get it.
     monkeypatch.setattr(mcp, "browser_installed", lambda: False)
     pw = _builtin("playwright")
-    assert not pw.enabled and "uv sync --extra browser" in pw.unavailable
+    assert not pw.enabled and "uv sync" in pw.unavailable
 
 
 def test_builtins_are_python_not_npx(data_dir, monkeypatch):

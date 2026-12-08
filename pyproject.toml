@@ -56,3 +56,13 @@ force-include = { "skills" = "pos/skills", "memory" = "pos/memory" }
 dev = [
     "pytest>=9.2.0",
 ]
+# The browser connector's package, also offered as the `browser` extra for pip
+# installs. As a default group, a plain `uv sync` keeps it installed (an extra
+# would be removed by every sync without --extra). Skip it with
+# `uv sync --no-group browser`.
+browser = [
+    "playwright>=1.65.3",
+]
+
+[tool.uv]
+default-groups = ["dev", "browser"]
