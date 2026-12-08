@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine } from "@/lib/types";
-import { formatUsageDetail, formatUsageLine } from "@/lib/format";
 import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
-import { FolderIcon } from "./icons";
+import { ArrowDownIcon, FolderIcon, MenuIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
-import { Markdown } from "./Markdown";
-import { ActivityTrail, ThinkingRow } from "./ActivityTrail";
+import { AssistantMessage } from "./AssistantMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadDocument } from "@/lib/files";
 import { fetchSettings, fetchTools } from "@/lib/tools";
@@ -65,6 +63,8 @@ interface ChatPanelProps {
   /** Set when shell commands can't be sandboxed on this machine. */
   sandboxWarning?: string | null;
   onDraftTaken?: () => void;
+  /** Opens the chat list, which is a drawer on narrow screens. */
+  onOpenSidebar?: () => void;
 }
 
 /** What "/" offers at the start of the box. */
@@ -105,21 +105,6 @@ function menuFor(value: string, caret: number): MenuState | null {
   const mention = /(?:^|\s)@(\S*)$/.exec(before);
   if (mention) return { kind: "file", query: mention[1], start: caret - mention[1].length - 1 };
   return null;
-}
-
-/** The part of a reply that belongs in the bubble.
- *
- * `line.text` accumulates every round's tokens, so on a turn whose earlier
- * rounds the activity trail has already printed, only the last round's text
- * is left to show. Without rounds -- an older turn, or one still streaming
- * -- it is all of it.
- */
-function finalText(line: TranscriptLine): string {
-  const rounds = line.usage?.rounds;
-  if (!rounds || rounds.length < 2) return line.text;
-  // Only the last step's own words: falling back to the whole text would
-  // repeat an earlier step's sentence when the last step only called a tool.
-  return rounds[rounds.length - 1].text ?? "";
 }
 
 export function ChatPanel({
@@ -164,6 +149,7 @@ export function ChatPanel({
   chatVersion,
   onUndo,
   sandboxWarning,
+  onOpenSidebar,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -331,9 +317,42 @@ export function ChatPanel({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  useEffect(() => {
+  // Follows the reply as it streams -- but only while you are at the
+  // bottom. Scrolled up to read, you stay put and get a "Jump to latest".
+  const stuckRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const scrollToBottom = (smooth = false) => {
     const el = transcriptRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  };
+  const onTranscriptScroll = () => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stuckRef.current = atBottom;
+    setShowJump(!atBottom);
+  };
+  // A different chat, or a message you just sent, always goes to the end.
+  const lastYouId = [...lines].reverse().find((l) => l.who === "you")?.id;
+  useEffect(() => {
+    stuckRef.current = true;
+  }, [chatVersion, lastYouId]);
+  useEffect(() => {
+    if (stuckRef.current) scrollToBottom();
+  }, [lines, chatVersion, lastYouId]);
+
+  // An answer is every bot line between two of your messages: a reply that
+  // paused for approval is stored once per resume, but it is one answer.
+  type Item = { kind: "line"; line: TranscriptLine } | { kind: "answer"; lines: TranscriptLine[] };
+  const items = useMemo(() => {
+    const out: Item[] = [];
+    for (const line of lines) {
+      const prev = out[out.length - 1];
+      if (line.who === "bot" && prev?.kind === "answer") prev.lines.push(line);
+      else if (line.who === "bot") out.push({ kind: "answer", lines: [line] });
+      else out.push({ kind: "line", line });
+    }
+    return out;
   }, [lines]);
 
   // Esc stops a reply, as in Claude Code -- from anywhere on the page.
@@ -441,9 +460,19 @@ export function ChatPanel({
   }
 
   return (
-    <div className="flex h-screen flex-1 flex-col">
+    <div className="flex h-dvh min-w-0 flex-1 flex-col">
       {/* topbar */}
-      <div className="flex items-center justify-end gap-3 border-b border-border px-6 py-3.5">
+      <div className="flex items-center justify-end gap-3 border-b border-border px-4 py-3 sm:px-6 sm:py-3.5">
+        {onOpenSidebar && (
+          <button
+            type="button"
+            onClick={onOpenSidebar}
+            aria-label="Show chats"
+            className="mr-auto -ml-1.5 flex h-8 w-8 items-center justify-center rounded-lg text-text-muted hover:bg-surface-sunken hover:text-text min-[901px]:hidden"
+          >
+            <MenuIcon className="h-5 w-5" />
+          </button>
+        )}
         {folderName && (
           <button
             type="button"
@@ -487,145 +516,87 @@ export function ChatPanel({
       </div>
 
       {/* transcript */}
-      <div className="chat-scroll flex-1 overflow-y-auto" ref={transcriptRef}>
-        <div className="mx-auto max-w-[720px] px-6">
-          <div className="py-6 pb-3">
-            {lines.length === 0 && settled && (
-              <div className="pt-[20vh] text-center text-sm text-text-faint">
-                {locked ? "Open a folder to start chatting." : "Ask something."}
-              </div>
-            )}
-            {lines.map((line) => {
-              const statsLine = formatUsageLine(line.usage, line.latency);
-              const isYou = line.who === "you";
-              return (
-                <div key={line.id}>
-                  <div className={`mb-4 flex ${isYou ? "justify-end" : line.who === "system" ? "justify-center mb-2.5" : ""}`}>
-                    {line.who === "system" ? (
-                      <span className="text-[12.5px] italic text-text-faint">{line.text}</span>
-                    ) : line.who === "error" ? (
-                      <span
+      <div className="relative min-h-0 flex-1">
+        <div className="chat-scroll h-full overflow-y-auto" ref={transcriptRef} onScroll={onTranscriptScroll}>
+          <div className="px-4 sm:px-6">
+            <div className="mx-auto max-w-[720px] pt-8 pb-4">
+              {lines.length === 0 && settled && (
+                <div className="pt-[20vh] text-center text-sm text-text-faint">
+                  {locked ? "Open a folder to start chatting." : "Ask something."}
+                </div>
+              )}
+              {items.map((item, index) => {
+                const latest = index === items.length - 1;
+                if (item.kind === "answer") {
+                  const streaming = replying && latest;
+                  return (
+                    <div key={item.lines[0].id} className="mb-8 text-[16px] leading-7 break-words">
+                      <AssistantMessage
+                        lines={item.lines}
+                        streaming={streaming}
+                        latest={latest}
+                        activity={activity}
+                        onOpenFile={onOpenFile}
+                        root={folderPath}
+                        onUndo={onUndo && !replying && !readOnly ? onUndo : undefined}
+                      />
+                    </div>
+                  );
+                }
+                const line = item.line;
+                if (line.who === "system") {
+                  return (
+                    <div key={line.id} className="mb-6 flex justify-center">
+                      <span className="text-center text-[13px] text-text-faint italic">{line.text}</span>
+                    </div>
+                  );
+                }
+                if (line.who === "error") {
+                  return (
+                    <div key={line.id} className="mb-8">
+                      <div
                         role="alert"
-                        className="max-w-full whitespace-pre-wrap break-words rounded-lg border border-danger/40 bg-danger-tint px-3.5 py-2.5 text-[13.5px] text-danger"
+                        className="max-w-full rounded-lg border border-danger/40 bg-danger-tint px-3.5 py-2.5 text-[14px] break-words whitespace-pre-wrap text-danger"
                       >
                         {line.text}
-                      </span>
-                    ) : line.who === "bot" && line.text === "" && replying ? (
-                      <span className="grid w-full min-w-0 gap-1">
-                      {line.liveThinking && <ThinkingRow text={line.liveThinking} live />}
-                      <span role="status" aria-label="The assistant is working" className="flex items-center gap-2 py-2">
-                        <span className="flex items-center gap-1.5">
-                          {[0, 1, 2].map((i) => (
-                            <span
-                              key={i}
-                              className="h-2 w-2 animate-pulse rounded-full bg-text-faint"
-                              style={{ animationDelay: `${i * 0.2}s` }}
-                            />
-                          ))}
-                        </span>
-                        {activity && (
-                          <span className="truncate font-mono text-[11.5px] text-text-faint">{activity}</span>
-                        )}
-                      </span>
-                      </span>
-                    ) : (
-                      <span
-                        className={`break-words text-[15px] leading-relaxed ${
-                          isYou
-                            ? "max-w-[80%] whitespace-pre-wrap rounded-[18px] bg-user-bubble px-4 py-2.5"
-                            : // min-w-0 so a long command inside the trail clips
-                              // rather than stretching the whole transcript.
-                              "grid w-full min-w-0 gap-3"
-                        }`}
-                      >
-                        {/* What it did on the way to this answer: its own
-                            commentary, and each batch of tool calls. */}
-                        {/* Until the turn is stored, its thinking has no
-                            rounds to sit in -- show what has streamed so far. */}
-                        {!isYou && !line.usage && line.liveThinking && (
-                          <ThinkingRow text={line.liveThinking} live={replying} />
-                        )}
-                        {!isYou && (
-                          <ActivityTrail
-                            rounds={line.usage?.rounds}
-                            // While streaming there is no stored trace yet, so
-                            // the rows come from what has been announced so far.
-                            toolCalls={line.usage?.tool_calls ?? line.liveCalls}
-                            onOpenFile={onOpenFile}
-                            root={folderPath}
-                          />
-                        )}
-                        {/* Only the assistant writes markdown. Your own
-                            message stays literal -- a line starting with
-                            "#" or "-" is text you typed, not a heading.
-                            `line.text` is every round's tokens concatenated,
-                            so when the trail has already shown the earlier
-                            rounds only the last one belongs here. */}
-                        {isYou ? (
-                          <>
-                            {line.images && line.images.length > 0 && (
-                              <div className="mb-1.5 flex flex-wrap gap-1.5">
-                                {line.images.map((src, n) => (
-                                  <img key={n} src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
-                                ))}
-                              </div>
-                            )}
-                            {line.text}
-                          </>
-                        ) : line.usage?.finish_reason === "stopped" && !finalText(line).trim() ? (
-                          <span className="text-[13.5px] italic text-text-faint">Stopped.</span>
-                        ) : line.usage?.finish_reason === "approval" && !finalText(line).trim() ? (
-                          <span className="text-[13.5px] italic text-text-faint">Paused for your approval.</span>
-                        ) : line.usage?.finish_reason === "plan" && !finalText(line).trim() ? (
-                          <span className="text-[13.5px] italic text-text-faint">Plan ready for your review.</span>
-                        ) : line.usage && !finalText(line).trim() ? (
-                          // A finished turn with nothing to say. Seen with Qwen
-                          // on LM Studio: a round that ends inside its thinking.
-                          <span className="text-[13.5px] italic text-text-faint">
-                            The model stopped without writing an answer
-                            {line.usage.rounds?.some((r) => r.reasoning?.trim())
-                              ? " — open “Thought” above to see what it was working on."
-                              : "."}{" "}
-                            Send “continue” to let it carry on.
-                          </span>
-                        ) : (
-                          <Markdown>{finalText(line)}</Markdown>
-                        )}
-                      </span>
-                    )}
-                  </div>
-                  {statsLine && (
-                    // Per-turn tokens and cost. The full breakdown moved to
-                    // the Trace button in the topbar; this stays because it
-                    // is the number you want without leaving the chat.
-                    <div
-                      className={`-mt-2.5 mb-4 font-mono text-[11px] text-text-faint ${isYou ? "text-right" : ""}`}
-                    >
-                      <span title={formatUsageDetail(line.usage, line.latency)}>{statsLine}</span>
-                      {line.usage?.snapshot && onUndo && !replying && !readOnly && (
-                        <>
-                          {" · "}
-                          <button
-                            type="button"
-                            onClick={() => onUndo(line.usage!.snapshot!)}
-                            title="Put the folder back as it was before this reply"
-                            className="underline decoration-dotted underline-offset-2 hover:text-text"
-                          >
-                            undo changes
-                          </button>
-                        </>
-                      )}
+                      </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                }
+                // Your own message stays literal -- a line starting with "#"
+                // or "-" is text you typed, not a heading.
+                return (
+                  <div key={line.id} className="mb-8 flex justify-end">
+                    <div className="max-w-[85%] rounded-[20px] bg-user-bubble px-4 py-2.5 text-[16px] leading-7 break-words whitespace-pre-wrap">
+                      {line.images && line.images.length > 0 && (
+                        <div className="mb-1.5 flex flex-wrap gap-1.5">
+                          {line.images.map((src, n) => (
+                            <img key={n} src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
+                          ))}
+                        </div>
+                      )}
+                      {line.text}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
+        {showJump && lines.length > 0 && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-bg px-3 py-1.5 text-[12.5px] font-medium text-text-muted shadow-[var(--shadow)] hover:text-text"
+          >
+            <ArrowDownIcon className="h-3.5 w-3.5" />
+            Jump to latest
+          </button>
+        )}
       </div>
 
       {/* composer */}
-      <div className="shrink-0 border-t border-border px-6 pt-3.5 pb-5">
+      <div className="shrink-0 px-4 pt-2 pb-4 sm:px-6 sm:pb-5">
         {queued !== null && (
           <div className="mx-auto mb-2 flex max-w-[720px]">
             <span
@@ -649,13 +620,13 @@ export function ChatPanel({
             Clicking this opens the real native OS folder dialog (backend-driven,
             via POST /fs/pick) -- not a browser picker, which can't give a real path. */}
         {notice && <div className="mx-auto max-w-[720px]">{notice}</div>}
-        <div className="mx-auto mb-2 flex max-w-[720px] items-center gap-1.5">
+        <div className="mx-auto mb-2 flex max-w-[720px] flex-wrap items-center gap-x-2 gap-y-1">
           <button
             type="button"
             onClick={onOpenFolder}
             disabled={folderPicking || readOnly}
             title={folderName ?? "Open a folder to start chatting"}
-            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors disabled:cursor-wait ${
+            className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors disabled:cursor-wait ${
               locked && settled
                 ? "border-accent-tint bg-accent-tint text-accent hover:opacity-85"
                 : "border-border bg-surface-sunken text-text-muted hover:border-text-muted hover:text-text"
@@ -674,12 +645,15 @@ export function ChatPanel({
               {configError}
             </span>
           )}
-          {sandboxWarning && (
-            <span role="alert" className="text-[12px] text-danger">
-              {sandboxWarning}
-            </span>
-          )}
         </div>
+        {sandboxWarning && (
+          <div
+            role="note"
+            className="mx-auto mb-2 max-w-[720px] px-1 text-[12px] leading-snug text-amber-700 dark:text-amber-400/90"
+          >
+            {sandboxWarning}
+          </div>
+        )}
         {/* one rounded box: message at top, add/model/level along the bottom
             -- mic/dictation go in that same bottom-right row later */}
         {showHelp && (

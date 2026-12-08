@@ -124,7 +124,7 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
 
   return (
     <aside
-      className="relative flex h-screen shrink-0 border-l border-border bg-bg max-[900px]:h-[60vh] max-[900px]:w-full!"
+      className="relative flex h-dvh shrink-0 border-l border-border bg-bg max-[900px]:fixed max-[900px]:inset-0 max-[900px]:z-40 max-[900px]:w-full! max-[900px]:border-l-0"
       style={{ width }}
       aria-label="Files"
     >

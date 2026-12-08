@@ -116,3 +116,98 @@ body {
     transform: scaleY(0.7);
   }
 }
+
+/* Replies: the first and last block sit flush with what is around them. */
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+
+/* Code highlighting (highlight.js classes), in both themes. */
+:root {
+  --hl-keyword: #a626a4;
+  --hl-string: #50a14f;
+  --hl-number: #986801;
+  --hl-comment: #a0a1a7;
+  --hl-title: #4078f2;
+  --hl-attr: #b76b01;
+  --hl-type: #c18401;
+  --hl-meta: #0184bc;
+  --hl-deletion: #d93025;
+  --hl-addition: #10a37f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --hl-keyword: #c678dd;
+    --hl-string: #98c379;
+    --hl-number: #d19a66;
+    --hl-comment: #7f848e;
+    --hl-title: #61afef;
+    --hl-attr: #e5c07b;
+    --hl-type: #e5c07b;
+    --hl-meta: #56b6c2;
+    --hl-deletion: #f0665f;
+    --hl-addition: #19c37d;
+  }
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-doctag,
+.hljs-literal {
+  color: var(--hl-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-template-string,
+.hljs-symbol {
+  color: var(--hl-string);
+}
+.hljs-number,
+.hljs-variable,
+.hljs-template-variable {
+  color: var(--hl-number);
+}
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+.hljs-title,
+.hljs-section,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--hl-title);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-params {
+  color: var(--hl-attr);
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-title.class_ {
+  color: var(--hl-type);
+}
+.hljs-meta,
+.hljs-tag,
+.hljs-bullet,
+.hljs-link {
+  color: var(--hl-meta);
+}
+.hljs-deletion {
+  color: var(--hl-deletion);
+}
+.hljs-addition {
+  color: var(--hl-addition);
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
+}

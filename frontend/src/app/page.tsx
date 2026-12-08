@@ -21,6 +21,7 @@ import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { FeaturesDialog } from "@/components/FeaturesDialog";
+import { FolderChooser } from "@/components/FolderChooser";
 import { PlanCard } from "@/components/PlanCard";
 import { PlanPanel } from "@/components/PlanPanel";
 import type { ImageAttachment } from "@/lib/chatStream";
@@ -48,6 +49,8 @@ export default function Home() {
     if (m !== "full") localStorage.setItem("pos.permissionMode", m);
   };
   const [showSettings, setShowSettings] = useState(false);
+  // The chat list on a narrow screen, where it is a drawer.
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showFeatures, setShowFeatures] = useState(false);
   // The plan shown in the side panel: one the user opened, else a plan
   // waiting for approval -- unless they closed that one.
@@ -246,7 +249,7 @@ export default function Home() {
   }, [session, refreshSessions]);
 
   return (
-    <div className="flex min-h-screen items-stretch max-[900px]:flex-col">
+    <div className="flex h-dvh items-stretch overflow-hidden">
       <Sidebar
         sessions={sessions}
         activeFolder={workspace.folderPath}
@@ -261,6 +264,8 @@ export default function Home() {
         }}
         onOpenFolder={workspace.openFolder}
         onOpenSettings={() => setShowSettings(true)}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
       />
       {showTrace ? (
         <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
@@ -306,6 +311,7 @@ export default function Home() {
           sandboxWarning={sandboxWarning}
           onDraftTaken={session.takeRefusedDraft}
           onOpenFeatures={() => setShowFeatures(true)}
+          onOpenSidebar={() => setSidebarOpen(true)}
           notice={
             session.pendingPlan && !session.replying && !readOnly ? (
               <PlanCard
@@ -420,6 +426,12 @@ export default function Home() {
             setClosedPlan(null);
             setShowFeatures(false);
           }}
+        />
+      )}
+      {workspace.choosing && (
+        <FolderChooser
+          onChosen={(path) => workspace.finishChoosing(path)}
+          onCancel={() => workspace.finishChoosing(null)}
         />
       )}
       {pendingDelete && (

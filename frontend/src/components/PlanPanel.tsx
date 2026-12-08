@@ -9,7 +9,7 @@ export function PlanPanel({ featureId, onClose }: { featureId: string; onClose: 
   const onFeature = useCallback((f: Feature) => setFeature(f), []);
   return (
     <aside
-      className="flex h-screen w-[min(680px,50vw)] shrink-0 flex-col border-l border-border bg-bg max-[900px]:h-[70vh] max-[900px]:w-full"
+      className="flex h-dvh w-[min(680px,50vw)] shrink-0 flex-col border-l border-border bg-bg max-[900px]:fixed max-[900px]:inset-0 max-[900px]:z-40 max-[900px]:w-full max-[900px]:border-l-0"
       aria-label="Plan"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">

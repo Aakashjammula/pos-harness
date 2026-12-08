@@ -1,6 +1,45 @@
 import { useCallback, useEffect, useState } from "react";
 import { API_URL } from "@/lib/config";
 
+/** A folder's subfolders, from GET /fs/folders: for choosing a folder in
+ * the browser when the backend can't open a native dialog (Docker). */
+export interface FolderListing {
+  root: string;
+  path: string;
+  parent: string | null;
+  folders: { name: string; path: string }[];
+}
+
+/** The server's `detail`, or a fallback naming the status. */
+async function failure(res: Response, what: string): Promise<Error> {
+  const detail = await res
+    .json()
+    .then((d: { detail?: unknown }) => (typeof d.detail === "string" ? d.detail : null))
+    .catch(() => null);
+  return new Error(detail ?? `${what} (HTTP ${res.status}).`);
+}
+
+/** Lists the subfolders of `path`, or of the workspace root. */
+export async function listFolders(path?: string): Promise<FolderListing> {
+  const query = path ? `?${new URLSearchParams({ path })}` : "";
+  const res = await fetch(`${API_URL}/fs/folders${query}`);
+  if (!res.ok) throw await failure(res, "Couldn't list folders");
+  return (await res.json()) as FolderListing;
+}
+
+/** Registers a folder chosen in the browser; returns the path to use. */
+export async function chooseFolder(path: string): Promise<string> {
+  const res = await fetch(`${API_URL}/fs/choose`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path }),
+  });
+  if (!res.ok) throw await failure(res, "Couldn't open that folder");
+  const data = (await res.json()) as { path: string | null };
+  if (!data.path) throw new Error("Couldn't open that folder.");
+  return data.path;
+}
+
 // Older versions remembered the folder here. Every visit now starts with no
 // folder, so this key is only ever cleared.
 const LEGACY_STORAGE_KEY = "pos.folderPath.v1";
@@ -12,6 +51,9 @@ const LEGACY_STORAGE_KEY = "pos.folderPath.v1";
  * back a folder's name, never a real path -- deliberately, for security --
  * which is no use to the agent's filesystem tool.
  *
+ * Where there is no desktop to show a dialog on (pos in Docker), /fs/pick
+ * answers 501 and the in-app FolderChooser opens instead (`choosing`).
+ *
  * The folder is not remembered: every visit, and every New chat, starts
  * with none, so a chat never silently runs in a folder chosen for another.
  */
@@ -19,6 +61,8 @@ export function useWorkspaceFolder() {
   const [folderPath, setFolderPath] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The in-app chooser is open, in place of the native dialog.
+  const [choosing, setChoosing] = useState(false);
   const ready = true;
 
   useEffect(() => {
@@ -42,6 +86,11 @@ export function useWorkspaceFolder() {
     setPicking(true);
     try {
       const res = await fetch(`${API_URL}/fs/pick`, { method: "POST" });
+      if (res.status === 501) {
+        // No native dialog here: choose in the browser instead.
+        setChoosing(true);
+        return;
+      }
       if (!res.ok) throw new Error(`Couldn't open the folder dialog (HTTP ${res.status}).`);
       const data = (await res.json()) as { path: string | null };
       if (data.path) setFolder(data.path);
@@ -53,5 +102,15 @@ export function useWorkspaceFolder() {
     }
   }, [setFolder]);
 
-  return { folderPath, folderName, ready, picking, error, openFolder, setFolder };
+  /** The in-app chooser's outcome: a folder the backend accepted, or null
+   * when it was closed without one. */
+  const finishChoosing = useCallback(
+    (path: string | null) => {
+      setChoosing(false);
+      if (path) setFolder(path);
+    },
+    [setFolder]
+  );
+
+  return { folderPath, folderName, ready, picking, error, openFolder, setFolder, choosing, finishChoosing };
 }
