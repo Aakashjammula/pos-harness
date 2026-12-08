@@ -84,8 +84,11 @@ def test_listed_descriptions_are_short_and_skills_say_how_to_use_them():
     long = {"name": "x", "description": "word " * 60}
     text = skills_mod.prompt_section([long, {"name": "y", "description": "short one"}])
     line = next(l for l in text.splitlines() if l.startswith("- x:"))
-    assert len(line) <= len("- x: ") + 100 and line.endswith("…")
+    assert len(line) <= len("- x: ") + 90 and line.endswith("…")
     assert "- y: short one" in text
+    # Only the first sentence: it says what the skill is for.
+    two = skills_mod.prompt_section([{"name": "z", "description": "Make charts (e.g., bars). Use when asked for a plot."}])
+    assert "- z: Make charts (e.g., bars).\n" in two
     assert "call `skill(name)`" in text and "scripts" in text
 
 

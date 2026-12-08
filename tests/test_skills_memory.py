@@ -93,6 +93,19 @@ def test_both_memories_are_in_the_prompt_without_paths(content):
     assert "/memory/" not in system and "/skills/" not in system
 
 
+def test_no_memory_block_without_an_agents_md(content, tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """No AGENTS.md anywhere: no empty "(No memory loaded)" block, which
+    every new chat would pay for."""
+    monkeypatch.setattr(agent, "MEMORY_DIR", tmp_path / "no-memory")
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    system, _ = run(bare)
+    assert "agent_memory" not in system and "memory_guidelines" not in system
+    # With one, it is there as before.
+    system, _ = run(content["folder"])
+    assert "<agent_memory>" in system and "This project uses tabs." in system
+
+
 def test_skills_are_listed_by_name_and_loaded_with_the_tool(content):
     system, _ = run(content["folder"])
     assert "pdf" in system and "Fill and read PDF forms." in system

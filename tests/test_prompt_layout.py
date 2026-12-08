@@ -119,6 +119,40 @@ def test_long_chats_are_summarized_before_the_window_fills(tmp_path, monkeypatch
     assert len(notes) < 6  # older notes were replaced by the summary
 
 
+def test_folder_path_is_written_once(tmp_path):
+    text = system_text(tmp_path)
+    assert text.count(tmp_path.resolve().as_posix()) == 1
+
+
+def test_shell_paths_section_is_one_line(tmp_path):
+    """deepagents' "Shell paths vs. virtual paths" section repeats what the
+    Tools bullets say; only the note about the scratch folder is kept."""
+    text = system_text(tmp_path)
+    assert "Shell paths vs. virtual paths" not in text
+    assert text.count("`/.pos/`") == 1 and "not the shell" in text
+
+
+def test_file_tool_parameters_are_described_briefly(tmp_path):
+    """The parameter descriptions go out with every request, so they are
+    short -- but keep what the model needs to fill them in."""
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    fs = agent._FilesystemMiddleware(backend=agent.StateBackend(), custom_tool_descriptions=agent.SHORT_TOOL_DESCRIPTIONS)
+    tools = {t.name: convert_to_openai_tool(t)["function"]["parameters"]["properties"] for t in fs.tools}
+    for name, props in tools.items():
+        for field, spec in props.items():
+            assert len(spec.get("description", "")) <= 120, (name, field)
+    grep = tools["grep"]
+    assert grep["output_mode"]["enum"] == ["files_with_matches", "content", "count"]
+    assert all(mode in grep["output_mode"]["description"] for mode in ("files_with_matches", "content", "count"))
+    assert grep["max_count"]["anyOf"][0]["exclusiveMinimum"] == 0  # limits kept
+    assert "src/**/*.ts" in tools["glob"]["pattern"]["description"]
+    # Still validated as before: a bad value is refused.
+    grep_tool = next(t for t in fs.tools if t.name == "grep")
+    with pytest.raises(Exception):
+        grep_tool.args_schema.model_validate({"pattern": "x", "max_count": 0})
+
+
 def test_one_skills_section_in_the_prompt(tmp_path):
     text = system_text(tmp_path)
     if "## Skills" in text:

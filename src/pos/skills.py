@@ -13,6 +13,7 @@ out, no secret files.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -24,9 +25,13 @@ from pos.guards import is_secret_path
 # context window (agent.SMALL_WINDOW), where 30,000 would be a fifth of it.
 MAX_FILE_CHARS = 30_000
 SMALL_MAX_FILE_CHARS = 12_000
-# A description in the prompt's list: enough to tell when the skill fits;
-# the rest is in SKILL.md, which the tool loads.
-_LISTED_CHARS = 100
+# A description in the prompt's list: its first sentence, which says what
+# the skill is for, and no more than this. The rest is in SKILL.md, which
+# the tool loads. The list is re-sent with every request, so each word in it
+# is paid for again and again.
+_LISTED_CHARS = 90
+# A sentence's end: ". " before a capital, so "e.g., Kafka" doesn't count.
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'])")
 # Folders not worth listing as a skill's extra files.
 _SKIP = {"__pycache__", "node_modules", ".git", ".venv"}
 
@@ -79,7 +84,8 @@ def _inside(skill: Path, file: str) -> Path | None:
 
 
 def _listed(description: str) -> str:
-    """A description cut to _LISTED_CHARS, at a word."""
+    """A description cut to its first sentence and _LISTED_CHARS, at a word."""
+    description = _SENTENCE_END.split(description.strip(), maxsplit=1)[0]
     if len(description) <= _LISTED_CHARS:
         return description
     return description[:_LISTED_CHARS - 1].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"

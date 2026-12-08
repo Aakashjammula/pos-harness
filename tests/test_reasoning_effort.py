@@ -52,6 +52,34 @@ def test_openai_requests_carry_the_chat_as_cache_key(tmp_path, monkeypatch: pyte
     assert payload["prompt_cache_key"] == "thread-1"
 
 
+def test_new_chats_share_the_cache_key_of_their_folder_and_model(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """Keyed by chat, every new chat started with a cold cache; chats that
+    begin with the same prompt now share one key."""
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import agent
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(config, "AVAILABLE_PROVIDERS", {*config.AVAILABLE_PROVIDERS, "openai"}, raising=False)
+    real = config.build_model
+    built = []
+    monkeypatch.setattr(config, "build_model", lambda spec, **k: built.append(real(spec, **k)) or built[-1])
+    other = tmp_path / "other"
+    other.mkdir()
+
+    def key(**kwargs):
+        agent.build_agent(InMemorySaver(), **{"root_dir": str(tmp_path), "model_name": "openai:gpt-5", **kwargs})
+        return built[-1]._get_request_payload([HumanMessage("hi")])["prompt_cache_key"]
+
+    first = key(thread_id="a")
+    assert first == key(thread_id="b")
+    assert first != key(thread_id="a", root_dir=str(other))
+    assert first != key(thread_id="a", model_name="openai:gpt-5-mini")
+    assert first != key(thread_id="a", permission_mode="plan")
+    assert str(tmp_path) not in first and len(first) < 64
+
+
 def test_lmstudio_requests_have_no_cache_key(tmp_path, monkeypatch: pytest.MonkeyPatch):
     from langchain_core.messages import HumanMessage
     from langgraph.checkpoint.memory import InMemorySaver
