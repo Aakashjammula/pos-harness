@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -220,7 +219,7 @@ def test_plan_mode_offers_only_read_only_connector_tools(monkeypatch, tmp_path):
         return real(*a, **k)
 
     monkeypatch.setattr(agent, "create_agent", spy)
-    monkeypatch.setattr(config, "build_model", lambda *a, **k: __import__("tests.test_skills_memory", fromlist=["Scripted"]).Scripted())
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: __import__("test_skills_memory").Scripted())
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", permission_mode="plan", cache_key="tz")
     assert "mcp__srv__search" in seen["tools"] and "mcp__srv__create" not in seen["tools"]
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", permission_mode="manual", cache_key="tz2")

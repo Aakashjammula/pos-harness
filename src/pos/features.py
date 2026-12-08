@@ -48,10 +48,6 @@ class Feature:
     created: str
     updated: str
 
-    @property
-    def doc_root(self) -> str:
-        return str(design_root(self.folder))
-
 
 def _conn() -> Any:
     conn = db.connect()

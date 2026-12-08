@@ -9,7 +9,7 @@ import inspect
 import json
 import sqlite3
 
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.shared.auth import OAuthToken
 
 from pos import db, mcp, mcp_auth
 

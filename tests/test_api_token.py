@@ -82,6 +82,52 @@ def test_the_token_link_hands_out_the_cookie(stranger):
     assert stranger.get("/tools").status_code == 200
 
 
+@pytest.fixture
+def with_password():
+    from pos import password
+
+    password.reset_limit()
+    password.set_password("correct horse")
+    yield password
+    password.clear()
+    password.reset_limit()
+
+
+def test_a_second_browser_signs_in_with_the_password(stranger, with_password):
+    http_headers.claim()  # VS Code's browser got there first
+    page = stranger.get("/")
+    assert page.status_code == 401 and "name=password" in page.text
+    wrong = stranger.post("/login", data={"password": "nope"}, follow_redirects=False)
+    assert wrong.status_code == 401 and "set-cookie" not in wrong.headers
+    r = stranger.post("/login", data={"password": "correct horse"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    assert stranger.get("/tools").status_code == 200
+
+
+def test_wrong_passwords_are_rate_limited(stranger, with_password):
+    http_headers.claim()
+    for _ in range(5):
+        assert stranger.post("/login", data={"password": "guess"}).status_code == 401
+    # Even the right one waits: the limit stops guessing, not just wrong guesses.
+    assert stranger.post("/login", data={"password": "correct horse"}).status_code == 429
+    assert stranger.get("/tools").status_code == 401
+
+
+def test_without_a_password_login_explains_how(stranger):
+    http_headers.claim()
+    r = stranger.post("/login", data={"password": "anything"})
+    assert r.status_code == 401 and "pos password" in r.text
+    assert "name=password" not in stranger.get("/").text
+
+
+def test_the_password_is_stored_hashed(with_password):
+    stored = with_password._path().read_text()
+    assert "correct horse" not in stored and stored.startswith("scrypt$")
+    assert with_password.check("correct horse") and not with_password.check("correct horsE")
+    with pytest.raises(ValueError):
+        with_password.set_password("short")
+
+
 def test_static_files_and_the_oauth_callback_need_no_token(stranger):
     http_headers.claim()
     assert stranger.get("/favicon.ico").status_code == 200

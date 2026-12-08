@@ -26,7 +26,7 @@ from pos import config
 from pos import mcp
 from pos import pricing
 from pos.guards import GuardMiddleware, is_autorun_path
-from pos.prompt import SYSTEM_PROMPT, system_prompt
+from pos.prompt import system_prompt
 from pos import sandbox
 from pos import skills as skills_mod
 from pos import winshell

@@ -87,8 +87,10 @@ def _hostname(value: str) -> str:
 # - `/?token=<token>` -- the link pos prints (and `pos` opens) at start;
 # - the first load of the UI's page after the server starts. Nothing the
 #   agent runs can be first: a chat only starts from the page, so by then
-#   the page has loaded. Any later page load without the cookie is told to
-#   use the link instead.
+#   the page has loaded;
+# - the password, if one was set with `pos password` (password.py): any
+#   later browser signs in at /login. Without one, it is told to use the
+#   link (`pos link` prints it).
 #
 # The token is kept in pos's data folder (owner-only), so a restart -- every
 # save under `--reload` -- doesn't log the open tab out. That folder is out
@@ -165,13 +167,57 @@ def _with_cookie(response: Any) -> Any:
     return response
 
 
-_LOCKED_PAGE = (
-    "<!doctype html><meta charset=utf-8><title>pos</title>"
-    "<body style='font-family:system-ui;padding:3rem;background:#111;color:#eee'>"
-    "<p>pos is already open in another browser.</p>"
-    "<p>To open it here, use the link pos printed when it started "
-    "(<code>http://127.0.0.1:8000/?token=…</code>).</p></body>"
+_PAGE_STYLE = (
+    "font-family:system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem;"
+    "background:#111;color:#eee;line-height:1.5"
 )
+_HOW_TO = (
+    "<p style='color:#aaa'>Set a password once in a terminal with <code>pos password</code> "
+    "(Docker: <code>docker compose exec app pos password</code>), or open the sign-in link "
+    "from <code>pos link</code>.</p>"
+)
+
+
+def _login_page(error: str = "") -> str:
+    """The page a browser without the token gets: a password form once a
+    password is set, else how to sign in."""
+    from html import escape
+
+    from pos import password
+
+    head = f"<!doctype html><meta charset=utf-8><title>pos</title><body style='{_PAGE_STYLE}'><h2>Sign in to pos</h2>"
+    note = f"<p style='color:#f88'>{escape(error)}</p>" if error else ""
+    if not password.is_set():
+        return head + "<p>pos is already open in another browser.</p>" + _HOW_TO.replace("Set a", "To open it here, set a") + "</body>"
+    form = (
+        "<form method=post action=/login>"
+        "<input type=password name=password autofocus required autocomplete=current-password "
+        "style='padding:.5rem;width:100%;box-sizing:border-box;margin-bottom:.5rem'>"
+        "<button style='padding:.5rem 1rem'>Sign in</button></form>"
+        "<p style='color:#aaa'>Forgot it? Run <code>pos password</code> again to set a new one.</p>"
+    )
+    return head + note + form + "</body>"
+
+
+async def _login(request: Any) -> Any:
+    """Signs a browser in with the password (POST /login)."""
+    from urllib.parse import parse_qs
+
+    from starlette.responses import HTMLResponse, RedirectResponse
+
+    from pos import password
+
+    if not password.is_set():
+        return HTMLResponse(_login_page(), status_code=401)
+    wait = password.retry_after()
+    if wait:
+        return HTMLResponse(_login_page(f"Too many wrong tries. Try again in {wait} seconds."), status_code=429)
+    body = (await request.body())[:4096].decode("utf-8", "replace")
+    typed = (parse_qs(body).get("password") or [""])[0]
+    if not password.attempt(typed):
+        return HTMLResponse(_login_page("Wrong password."), status_code=401)
+    claim()
+    return _with_cookie(RedirectResponse("/", status_code=303))
 
 
 def startup_link(host: str = "127.0.0.1", port: int | str = 8000) -> str:
@@ -217,11 +263,17 @@ def add_host_guard(app: Any, static_dir: Path | None = None) -> None:
         path = request.url.path
         if path in _PUBLIC_PATHS or path.startswith(_PUBLIC_PREFIXES):
             return await call_next(request)
+        if path == "/login":
+            if request.method == "POST":
+                return await _login(request)
+            if _has_token(request):
+                return RedirectResponse("/", status_code=303)
+            return HTMLResponse(_login_page())
         if request.method in ("GET", "HEAD") and path in _UI_PAGES:
             link = request.query_params.get("token")
             if link is not None:
                 if not hmac.compare_digest(link.encode(), api_token().encode()):
-                    return HTMLResponse(_LOCKED_PAGE, status_code=401)
+                    return HTMLResponse(_login_page("That sign-in link is out of date."), status_code=401)
                 claim()
                 return _with_cookie(RedirectResponse("/", status_code=303))
             if _has_token(request):
@@ -229,7 +281,7 @@ def add_host_guard(app: Any, static_dir: Path | None = None) -> None:
             if not _state["claimed"]:
                 claim()
                 return _with_cookie(await call_next(request))
-            return HTMLResponse(_LOCKED_PAGE, status_code=401)
+            return HTMLResponse(_login_page(), status_code=401)
         if _has_token(request):
             return await call_next(request)
         if request.method in ("GET", "HEAD") and _is_asset(path, static_dir):

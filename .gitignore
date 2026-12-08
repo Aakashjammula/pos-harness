@@ -57,3 +57,6 @@ wheels/
 # `next build` scratch output. The copy that ships is committed at
 # src/pos/static/ -- see frontend's build:app script.
 /frontend/out/
+
+# docker compose mounts this when WORKSPACE is unset.
+/workspace/

@@ -6,7 +6,6 @@ from `.env`, edited by hand. See `.env.example` for the full list.
 
 from __future__ import annotations
 
-import dataclasses
 import os
 import sys
 from pathlib import Path
@@ -17,30 +16,6 @@ from langchain.chat_models import init_chat_model
 from pos import lmstudio
 
 load_dotenv()
-
-
-@dataclasses.dataclass(frozen=True)
-class PriceTier:
-    """Per-1M-token USD prices for one context-length tier.
-
-    Attributes:
-        input: Price for input tokens that were neither cached nor newly
-            written to the cache.
-        cached: Price for input tokens read from the prompt cache.
-        cache_write: Price for input tokens newly written to the cache.
-        output: Price for output tokens.
-    """
-
-    input: float
-    cached: float
-    cache_write: float
-    output: float
-
-
-def _float_env(name: str, default: float) -> float:
-    """Reads a float from the environment, falling back to `default`."""
-    raw = os.environ.get(name)
-    return float(raw) if raw else default
 
 
 def _int_env(name: str, default: int) -> int:
@@ -197,8 +172,6 @@ ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1") + tuple(
 MODEL_SPECS = [m.strip() for m in os.environ.get("POS_MODELS", "").split(",") if m.strip()] or (
     [MODEL_NAME] if MODEL_NAME else []
 )
-
-MAX_OUTPUT_TOKENS = _int_env("AZURE_OPENAI_MAX_OUTPUT_TOKENS", 128_000)
 
 # Overrides. Everything below is looked up per model (see models.py); these
 # only exist for a deployment the catalogue doesn't know, or a rate that has

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,7 +13,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import app as app_mod
 from pos import config, features
-from pos import models as models_mod
 
 H = {"host": "localhost:8000", "origin": "http://localhost:8000"}
 SEEN: list = []

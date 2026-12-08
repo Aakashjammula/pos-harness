@@ -206,7 +206,6 @@ def content_checks(path):
                    for sh in slide.shapes):
             warns.append(f"slide {n}: empty slide")
         for sh in iter_shapes(slide.shapes):
-            label = f"slide {n}: '{sh.name}'"
             if None not in (sh.left, sh.top, sh.width, sh.height):
                 if sh.left < -tol or sh.top < -tol or sh.left + sh.width > W + tol or sh.top + sh.height > H + tol:
                     warns.append(f"slide {n}: '{sh.name}' is off the slide edge")
