@@ -26,13 +26,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     --mount=type=bind,source=README.md,target=README.md \
-    uv sync --frozen --no-install-project --no-dev --compile-bytecode
+    uv sync --frozen --no-install-project --no-dev --compile-bytecode --extra browser
 
 COPY . /app/
-# BROWSER=1 also installs the browser connector's Playwright package.
-ARG BROWSER=0
+# With the browser connector's Playwright package (the `browser` extra).
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --compile-bytecode $([ "$BROWSER" = "1" ] && echo --extra browser)
+    uv sync --frozen --no-dev --compile-bytecode --extra browser
 # Built from a Windows checkout, shell scripts can arrive with CRLF line
 # endings, and bash then fails on `$'\r'`.
 RUN find /app/skills -name '*.sh' -exec sed -i 's/\r$//' {} +
@@ -48,15 +47,15 @@ FROM python:3.14-slim
 # (convert, recalculate), poppler (render), pandoc and tesseract (OCR).
 # About 600 MB, so off unless asked for (POS_DOC_TOOLS=1 in .env).
 #
-# BROWSER=1 adds Chromium for the browser connector (POS_BROWSER=1).
+# Chromium for the browser connector. Settings → "Show the browser window"
+# opens it on your desktop (docker-compose.yml shares the display).
 ARG DOC_TOOLS=0
-ARG BROWSER=0
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates bubblewrap \
+        chromium \
     && if [ "$DOC_TOOLS" = "1" ]; then \
         apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress \
             poppler-utils pandoc tesseract-ocr; \
     fi \
-    && if [ "$BROWSER" = "1" ]; then apt-get install -y --no-install-recommends chromium; fi \
     && rm -rf /var/lib/apt/lists/*
 
 # uid 1000 matches a typical host user, so files the agent writes into the

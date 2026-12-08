@@ -19,8 +19,6 @@ services:
       args:
         # 1 adds LibreOffice, poppler, pandoc and tesseract for the document skills (~600 MB).
         DOC_TOOLS: ${POS_DOC_TOOLS:-0}
-        # 1 adds Chromium for the browser connector.
-        BROWSER: ${POS_BROWSER:-0}
     restart: unless-stopped
     # bubblewrap builds the sandbox out of user namespaces, which Docker's
     # default seccomp profile forbids. Opened for that alone; the container
@@ -42,6 +40,11 @@ services:
     environment:
       POS_DATA_DIR: /data
       POS_ROOT_DIR: /workspace
+      # Your screen, for Settings → "Show the browser window": the browser's
+      # window opens on your desktop. On Windows that's WSLg's display
+      # (Windows 11); on a Linux desktop, mount /tmp/.X11-unix instead and run
+      # `xhost +local:` once.
+      DISPLAY: ":0"
     volumes:
       # The folder the agent works in. Mount a parent directory to be able to
       # switch between projects without editing this file.
@@ -49,6 +52,7 @@ services:
       # Chats and checkpoints, kept outside the container so they survive a
       # rebuild.
       - pos-data:/data
+      - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
     ports:
       # Loopback by default: this app has no authentication, and the agent can
       # run shell commands. Set BIND_ADDRESS deliberately, if at all.
