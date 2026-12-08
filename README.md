@@ -34,10 +34,24 @@ so a 4B model in LM Studio can plan and build real projects. Bigger models
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync
-cp .env.example .env    # choose your model
-uv run pos              # opens http://127.0.0.1:8000
+uv sync --extra browser   # or plain `uv sync` to skip the browser connector
+cp .env.example .env      # choose your model, below
+uv run pos                # opens http://127.0.0.1:8000
 ```
+
+In `.env`, fill in one provider. For LM Studio the server address is all it
+needs, and the model picker lists whatever LM Studio has loaded:
+
+```env
+LMSTUDIO_BASE_URL=http://localhost:1234/v1
+```
+
+For OpenAI set `OPENAI_API_KEY`; for Azure, `AZURE_OPENAI_ENDPOINT`,
+`AZURE_OPENAI_API_KEY` and `POS_MODEL` (the deployment name). Comment out
+the Azure lines in `.env` if you don't use it.
+
+No Node.js needed. The browser connector uses a Chrome, Chromium or Edge
+you already have.
 
 On Windows, use `Copy-Item .env.example .env`, and install
 [Git for Windows](https://git-scm.com/download/win) so the agent gets a bash
@@ -65,6 +79,8 @@ Click **Open folder**, pick a project and start chatting. The
 - **[Skills](docs/USAGE.md#skills)** — 21 built in, from PDF, Word, Excel and PowerPoint to TDD, code review and planning; switch each on or off, or add your own.
 - **[Files changed](docs/USAGE.md#files-changed)** — exactly what a turn or a whole feature changed, file by file.
 - **[Trace](docs/USAGE.md#trace)** — every step of a chat with tokens, cache hits, cost and timing.
+- **[Scheduled tasks](docs/USAGE.md#scheduled-tasks)** — run a prompt daily, weekly or every few hours, read-only by default, with spending limits and optional email.
+- **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
 
 ## Why use pos?
 

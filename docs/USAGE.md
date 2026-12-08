@@ -29,8 +29,9 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 - **Windows:** [Git for Windows](https://git-scm.com/download/win)
   (`winget install Git.Git`). pos runs the agent's commands in its Git Bash,
   so the bash commands models write just work; without it, PowerShell.
-- **Node.js** — only for the built-in browser connector (Playwright runs with
-  `npx`).
+- **Optional, for the browser connector:** Chrome, Chromium or Edge already
+  installed (another one: `PLAYWRIGHT_BROWSER_PATH=/path/to/chrome`). No
+  Node.js needed.
 - **Optional, for documents:** LibreOffice (`soffice`) for converting and
   recalculating Office files, poppler (`pdftotext`, `pdftoppm`), pandoc, and
   tesseract for OCR of scanned PDFs. On Windows:
@@ -42,7 +43,7 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync
+uv sync --extra browser   # plain `uv sync` skips the browser connector
 cp .env.example .env      # then set up a model, below
 uv run pos                # serves http://127.0.0.1:8000 and opens it
 ```
@@ -51,7 +52,7 @@ On Windows, in PowerShell:
 
 ```powershell
 git clone https://github.com/Aakashjammula/pos-harness.git; cd pos-harness
-uv sync
+uv sync --extra browser
 Copy-Item .env.example .env   # then set up a model, below
 uv run pos
 ```
@@ -62,9 +63,13 @@ allowed to run its script once per session:
 
 `uv run pos --port 9000` picks another port; `--no-browser` skips opening one.
 
-**Signing in.** The API is protected by a token. The first page load after
-pos starts signs your browser in; for another browser, use the `?token=` link
-pos prints at startup.
+**Updating:** `git pull && uv sync --extra browser`. A plain `uv sync`
+removes the browser connector's package again.
+
+**Signing in.** The browser that opens when pos starts is signed in
+automatically. For another browser, either set a password once with
+`uv run pos password` and sign in at `/login`, or use the link that
+`uv run pos link` prints.
 
 ## Models
 
@@ -76,9 +81,11 @@ picker under the message box.
 
 ```env
 LMSTUDIO_BASE_URL=http://localhost:1234/v1
-POS_MODEL=spark-x2.6-4b
-# LMSTUDIO_API_KEY=...    # only if LM Studio's server requires a token
 ```
+
+That's all. The model picker lists whatever LM Studio has loaded.
+`POS_MODEL=<model id>` picks the default, and `LMSTUDIO_API_KEY` is needed
+only if you turned on **Require API token** in LM Studio's server settings.
 
 1. In LM Studio, **load the model** and start the local server
    (Developer → Status: Running).
@@ -205,8 +212,11 @@ Some services (Slack, HubSpot, GitHub OAuth…) don't let apps register
 themselves: create an OAuth app on their developer site with the redirect URL
 pos shows, then paste its client ID and secret under **Advanced**.
 
-**Built in:** a browser (Playwright, needs Node.js) and web search — set
-`TAVILY_API_KEY`, or run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
+**Built in:** a browser and web search. The browser needs `uv sync --extra
+browser` (then click **Check again** in Settings, no restart needed) and a
+Chrome, Chromium or Edge already installed. It keeps sign-ins in its own
+profile, so log in to a site once. For web search, set `TAVILY_API_KEY`, or
+run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
 
 Connector tools that change things ask for approval in Manual and Auto (safe).
 
@@ -281,8 +291,8 @@ docker compose up -d --build      # then open http://127.0.0.1:8000
   Studio. Azure and OpenAI need no change.
 - The compose file turns off Docker's seccomp filter, which blocks the user
   namespaces bubblewrap needs, and drops every capability in exchange.
-- Not in the image: Node.js, so the built-in browser (Playwright) connector
-  doesn't start.
+- The image includes Chromium and the browser connector. Settings → **Show
+  the browser window** opens it as a real window through WSLg.
 
 Running natively:
 
@@ -292,6 +302,29 @@ Running natively:
 - `python` and `python3` both run pos's own Python, with the libraries the
   skills need; output is UTF-8 throughout.
 - A command that times out is stopped with everything it started.
+
+## Scheduled tasks
+
+Run a prompt on its own: daily, on weekdays, weekly, or every few hours. Open
+**Scheduled** in the sidebar, start from a template (Daily briefing, Weekly
+review, Test check, News digest) or your own prompt, and pick a folder, a
+model and when it runs. You can also ask in a chat to "schedule this".
+
+- Each run opens a new chat marked with ⏰ and an unread dot. A run that finds
+  nothing to report is marked read on its own.
+- **Read-only by default:** a run can read and search, but every write or
+  command is refused, because nobody is there to approve it. Choose Auto or
+  Full auto per task to allow more. The browser is off unless you switch it on
+  for that task.
+- **Spending limits:** each task has a token limit per run;
+  `POS_SCHEDULE_DAILY_TOKENS` caps all runs together per day.
+- **Missed runs:** with *Run when pos opens if missed* on, a run missed while
+  pos was closed happens once when it starts again. A failed run isn't
+  retried.
+- **Email:** set `POS_SMTP_*` in `.env` (see `.env.example`), then turn on
+  *Email me the result* for the task.
+- Tasks run only while pos is running. `uv run pos autostart` starts pos when
+  you sign in to your computer (`--off` undoes it).
 
 ## Trace
 
@@ -307,10 +340,13 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | Setting | What it does |
 |---|---|
 | `POS_MODEL`, `POS_MODELS` | Default model, and extra models for the picker |
-| `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server and token |
+| `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server; the key only if its server requires one |
 | `OPENAI_API_KEY` | OpenAI |
 | `AZURE_OPENAI_*`, `OPENAI_API_VERSION` | Azure OpenAI (plus optional prices and context window) |
 | `TAVILY_API_KEY`, `SEARXNG_URL` | Web search connectors |
+| `PLAYWRIGHT_BROWSER_PATH` | The browser the browser connector uses, if not found on its own |
+| `POS_SMTP_*` | Email for scheduled tasks' results |
+| `POS_SCHEDULE_DAILY_TOKENS` | A daily token cap for all scheduled runs together |
 | `POS_ROOT_DIR` | Folder the agent uses when none is opened |
 | `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
@@ -346,8 +382,13 @@ restart pos.
 looks on PATH and in Program Files; for another location, add its `program`
 folder to PATH.
 
-**401 / "sign in" after restarting pos** — refresh the page; for another
-browser use the `?token=` link from the startup log.
+**401 / "sign in" after restarting pos** — refresh the page. For another
+browser, sign in at `/login` with the password from `uv run pos password`,
+or use the link from `uv run pos link`.
+
+**The browser connector says "Not set up"** — run `uv sync --extra browser`,
+then click **Check again** in Settings. If no browser is found, install
+Chrome or Chromium, or set `PLAYWRIGHT_BROWSER_PATH`.
 
 **A connector shows "needs sign-in"** — open it in Settings → Plugins and
 click **Sign in**. Some services refuse apps they haven't approved; see
