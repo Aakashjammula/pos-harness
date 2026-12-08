@@ -29,8 +29,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project --no-dev --compile-bytecode
 
 COPY . /app/
+# BROWSER=1 also installs the browser connector's Playwright package.
+ARG BROWSER=0
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --compile-bytecode
+    uv sync --frozen --no-dev --compile-bytecode $([ "$BROWSER" = "1" ] && echo --extra browser)
 # Built from a Windows checkout, shell scripts can arrive with CRLF line
 # endings, and bash then fails on `$'\r'`.
 RUN find /app/skills -name '*.sh' -exec sed -i 's/\r$//' {} +

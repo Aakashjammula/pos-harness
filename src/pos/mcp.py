@@ -152,6 +152,22 @@ def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+BROWSER_INSTALL_HINT = "install it with `uv sync --extra browser`, then click Check again"
+
+
+def browser_installed() -> bool:
+    """Whether the browser connector's Playwright package is installed.
+
+    It's optional (about 40 MB). Checked afresh on every load, so installing
+    it while pos runs takes effect at the next connector restart.
+    """
+    import importlib
+    import importlib.util
+
+    importlib.invalidate_caches()  # site-packages may have changed since start
+    return importlib.util.find_spec("playwright") is not None
+
+
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
     missing = [v for v in b.needs if not os.environ.get(v, "").strip()]
     if missing:
@@ -162,6 +178,8 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
     port = os.environ.get("POS_PORT", "8000")
     b = replace(b, env={**b.env, "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port}"})
     if b.name == "playwright":
+        if not browser_installed():
+            return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)
         if load_settings()["browser_visible"]:
             # A window you can watch (Settings → Plugins). It needs the
             # desktop's display: servers otherwise get only the SDK's

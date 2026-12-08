@@ -116,7 +116,10 @@ class Browser:
         if self.page is not None and not self.page.is_closed():
             return self.page
         if self._context is None:
-            from playwright.async_api import async_playwright
+            try:
+                from playwright.async_api import async_playwright
+            except ImportError:
+                raise RuntimeError("The browser isn't installed: run `uv sync --extra browser`.") from None
 
             self._pw = await async_playwright().start()
             try:

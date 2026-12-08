@@ -21,6 +21,12 @@ from pos import mcp
 FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
 
 
+
+@pytest.fixture(autouse=True)
+def _browser_installed(monkeypatch):
+    """Playwright is an optional extra; tests of the connector's config don't need it."""
+    monkeypatch.setattr(mcp, "browser_installed", lambda: True)
+
 def fake(name: str = "fake", *extra: str, tools: tuple[str, ...] | None = None, **kw: Any) -> mcp.ServerConfig:
     return mcp.ServerConfig(name=name, command=sys.executable, args=(FAKE, *extra), tools=tools, **kw)
 
@@ -116,8 +122,16 @@ def test_a_user_connector_cannot_declare_itself_read_only(started):
     assert not r.read_only("mcp__fake__echo")
 
 
+def test_the_browser_is_optional(data_dir, monkeypatch):
+    # Playwright is the `browser` extra: without it the connector says how to get it.
+    monkeypatch.setattr(mcp, "browser_installed", lambda: False)
+    pw = _builtin("playwright")
+    assert not pw.enabled and "uv sync --extra browser" in pw.unavailable
+
+
 def test_builtins_are_python_not_npx(data_dir, monkeypatch):
     # No Node.js needed: each built-in is one of pos's own Python servers.
+    monkeypatch.setattr(mcp, "browser_installed", lambda: True)
     monkeypatch.setenv("SEARXNG_URL", "http://localhost:8888")
     monkeypatch.setenv("TAVILY_API_KEY", "x")
     import sys
