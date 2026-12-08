@@ -358,12 +358,19 @@ def _is_empty(response: Any) -> bool:
 
 
 # A command that failed for want of network: pip/uv/npm/curl/git wording.
+# Not "connection refused": inside the sandbox that is a local server (one
+# the command started) that isn't up, worth retrying.
 _NETWORK_ERROR = re.compile(
     r"could not resolve host|temporary failure in name resolution|name or service not known|"
-    r"failed to lookup address|network is unreachable|failed to fetch|connection refused|"
-    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN|"
-    # The sandbox proxy's refusal (local/packages levels).
-    r"tunnel connection failed|CONNECT tunnel failed|ProxyError|blocked by the pos sandbox",
+    r"failed to lookup address|network is unreachable|failed to fetch|"
+    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN",
+    re.I,
+)
+# The sandbox proxy refusing a host (local/packages levels). Other failures
+# there -- a refused port on the sandbox's own localhost -- get no hint.
+_PROXY_REFUSAL = re.compile(
+    r"tunnel connection failed|CONNECT tunnel failed|ProxyError|blocked by the pos sandbox|"
+    r"403 Forbidden",
     re.I,
 )
 _NETWORK_HINT = (
@@ -392,9 +399,11 @@ def shell_network_limit() -> str:
 
 def _network_hint(output: str, network: bool, limited: str = "") -> str:
     """The note to add to a shell result that failed for lack of network."""
-    if network or not _NETWORK_ERROR.search(output or ""):
+    if network:
         return ""
-    return _LIMITED_HINT.format(reach=limited) if limited else _NETWORK_HINT
+    if limited:
+        return _LIMITED_HINT.format(reach=limited) if _PROXY_REFUSAL.search(output or "") else ""
+    return _NETWORK_HINT if _NETWORK_ERROR.search(output or "") else ""
 
 
 def _result_token_limit(context_window: int | None) -> int:

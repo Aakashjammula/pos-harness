@@ -162,17 +162,19 @@ SANDBOX_LEVELS = ("strict", "local", "packages", "network", "off")
 def sandbox_level(env: Any = os.environ) -> str:
     """POS_SANDBOX, or `network` for the older POS_SHELL_NETWORK=1.
     A value that isn't a level falls back to `strict`, with a warning."""
-    raw = (env.get("POS_SANDBOX") or "").strip().lower()
-    if not raw:
-        legacy = (env.get("POS_SHELL_NETWORK") or "").strip().lower() in ("1", "true", "yes")
-        return "network" if legacy else "strict"
-    if raw in SANDBOX_LEVELS:
-        return raw
     import logging
 
-    logging.getLogger(__name__).warning(
-        "POS_SANDBOX=%s is not one of %s; using strict.", raw, ", ".join(SANDBOX_LEVELS))
-    return "strict"
+    log = logging.getLogger(__name__)
+    raw = (env.get("POS_SANDBOX") or "").strip().lower()
+    legacy = (env.get("POS_SHELL_NETWORK") or "").strip().lower() in ("1", "true", "yes")
+    if not raw:
+        return "network" if legacy else "strict"
+    if raw not in SANDBOX_LEVELS:
+        log.warning("POS_SANDBOX=%s is not one of %s; using strict.", raw, ", ".join(SANDBOX_LEVELS))
+        raw = "strict"
+    if legacy and raw != "network":
+        log.warning("POS_SHELL_NETWORK=1 is ignored: POS_SANDBOX=%s decides the shell's network.", raw)
+    return raw
 
 
 def _csv_env(name: str) -> tuple[str, ...]:
@@ -186,6 +188,9 @@ SHELL_NETWORK = SANDBOX_LEVEL == "network"
 SANDBOX_DOMAINS = _csv_env("POS_SANDBOX_DOMAINS")
 # More folders shell commands may write to (e.g. ~/.cache/uv).
 SANDBOX_WRITE = _csv_env("POS_SANDBOX_WRITE")
+# This machine's ports the `local` and `packages` levels may reach (as
+# host.pos.internal). None (unset) means LM Studio's; see sandbox.host_ports.
+SANDBOX_PORTS = os.environ.get("POS_SANDBOX_PORTS")
 
 # Refuse shell commands when they can't be sandboxed (bubblewrap missing or
 # blocked, or not Linux), instead of running them after an approval.

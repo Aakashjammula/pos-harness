@@ -13,8 +13,8 @@ Inside the sandbox a command sees:
   git hooks and config read-only, and pos's own data folder hidden;
 - its own process list, so other processes' environments can't be read;
 - the network its level allows (POS_SANDBOX): none (`strict`, the
-  default), this machine only (`local`), package registries and this
-  machine (`packages`), or everything (`network`). `local` and `packages`
+  default), some of this machine's ports (`local`), package registries
+  too (`packages`), or everything (`network`). `local` and `packages`
   go through an allowlisting proxy (netproxy.py). `off` turns the sandbox
   off: every command then asks for approval, as on Windows.
 
@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -114,8 +115,10 @@ def _probe() -> SandboxStatus:
 _SECRET_DIRS = SECRET_DIRS
 
 
-def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
-    """Secret files and secret folders under `root`, a few levels deep."""
+def _secrets(root: Path, absolute: bool = False) -> tuple[list[Path], list[Path]]:
+    """Secret files and secret folders under `root`, a few levels deep.
+    `absolute` matches names against the whole path, so a folder like
+    ~/.config catches gh/hosts.yml."""
     files: list[Path] = []
     dirs: list[Path] = []
     base = len(root.parts)
@@ -123,19 +126,23 @@ def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
         depth = len(Path(dirpath).parts) - base
         dirs.extend(Path(dirpath) / d for d in dirnames if d in _SECRET_DIRS)
         dirnames[:] = [d for d in dirnames if d not in _SKIP and d not in _SECRET_DIRS and depth < _MAX_DEPTH]
-        rel = Path(dirpath).relative_to(root).as_posix()
+        rel = Path(dirpath).as_posix() if absolute else Path(dirpath).relative_to(root).as_posix()
         files.extend(Path(dirpath) / f for f in filenames if is_secret_path(f"{rel}/{f}"))
     return files, dirs
 
 
-def network_summary(level: str, extra: tuple[str, ...] | None = None) -> str:
+def network_summary(level: str, extra: tuple[str, ...] | None = None,
+                    ports: frozenset[int] | None = None) -> str:
     """What shell commands can reach at `level`, in a few words."""
+    if level not in PROXIED:
+        return {"network": "full", "off": "full (no sandbox)"}.get(level, "none")
     extra = netproxy.clean_domains(config.SANDBOX_DOMAINS if extra is None else extra)
-    if level == "local":
-        return "only " + ", ".join(("localhost", *extra))
-    if level == "packages":
-        return "only " + ", ".join(("PyPI", "npm", "crates.io", "GitHub", *extra, "localhost"))
-    return {"network": "full", "off": "full (no sandbox)"}.get(level, "none")
+    ports = host_ports() if ports is None else ports
+    machine = (f"{netproxy.HOST_ALIAS} (this machine) on port{'s' if len(ports) > 1 else ''} "
+               + ", ".join(map(str, sorted(ports)))) if ports else ""
+    names = (("PyPI", "npm", "crates.io", "GitHub") if level == "packages" else ()) + extra
+    reach = [*names, machine] if machine else list(names)
+    return "only " + ", ".join(reach) if reach else "nothing outside the sandbox"
 
 
 def prompt_note(level: str) -> str:
@@ -143,23 +150,93 @@ def prompt_note(level: str) -> str:
     for the levels the prompt already words (strict, network, off)."""
     if level not in PROXIED:
         return ""
-    return (f"its network reaches {network_summary(level)} ({level} level); other hosts are blocked, "
-            "so for those tell the user the exact command to run themselves")
+    return (f"its network reaches {network_summary(level)} ({level} level; localhost is the sandbox's own); "
+            "other hosts are blocked, so for those tell the user the exact command to run themselves")
 
 
 def _pos_port() -> int | None:
+    # Set by `pos --port`; uvicorn run directly (Docker) serves on 8000.
     raw = os.environ.get("POS_PORT", "8000")
     return int(raw) if raw.isdigit() else None
+
+
+# The port `npm run dev` serves the UI on (frontend/vite.config.ts); it
+# passes API calls to pos, so it is closed too when pos runs from source.
+_DEV_UI_PORT = 3000
+
+
+def closed_ports() -> frozenset[int]:
+    """This machine's ports a sandboxed command may never reach: pos's own
+    server, and its dev UI when pos runs from a source checkout."""
+    ports = {p for p in (_pos_port(),) if p}
+    if (Path(__file__).resolve().parents[2] / "frontend" / "vite.config.ts").is_file():
+        ports.add(_DEV_UI_PORT)
+    return frozenset(ports)
+
+
+_LMSTUDIO_PORT = 1234
+_warned: set[str] = set()
+_warned_lock = threading.Lock()
+
+
+def _warn_once(key: str, message: str, *args: Any) -> None:
+    with _warned_lock:
+        if key in _warned:
+            return
+        _warned.add(key)
+    logger.warning(message, *args)
+
+
+def host_ports(raw: str | None = None, lmstudio_url: str | None = None) -> frozenset[int]:
+    """This machine's ports open to `local` and `packages`: POS_SANDBOX_PORTS
+    (`none` for none), or by default LM Studio's -- 1234 and the port of a
+    loopback LMSTUDIO_BASE_URL. pos's own ports are never among them."""
+    from urllib.parse import urlsplit
+
+    raw = config.SANDBOX_PORTS if raw is None else raw
+    ports: set[int] = set()
+    if raw is None or not raw.strip():
+        ports.add(_LMSTUDIO_PORT)
+        url = urlsplit(config.LMSTUDIO_BASE_URL if lmstudio_url is None else lmstudio_url or "")
+        try:
+            if url.hostname in netproxy.LOCALHOSTS and url.port:
+                ports.add(url.port)
+        except ValueError:
+            pass
+    elif raw.strip().lower() != "none":
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if entry.isdigit() and 1 <= int(entry) <= 65535:
+                ports.add(int(entry))
+            elif entry:
+                _warn_once(f"port:{entry}", "POS_SANDBOX_PORTS: %r is not a port; ignored.", entry)
+    for port in ports & closed_ports():
+        _warn_once(f"closed:{port}", "POS_SANDBOX_PORTS: %s is pos's own port and stays closed.", port)
+    return frozenset(ports - closed_ports())
 
 
 def proxy_for(level: str) -> netproxy.SandboxProxy | None:
     """The proxy for `level`, started on first use; None when the level
     has none. pos's own port stays closed: the API is not for commands."""
-    allow = netproxy.allowlist_for(level, config.SANDBOX_DOMAINS, _pos_port())
+    allow = netproxy.allowlist_for(level, config.SANDBOX_DOMAINS, host_ports(), closed_ports())
     return netproxy.shared(allow, level) if allow else None
 
 
-_refused: set[str] = set()
+# Folder names that make a folder run things later, outside the sandbox.
+_RUNS_LATER = {"bin", "sbin", "autostart", "systemd", "environment.d"}
+
+
+def _protected() -> list[Path]:
+    """Folders POS_SANDBOX_WRITE may not open, nor any folder inside or
+    above them: toolchains (bound read-only), pos's Python and code, pos's
+    data, and folders whose contents run at login."""
+    from pos import db
+
+    home = Path.home().resolve()
+    places = [home / sub for sub in _HOME_TOOLCHAINS]
+    places += [home / ".config" / "systemd", home / ".config" / "autostart", home / ".local" / "share" / "applications"]
+    places += [Path(sys.prefix), Path(sys.base_prefix), Path(__file__).parent, Path(db.DB_DIR)]
+    return [p.resolve() for p in places]
 
 
 def check_write_dir(raw: str) -> tuple[Path | None, str]:
@@ -169,15 +246,15 @@ def check_write_dir(raw: str) -> tuple[Path | None, str]:
         return None, "not an absolute path"
     path = path.resolve()
     home = Path.home().resolve()
-    from pos import db
-
-    data = Path(db.DB_DIR).resolve()
     if path == Path("/") or path == home or path in home.parents:
         return None, "that would open the whole home folder or system"
     if is_secret_path(str(path)):
         return None, "it is a credentials folder or inside one"
-    if path == data or data in path.parents or path in data.parents:
-        return None, "it holds pos's own data"
+    if _RUNS_LATER & {part.lower() for part in path.parts}:
+        return None, "programs in it run outside the sandbox later"
+    for place in _protected():
+        if path == place or place in path.parents or path in place.parents:
+            return None, f"it overlaps {place}, which pos keeps read-only or hidden"
     if not path.is_dir():
         return None, "no such folder"
     return path, ""
@@ -191,10 +268,62 @@ def write_dirs(raw: tuple[str, ...] | None = None) -> list[str]:
         path, why = check_write_dir(entry)
         if path is not None:
             kept.append(str(path))
-        elif entry not in _refused:
-            _refused.add(entry)
-            logger.warning("POS_SANDBOX_WRITE: %s is not made writable: %s.", entry, why)
+        else:
+            _warn_once(f"write:{entry}", "POS_SANDBOX_WRITE: %s is not made writable: %s.", entry, why)
     return kept
+
+
+_WRITE_TTL = 30.0
+_write_cache: dict[Path, tuple[float, list[str]]] = {}
+_write_cache_lock = threading.Lock()
+
+
+def _write_protection(path: Path) -> list[str]:
+    """Blanks the secrets in an extra writable folder and protects the git
+    repositories at its top (its own, and those just inside it). Walking a
+    big cache folder takes a while, so the answer is kept a short time."""
+    now = time.monotonic()
+    with _write_cache_lock:
+        hit = _write_cache.get(path)
+        if hit and now - hit[0] < _WRITE_TTL:
+            return hit[1]
+    args: list[str] = []
+    files, dirs = _secrets(path, absolute=True)
+    for secret in files:
+        args += ["--ro-bind", "/dev/null", str(secret)]
+    for secret in dirs:
+        args += ["--tmpfs", str(secret)]
+    try:
+        repos = [path, *(p for p in path.iterdir() if p.is_dir() and not p.is_symlink())]
+    except OSError:
+        repos = [path]
+    for repo in repos:
+        args += _git_protection(repo)
+    with _write_cache_lock:
+        _write_cache[path] = (now, args)
+    return args
+
+
+def _python_binds() -> list[str]:
+    """What the relay needs of pos's own Python when it lives in the hidden
+    home folder and not in a toolchain folder that is shown anyway: just
+    the interpreter, its standard library and libpython -- never a whole
+    folder like ~/.local."""
+    home = Path.home().resolve()
+    exe = Path(os.path.realpath(sys.executable))
+    stdlib = Path(os.__file__).resolve().parent
+    base = Path(sys.base_prefix).resolve()
+    shown = [home / sub for sub in _HOME_TOOLCHAINS]
+    args: list[str] = []
+    for path in (exe, stdlib, *base.glob("lib/libpython*.so*")):
+        if home not in path.parents or any(s == path or s in path.parents for s in shown):
+            continue
+        if path in (home, home / ".local") or path.parent == home:
+            _warn_once("python-bind", "Sandbox: not binding %s for the network relay; it is too broad.", path)
+            continue
+        if path.exists():
+            args += ["--ro-bind", str(path), str(path)]
+    return args
 
 
 def _proxy_args(proxy_dir: str) -> list[str]:
@@ -203,15 +332,11 @@ def _proxy_args(proxy_dir: str) -> list[str]:
     args = ["--ro-bind", proxy_dir, _NET_DIR]
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
         args += ["--setenv", name, url]
-    # Empty, so localhost goes through the proxy too: inside the sandbox,
-    # localhost is the sandbox's own; the proxy reaches the machine's.
+    # localhost stays the sandbox's own, so a server a command starts can be
+    # reached as usual; this machine is host.pos.internal, via the proxy.
     for name in ("NO_PROXY", "no_proxy"):
-        args += ["--setenv", name, ""]
-    # The relay runs on pos's own Python, which may live in the hidden home.
-    base = Path(sys.base_prefix).resolve()
-    if Path.home().resolve() in base.parents:
-        args += ["--ro-bind", str(base), str(base)]
-    return args
+        args += ["--setenv", name, "localhost,127.0.0.1,::1"]
+    return args + _python_binds()
 
 
 def relay_command(command: str) -> list[str]:
@@ -298,12 +423,13 @@ def bwrap_args(
         if path.is_dir():
             args += ["--ro-bind", str(path), str(path)]
     args += _git_protection(root)
-    for place in (root, *extra_write):
-        secret_files, secret_dirs = _secrets(place)
-        for secret in secret_files:
-            args += ["--ro-bind", "/dev/null", str(secret)]
-        for secret in secret_dirs:
-            args += ["--tmpfs", str(secret)]
+    secret_files, secret_dirs = _secrets(root)
+    for secret in secret_files:
+        args += ["--ro-bind", "/dev/null", str(secret)]
+    for secret in secret_dirs:
+        args += ["--tmpfs", str(secret)]
+    for path in extra_write:
+        args += _write_protection(path)
     cargo_credentials = home / ".cargo" / "credentials.toml"
     if cargo_credentials.is_file():
         args += ["--ro-bind", "/dev/null", str(cargo_credentials)]
