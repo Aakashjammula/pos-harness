@@ -107,6 +107,42 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
     cache_creation INTEGER NOT NULL DEFAULT 0,
     cost REAL NOT NULL DEFAULT 0
 );
+
+-- Tasks that run on their own at set times (schedules.py). Times are UTC
+-- ISO text, so comparing the text compares the times.
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    model TEXT,
+    reasoning_effort TEXT NOT NULL DEFAULT '',
+    when_spec TEXT NOT NULL,
+    timezone TEXT NOT NULL,
+    permission TEXT NOT NULL DEFAULT 'read_only',
+    allow_browser INTEGER NOT NULL DEFAULT 0,
+    catch_up INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT,
+    last_run_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- One row per time a schedule came due, whatever happened: run, skipped
+-- because the last one was still going, missed while pos was closed...
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    schedule_id INTEGER NOT NULL,
+    due_at TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    status TEXT NOT NULL,
+    thread_id TEXT,
+    error TEXT,
+    cost REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs (schedule_id);
 """
 
 
@@ -121,7 +157,91 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
+    _add_branch_columns(conn)
+    _add_schedule_columns(conn)
     return conn
+
+
+def _add_schedule_columns(conn: sqlite3.Connection) -> None:
+    """Marks the chats a scheduled task made: which task, and whether the
+    user has looked at it yet (the sidebar's dot). Added to older databases."""
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
+    if "schedule_id" in columns:
+        return
+    try:
+        conn.executescript(
+            """
+            ALTER TABLE sessions ADD COLUMN schedule_id INTEGER;
+            ALTER TABLE sessions ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;
+            """
+        )
+        conn.commit()
+    except sqlite3.OperationalError as e:
+        if "duplicate column" not in str(e):  # another connection just did it
+            raise
+
+
+def _add_branch_columns(conn: sqlite3.Connection) -> None:
+    """Turns as a tree, so a message can be edited or retried and both
+    versions kept (branches.py). Added to databases from before that;
+    their chats become one straight branch."""
+    if not _missing_branch_columns(conn):
+        return
+    conn.commit()
+    # One transaction for all of it (SQLite can roll back ALTER TABLE): a
+    # crash halfway must not leave some columns added and the backfill never
+    # run. IMMEDIATE takes the write lock now, so a second connection
+    # migrating at the same moment waits, then finds nothing left to do.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _add_columns(conn, _missing_branch_columns(conn))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+# The branch columns, by table. turns.base_checkpoint: the agent's checkpoint
+# before this message (user turns), where an edit or retry starts again from.
+# turns.end_checkpoint: the checkpoint after this reply (assistant turns),
+# where the conversation goes on from when this branch is shown.
+# turns.end_snapshot: the folder as this branch left it, taken when another
+# branch is shown, so coming back puts the files back too.
+_BRANCH_COLUMNS = (
+    ("turns", "parent_id", "INTEGER"),
+    ("turns", "base_checkpoint", "TEXT"),
+    ("turns", "end_checkpoint", "TEXT"),
+    ("turns", "end_snapshot", "TEXT"),
+    ("sessions", "head_turn_id", "INTEGER"),
+)
+
+
+def _missing_branch_columns(conn: sqlite3.Connection) -> set[str]:
+    have = {
+        table: {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 -- fixed names
+        for table in ("turns", "sessions")
+    }
+    return {name for table, name, _ in _BRANCH_COLUMNS if name not in have[table]}
+
+
+def _add_columns(conn: sqlite3.Connection, missing: set[str]) -> None:
+    """Adds the missing branch columns, checked one by one, and fills in the
+    tree only for a column added just now (never over real branch data)."""
+    for table, name, kind in _BRANCH_COLUMNS:
+        if name in missing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    # head_turn_id was the last column the old one-ALTER-at-a-time migration
+    # added, right before its backfill: missing, the tree was never filled in
+    # and the app (which needs it) can't have branched anything yet.
+    if "parent_id" in missing or "head_turn_id" in missing:
+        # Older chats become one straight branch: each turn follows the one before.
+        conn.execute(
+            """UPDATE turns SET parent_id = (
+                   SELECT MAX(t2.id) FROM turns t2 WHERE t2.thread_id = turns.thread_id AND t2.id < turns.id
+               ) WHERE parent_id IS NULL"""
+        )
+    if "head_turn_id" in missing:
+        conn.execute("UPDATE sessions SET head_turn_id = (SELECT MAX(id) FROM turns WHERE thread_id = sessions.id)")
 
 
 def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:

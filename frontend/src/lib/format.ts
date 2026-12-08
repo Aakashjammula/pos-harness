@@ -1,6 +1,30 @@
 import type { Latency, Usage } from "./types";
 
 /** 1048576 -> "1M", 200000 -> "200k", 4200 -> "4.2k". */
+/** A server timestamp in ms, or NaN. SQLite's are UTC without a zone
+ * ("2026-12-08 10:42:00"), which `new Date()` would take as local time. */
+export function parseServerTime(when: string): number {
+  return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(when) ? when : `${when.replace(" ", "T")}Z`);
+}
+
+/** "just now", "5 min ago", "3 hours ago", "2 days ago", then the date. */
+export function timeAgo(when: string, now = Date.now()): string {
+  const t = parseServerTime(when);
+  if (Number.isNaN(t)) return "";
+  const s = Math.max(0, (now - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) {
+    const h = Math.floor(s / 3600);
+    return `${h} hour${h === 1 ? "" : "s"} ago`;
+  }
+  if (s < 7 * 86400) {
+    const d = Math.floor(s / 86400);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }
+  return new Date(t).toLocaleDateString();
+}
+
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${+(n / 1_000).toFixed(1)}k`;

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 // UI and the API share an origin as they do when pos serves the build --
 // the API token cookie then just works. Sign in once at the backend's link
 // (http://localhost:8000/?token=...); the cookie covers every port.
-const API = ["/chat", "/diff", "/features", "/fs", "/mcp", "/models", "/sessions", "/settings", "/system-prompt", "/tools", "/usage", "/login"];
+const API = ["/chat", "/diff", "/features", "/fs", "/mcp", "/models", "/schedules", "/sessions", "/settings", "/system-prompt", "/tools", "/usage", "/login"];
 const backend = process.env.POS_BACKEND ?? "http://localhost:8000";
 
 export default defineConfig({

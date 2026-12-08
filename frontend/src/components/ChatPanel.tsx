@@ -6,6 +6,7 @@ import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
 import { ArrowDownIcon, FolderIcon, MenuIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { AssistantMessage } from "./AssistantMessage";
+import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadDocument } from "@/lib/files";
 import { fetchSettings, fetchTools } from "@/lib/tools";
@@ -58,8 +59,15 @@ interface ChatPanelProps {
   restoreDraft?: string | null;
   /** Changes whenever a different chat is shown (new or opened). */
   chatVersion: number;
+  /** Which chat the box is typing into ("new" before it has an id): what
+   * you were typing is kept per chat, and comes back when you return. */
+  draftKey?: string;
   /** Undoes a reply's file changes, given the snapshot taken before it. */
   onUndo?: (snapshot: string) => void;
+  /** Sends text as a new version of one of your messages (Edit, Retry). */
+  onResend?: (turnId: number, text: string) => void;
+  /** Shows another version of one of your messages. */
+  onSwitchVersion?: (turnId: number) => void;
   /** Set when shell commands can't be sandboxed on this machine. */
   sandboxWarning?: string | null;
   onDraftTaken?: () => void;
@@ -107,6 +115,25 @@ function menuFor(value: string, caret: number): MenuState | null {
   return null;
 }
 
+// Per browser only, as a convenience: storage may be blocked, and then
+// drafts just aren't kept.
+const draftStore = (key: string) => `pos.draft.${key}`;
+function loadDraft(key: string): string {
+  try {
+    return localStorage.getItem(draftStore(key)) ?? "";
+  } catch {
+    return "";
+  }
+}
+function saveDraft(key: string, text: string) {
+  try {
+    if (text.trim()) localStorage.setItem(draftStore(key), text);
+    else localStorage.removeItem(draftStore(key));
+  } catch {
+    // storage blocked: nothing kept
+  }
+}
+
 export function ChatPanel({
   lines,
   lineCountLabel,
@@ -147,13 +174,28 @@ export function ChatPanel({
   restoreDraft,
   onDraftTaken,
   chatVersion,
+  draftKey = "new",
   onUndo,
+  onResend,
+  onSwitchVersion,
   sandboxWarning,
   onOpenSidebar,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [textValue, setTextValue] = useState("");
+  const [textValue, setTextValue] = useState(() => loadDraft(draftKey));
+
+  // What you were typing, per chat: switching chats (or reloading) keeps it.
+  const draftKeyRef = useRef(draftKey);
+  useEffect(() => {
+    if (draftKeyRef.current === draftKey) return;
+    draftKeyRef.current = draftKey;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the other chat's draft comes back
+    setTextValue(loadDraft(draftKey));
+  }, [draftKey]);
+  useEffect(() => {
+    saveDraft(draftKeyRef.current, textValue);
+  }, [textValue]);
 
   // A message the server refused comes back to the box it was typed in.
   useEffect(() => {
@@ -563,21 +605,14 @@ export function ChatPanel({
                     </div>
                   );
                 }
-                // Your own message stays literal -- a line starting with "#"
-                // or "-" is text you typed, not a heading.
                 return (
-                  <div key={line.id} className="mb-8 flex justify-end">
-                    <div className="max-w-[85%] rounded-[20px] bg-user-bubble px-4 py-2.5 text-[16px] leading-7 break-words whitespace-pre-wrap">
-                      {line.images && line.images.length > 0 && (
-                        <div className="mb-1.5 flex flex-wrap gap-1.5">
-                          {line.images.map((src, n) => (
-                            <img key={n} src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
-                          ))}
-                        </div>
-                      )}
-                      {line.text}
-                    </div>
-                  </div>
+                  <UserMessage
+                    key={line.id}
+                    line={line}
+                    canAct={!replying && !readOnly}
+                    onResend={onResend}
+                    onSwitch={onSwitchVersion}
+                  />
                 );
               })}
             </div>

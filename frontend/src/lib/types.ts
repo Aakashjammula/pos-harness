@@ -93,4 +93,12 @@ export interface TranscriptLine {
   liveThinking?: string;
   usage?: Usage;
   latency?: Latency;
+  /** Your messages: the stored turn's id, once the server has it. */
+  turnId?: number;
+  /** Your messages: the ids of this message's versions (edits, retries). */
+  versions?: number[];
+  /** False for messages from before pos kept versions: no Edit or Retry. */
+  canEdit?: boolean;
+  /** When it was sent, as the server stored it (UTC). */
+  createdAt?: string;
 }

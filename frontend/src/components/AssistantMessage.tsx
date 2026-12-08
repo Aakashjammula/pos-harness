@@ -162,7 +162,7 @@ export function AssistantMessage({ lines, streaming, latest, activity, onOpenFil
           carry on.
         </span>
       );
-  } else body = reply.trim() ? <Markdown>{reply}</Markdown> : null;
+  } else body = reply.trim() ? <Markdown streaming={streaming}>{reply}</Markdown> : null;
 
   return (
     <div className="group/msg grid min-w-0 gap-3">

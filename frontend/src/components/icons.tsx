@@ -102,6 +102,15 @@ export function UndoIcon({ className }: { className?: string }) {
   );
 }
 
+export function RetryIcon({ className }: { className?: string }) {
+  return (
+    <svg {...stroke} className={className} aria-hidden="true">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+      <path d="M21 3v5h-5" />
+    </svg>
+  );
+}
+
 export function InfoIcon({ className }: { className?: string }) {
   return (
     <svg {...stroke} className={className} aria-hidden="true">
@@ -123,6 +132,15 @@ export function ArrowDownIcon({ className }: { className?: string }) {
   return (
     <svg {...stroke} className={className} aria-hidden="true">
       <path d="M12 5v14M19 12l-7 7-7-7" />
+    </svg>
+  );
+}
+
+export function ClockIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
     </svg>
   );
 }

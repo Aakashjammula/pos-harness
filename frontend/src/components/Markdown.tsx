@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Mermaid } from "./Mermaid";
 import { CopyButton } from "./CopyButton";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -10,11 +10,13 @@ let highlighter: Promise<Highlighter> | null = null;
 const loadHighlighter = () => (highlighter ??= import("@/lib/highlight"));
 
 /** A fenced block: a header with its language and a Copy button, the code
- * below, highlighted once highlight.js has loaded (plain until then). */
-function CodeBlock({ code, language }: { code: string; language: string }) {
+ * below, highlighted once highlight.js has loaded (plain until then). A
+ * block still being written (`open`) stays plain: re-highlighting every
+ * streamed chunk was the main cost of rendering a long reply. */
+function CodeBlock({ code, language, open = false, note }: { code: string; language: string; open?: boolean; note?: string }) {
   const [html, setHtml] = useState<{ code: string; html: string | null } | null>(null);
   useEffect(() => {
-    if (!language) return;
+    if (!language || open) return;
     let live = true;
     loadHighlighter()
       .then((h) => live && setHtml({ code, html: h.highlight(code, language) }))
@@ -22,14 +24,17 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
     return () => {
       live = false;
     };
-  }, [code, language]);
+  }, [code, language, open]);
   // A result for older text (still streaming) is dropped, not shown stale.
   const highlighted = html?.code === code ? html.html : null;
 
   return (
     <div className="my-4 overflow-hidden rounded-xl border border-border bg-surface-sunken first:mt-0 last:mb-0">
       <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[12px] text-text-muted">
-        <span className="font-mono">{language || "text"}</span>
+        <span className="font-mono">
+          {language || "text"}
+          {note && <span className="ml-2 font-sans text-text-faint">{note}</span>}
+        </span>
         <CopyButton
           text={code}
           showLabel
@@ -45,6 +50,72 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
       </pre>
     </div>
   );
+}
+
+// The markdown being shown, for the parts that need its text: whether a
+// fenced block is finished yet, and a table's own markdown for Copy. Read
+// from context so those components keep their identity while text streams
+// in -- new ones each chunk would remount every code block. `streaming`:
+// whether more text is still coming, so an unclosed last block is unfinished
+// rather than a reply that simply never closed its fence.
+const Source = createContext({ source: "", streaming: false });
+
+type Position = { start?: { offset?: number }; end?: { offset?: number } } | undefined;
+
+function sliceOf(source: string, pos: Position): string {
+  return pos?.start?.offset != null && pos.end?.offset != null ? source.slice(pos.start.offset, pos.end.offset) : "";
+}
+
+/** Whether a fenced block has its closing fence. While a reply streams, its
+ * last block may not: it then runs to the end of the text instead. */
+function isClosed(source: string, pos: Position): boolean {
+  const text = sliceOf(source, pos).trim();
+  return text.split("\n").length > 1 && /(```|~~~)$/.test(text);
+}
+
+/** Tables sit in a card that scrolls sideways when wide, rather than
+ * stretching the transcript; Copy gives back the table's markdown. */
+function Table({ position, children }: { position: Position; children: ReactNode }) {
+  const { source } = useContext(Source);
+  return (
+    <div className="my-4 overflow-hidden rounded-xl border border-border first:mt-0 last:mb-0">
+      <div className="flex items-center justify-end border-b border-border px-2 py-1 text-[12px] text-text-muted">
+        <CopyButton
+          text={sliceOf(source, position).trim()}
+          label="Copy table"
+          showLabel
+          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-sunken hover:text-text"
+        />
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-[14px] leading-6">{children}</table>
+      </div>
+    </div>
+  );
+}
+
+/** A fenced block, read from the syntax tree: code, or a ```mermaid diagram
+ * -- drawn once the block is complete. A half-written diagram doesn't
+ * parse, and drawing each chunk flashed errors while it streamed. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- react-markdown's hast element
+function Fenced({ node }: { node: any }) {
+  const { source, streaming } = useContext(Source);
+  const code = node?.children?.[0];
+  const classes = code && "properties" in code ? code.properties?.className : undefined;
+  const language =
+    (Array.isArray(classes) ? classes.map(String).find((c: string) => c.startsWith("language-")) : undefined)?.slice(9) ?? "";
+  const text =
+    code && "children" in code ? code.children.map((c: { value?: unknown }) => ("value" in c ? String(c.value) : "")).join("") : "";
+  // Once the reply is done, every block is as complete as it will get.
+  const open = streaming && !isClosed(source, node?.position);
+  if (language === "mermaid") {
+    return open ? (
+      <CodeBlock code={text.replace(/\n$/, "")} language="mermaid" open note="the diagram appears when it is complete" />
+    ) : (
+      <Mermaid code={text.trim()} />
+    );
+  }
+  return <CodeBlock code={text.replace(/\n$/, "")} language={language.toLowerCase()} open={open} />;
 }
 
 /**
@@ -83,43 +154,31 @@ const COMPONENTS: Components = {
   ),
   hr: () => <hr className="my-6 border-border" />,
 
-  // Tables need the wrapper: a wide one should scroll inside the message
-  // rather than stretch the transcript.
-  table: ({ children }) => (
-    <div className="my-4 overflow-x-auto">
-      <table className="w-full border-collapse text-[14px] leading-6">{children}</table>
-    </div>
-  ),
-  thead: ({ children }) => <thead className="border-b border-border">{children}</thead>,
+  table: ({ node, children }) => <Table position={node?.position as Position}>{children}</Table>,
+  thead: ({ children }) => <thead className="border-b border-border bg-surface-sunken">{children}</thead>,
   tr: ({ children }) => <tr className="border-b border-border last:border-0">{children}</tr>,
-  th: ({ children }) => <th className="px-2.5 py-1.5 text-left font-semibold whitespace-nowrap">{children}</th>,
-  td: ({ children }) => <td className="px-2.5 py-1.5 align-top">{children}</td>,
+  th: ({ children }) => <th className="px-3 py-2 text-left font-semibold whitespace-nowrap">{children}</th>,
+  td: ({ children }) => <td className="px-3 py-2 align-top">{children}</td>,
 
   // react-markdown gives inline code a bare <code>, and fenced blocks a
-  // <pre> wrapping a <code> -- so <pre> becomes the whole block, read from
-  // the syntax tree, and <code> only styles itself when it is inline.
-  pre: ({ node }) => {
-    const code = node?.children?.[0];
-    const classes = code && "properties" in code ? code.properties?.className : undefined;
-    const language =
-      (Array.isArray(classes) ? classes.map(String).find((c) => c.startsWith("language-")) : undefined)?.slice(9) ?? "";
-    const text =
-      code && "children" in code ? code.children.map((c) => ("value" in c ? String(c.value) : "")).join("") : "";
-    // ```mermaid blocks become diagrams.
-    if (language === "mermaid") return <Mermaid code={text.trim()} />;
-    return <CodeBlock code={text.replace(/\n$/, "")} language={language.toLowerCase()} />;
-  },
+  // <pre> wrapping a <code> -- so <pre> becomes the whole block, and <code>
+  // only styles itself when it is inline.
+  pre: ({ node }) => <Fenced node={node} />,
   code: ({ children }) => (
     <code className="rounded-md bg-surface-sunken px-[0.35em] py-[0.15em] font-mono text-[0.86em]">{children}</code>
   ),
 };
 
-export function Markdown({ children }: { children: string }) {
+/** `streaming`: the text is a reply still arriving (see `Source`). */
+export function Markdown({ children, streaming = false }: { children: string; streaming?: boolean }) {
+  const source = useMemo(() => ({ source: children, streaming }), [children, streaming]);
   return (
     <div className="markdown min-w-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
-        {children}
-      </ReactMarkdown>
+      <Source.Provider value={source}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+          {children}
+        </ReactMarkdown>
+      </Source.Provider>
     </div>
   );
 }

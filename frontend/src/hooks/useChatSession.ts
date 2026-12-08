@@ -23,6 +23,9 @@ interface SendOptions {
   /** Images to send with the message (vision models only). */
   images?: ImageAttachment[];
   permissionMode?: "manual" | "auto" | "full" | "plan";
+  /** A new version of this earlier message of yours (Edit or Retry): the
+   * transcript drops it and everything after, and the reply starts again. */
+  editOf?: number;
 }
 
 /**
@@ -87,6 +90,20 @@ export function useChatSession() {
       if ((!value && !images.length && !options.resume) || abortRef.current) return;
       setPendingApproval(null);
       setPendingPlan(null);
+      // The lines an edit takes off the end, kept until the server accepts
+      // the edit (its `turn` event): refused, they go back, since the
+      // conversation on the server never changed.
+      let removed: TranscriptLine[] = [];
+      let accepted = false;
+      if (options.editOf != null) {
+        const editOf = options.editOf;
+        setLines((prev) => {
+          const at = prev.findIndex((l) => l.who === "you" && l.turnId === editOf);
+          if (at < 0) return prev;
+          removed = prev.slice(at);
+          return prev.slice(0, at);
+        });
+      }
 
       const youId = nextLineId();
       // A plan answer is the user's turn too: show it as one.
@@ -144,6 +161,7 @@ export function useChatSession() {
           reasoning_effort: options.reasoningEffort ?? "",
           model: options.model ?? null,
           ...(options.resume ? { resume: options.resume } : {}),
+          ...(options.editOf != null ? { edit_of: options.editOf } : {}),
           ...(images.length ? { images } : {}),
           permission_mode: options.permissionMode ?? "manual",
         },
@@ -153,6 +171,14 @@ export function useChatSession() {
               setThreadId(id);
               setHistoryVersion((v) => v + 1); // a new session now exists
             }
+          },
+          onTurn: (id, versions) => {
+            accepted = true;
+            // A plan answer or a message with images can't be sent again as
+            // text (the images aren't kept, the answer isn't text): the
+            // server says the same when the chat is reloaded.
+            const canEdit = !planLine && !images.length;
+            patchLine(youId, (l) => ({ ...l, turnId: id, versions, canEdit, createdAt: new Date().toISOString() }));
           },
           onToken: (piece) => {
             setActivity(null); // text arriving means the tool work is done
@@ -228,9 +254,15 @@ export function useChatSession() {
               // notice above the composer explains it.
               // Nothing was sent or stored, so take the message back out of
               // the transcript and hand its text back to the composer.
-              setLines((prev) => prev.filter((l) => l.id !== botId && l.id !== youId));
+              setLines((prev) => [...prev.filter((l) => l.id !== botId && l.id !== youId), ...(accepted ? [] : removed)]);
               setRefusedDraft(value);
               setFolderMissing(true);
+              return;
+            }
+            if (!accepted && removed.length) {
+              // An edit the server refused: put the conversation back as it was.
+              setLines((prev) => [...prev.filter((l) => l.id !== botId && l.id !== youId), ...removed]);
+              addLine("error", message);
               return;
             }
             // Drop the empty bubble if nothing had arrived; keep partial text if it had.
@@ -250,7 +282,10 @@ export function useChatSession() {
         })
         .catch((e: unknown) => {
           if ((e as Error).name === "AbortError") return; // a new chat started mid-reply
-          setLines((prev) => prev.filter((l) => l.id !== botId || l.text !== ""));
+          if (!accepted && removed.length) {
+            // The edit never reached the server: the old messages still stand.
+            setLines((prev) => [...prev.filter((l) => l.id !== botId && l.id !== youId), ...removed]);
+          } else setLines((prev) => prev.filter((l) => l.id !== botId || l.text !== ""));
           addLine("error", `Connection problem: ${(e as Error).message}`);
         })
         .finally(() => {
@@ -313,7 +348,14 @@ export function useChatSession() {
         shown.push(turn);
       });
       setLines(
-        shown.map((turn) => ({
+        shown.map((turn): TranscriptLine => {
+          // A reply that failed before writing anything is stored so the
+          // branch moves on past it; show it as the error it was, not as an
+          // empty bubble.
+          const failed = turn.role !== "user" && turn.finish_reason === "error" && !turn.text.trim();
+          return failed
+            ? { id: nextLineId(), who: "error", text: "This reply failed before it finished." }
+            : {
           id: nextLineId(),
           who: turn.role === "user" ? "you" : "bot",
           text: turn.text,
@@ -334,7 +376,11 @@ export function useChatSession() {
               }
             : undefined,
           latency: latencyOf(turn.usage),
-        }))
+          ...(turn.role === "user"
+            ? { turnId: turn.id, versions: turn.versions, canEdit: turn.can_edit, createdAt: turn.created_at }
+            : {}),
+              };
+        })
       );
       const count = turns.filter((t) => t.role === "user" || t.role === "assistant").length;
       setLineCountLabel(count ? `${count}${count === 1 ? " message" : " messages"}` : "");

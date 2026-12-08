@@ -58,6 +58,7 @@ from pydantic import BaseModel, Field
 
 from pos import agent as agent_mod
 from pos import config
+from pos import branches
 from pos import db
 from pos import errors
 from pos import files
@@ -71,7 +72,9 @@ from pos import routes_files
 from pos import routes_diff
 from pos import routes_features
 from pos import routes_mcp
+from pos import routes_schedules
 from pos import sandbox
+from pos import schedules
 from pos import features, snapshots
 from pos import titles
 from pos import trace as trace_mod
@@ -81,6 +84,8 @@ from pos import usage
 # Enough of a tool's output to recognise it mid-stream; the full result is
 # in the turn's stored trace.
 TOOL_PREVIEW_CHARS = 300
+# Between two rounds' text in the saved reply: what the UI puts there live.
+_PARAGRAPH = "\n\n"
 
 # While a tool call's arguments stream in (a whole file, for write_file),
 # report its size at most this often -- enough to show it is moving.
@@ -132,6 +137,9 @@ class ChatBody(BaseModel):
     # "manual": ask before every action that changes things; "auto": run them
     # and stop only for unsafe-looking ones (agent._looks_unsafe).
     permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
+    # A new version of that earlier message of yours (Edit, or Retry with
+    # the same text): the chat goes back to just before it (branches.py).
+    edit_of: int | None = None
 
 
 class StopBody(BaseModel):
@@ -290,6 +298,11 @@ def _stream_turn(
                 continue
             kind, piece = _delta_of(event)
             if kind == "text":
+                # A round's text after an earlier round's starts its own
+                # paragraph, as the UI shows it live; otherwise the saved
+                # reply glues them ("...`a - b`.Added ...").
+                if piece and not out["round"] and out["text"] and not out["text"].endswith(_PARAGRAPH):
+                    out["text"] += _PARAGRAPH
                 out["text"] += piece
                 out["round"] += piece
                 out.setdefault("first_token_at", time.monotonic())
@@ -452,9 +465,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Servers start in the background so a slow or hanging one never
         # delays the app; their tools join chats once they are up.
         starting = asyncio.create_task(asyncio.to_thread(_start_mcp))
+        # The timer for scheduled tasks: needs the checkpointer, so it starts
+        # here and stops before the checkpointer closes.
+        await schedules.scheduler.start()
         try:
             yield
         finally:
+            await schedules.scheduler.stop()
             await starting
             await asyncio.to_thread(mcp.registry.stop)
 
@@ -474,6 +491,7 @@ app.include_router(routes_files.router)
 app.include_router(routes_mcp.router)
 app.include_router(routes_features.router)
 app.include_router(routes_diff.router)
+app.include_router(routes_schedules.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -490,378 +508,518 @@ async def chat_stream(body: ChatBody):
         raise HTTPException(status_code=422, detail="message is empty")
     if body.resume is not None and body.thread_id is None:
         raise HTTPException(status_code=422, detail="resume needs the chat's thread_id")
+    if body.edit_of is not None and (body.thread_id is None or body.resume is not None):
+        raise HTTPException(status_code=422, detail="edit_of needs the chat's thread_id, and no resume")
+    return StreamingResponse(run_turn(body), media_type="text/event-stream")
 
+
+@dataclasses.dataclass
+class Unattended:
+    """How a turn runs with nobody watching: a scheduled task (schedules.py).
+
+    Attributes:
+        mode: The permission mode, kept for every resume -- unlike a chat,
+            whose resume falls back to manual (see run_turn).
+        allow_browser: Whether the browser connector's tools are offered.
+        decisions: The answers to the approval the last run stopped at, one
+            per waiting call, each {"type": "approve"} or {"type": "reject",
+            "message": ...}.
+    """
+
+    mode: str
+    allow_browser: bool = False
+    decisions: list[dict] | None = None
+
+
+async def run_turn(body: ChatBody, unattended: Unattended | None = None) -> AsyncIterator[str]:
+    """Runs one turn of a chat and yields it as server-sent events.
+
+    The core of POST /chat/stream, shared with scheduled tasks so they take
+    the very same path -- snapshots, branches, cost, trace -- without a
+    browser. `body` is assumed valid (chat_stream checks it).
+    """
+    text = body.message.strip()
     new_session = body.thread_id is None
     thread_id = body.thread_id or str(uuid.uuid4())
     root_dir = body.folder
 
-    async def events() -> AsyncIterator[str]:
-        # The agent can write, delete and run commands, so it only ever runs
-        # in the folder the user chose. A missing folder is refused -- never
-        # swapped for a default, which once meant the whole home folder.
+    # The agent can write, delete and run commands, so it only ever runs
+    # in the folder the user chose. A missing folder is refused -- never
+    # swapped for a default, which once meant the whole home folder.
+    try:
+        folders.require_folder(body.folder)
+    except folders.FolderError as e:
+        yield _sse("error", {"message": e.message, "code": e.code})
+        return
+
+    yield _sse("session", {"id": thread_id})
+
+    # No point calling a provider we know isn't set up; say what to fix
+    # rather than letting the SDK fail obscurely. Checked per model,
+    # since POS_MODELS may name one whose keys are absent.
+    unusable = config.model_error(body.model or config.MODEL_NAME)
+    if unusable:
+        yield _sse("error", {"message": unusable})
+        return
+
+    # Never removed from _LOCKS: a waiter woken by release must find the
+    # same lock a newer request gets, or both could start.
+    lock = _LOCKS.setdefault(thread_id, asyncio.Lock())
+    await lock.acquire()
+    locked = True
+    conn = None
+    try:
+        conn = db.connect()
+        # One run per thread at a time. A reply still finishing (its
+        # browser may have left) is stopped and saved first, so two runs
+        # never write one thread.
+        previous = _RUNS.get(thread_id)
+        if previous is not None:
+            await _wait_for_run(previous)
+
+        if new_session and body.resume is None:
+            # Named from the first message right away -- no model call
+            # (see titles.from_message). POS_TITLE_MODEL may refine it later.
+            provisional = titles.from_message(text)
+            conn.execute(
+                "INSERT INTO sessions (id, folder, title) VALUES (?, ?, ?)",
+                (thread_id, body.folder, provisional),
+            )
+            conn.commit()
+        # Where in the chat's tree this run goes: after the branch on show,
+        # or -- an edit or retry -- beside the message it replaces.
+        head_row = branches.head(conn, thread_id)
+        parent_id = head_row["id"] if head_row else None
+        # A user turn at the head is a message whose reply never started (a
+        # check below refused it): go on from where that message began, not
+        # from the newest checkpoint, which may be another branch's.
+        fork_from = branches.resume_point(conn, head_row)
+        if body.edit_of is not None:
+            old = branches.turn(conn, thread_id, body.edit_of)
+            refusal = branches.edit_refusal(old) if old is not None else "That message isn't in this chat."
+            if refusal:
+                yield _sse("error", {"message": refusal})
+                return
+            # The files are put back in the folder this chat was made in,
+            # never one the request names: restoring a snapshot overwrites
+            # the folder's files.
+            stored = conn.execute("SELECT folder FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+            chat_folder = stored["folder"] if stored else None
+            if not _same_folder(chat_folder, body.folder):
+                yield _sse("error", {"message": f"This chat belongs to another folder ({chat_folder}). Open that folder to edit its messages."})
+                return
+            try:
+                folders.require_folder(chat_folder)
+            except folders.FolderError as e:
+                yield _sse("error", {"message": e.message, "code": e.code})
+                return
+            parent_id, fork_from = old["parent_id"], old["base_checkpoint"]
+            # The files go back too, as the conversation does -- after
+            # saving how this branch left them, so switching back to it
+            # brings them back.
+            try:
+                if head_row is not None:
+                    left = await asyncio.to_thread(snapshots.take, chat_folder, thread_id)
+                    conn.execute("UPDATE turns SET end_snapshot = ? WHERE id = ?", (left, head_row["id"]))
+                    conn.commit()
+                before = branches.snapshot_before(conn, old)
+                if before:
+                    await asyncio.to_thread(snapshots.restore, chat_folder, thread_id, before)
+            except snapshots.SnapshotError as e:
+                logger.warning("Files not put back for the edit in %s: %s", thread_id, e)
+        user_turn_id: int | None = None
+        # Where an edit or retry of the new user turn starts again from,
+        # stored with it now (refined once the run reads its state), so a
+        # check below that refuses the message doesn't leave it without one.
+        base_now = fork_from
+        if base_now is None and ((body.resume is not None and body.resume.plan) or text or body.images):
+            newest = await asyncio.to_thread(app.state.checkpointer.get_tuple, {"configurable": {"thread_id": thread_id}})
+            base_now = newest.config["configurable"].get("checkpoint_id") if newest else None
+        if body.resume is not None and body.resume.plan:
+            # The plan card's answer is the user's turn: the build (or
+            # the revision) after it is its own exchange in the chat.
+            answer = {"approve_auto": "Build it (Auto)", "approve_manual": "Build it (ask each step)"}.get(
+                body.resume.plan, f"Keep planning: {body.resume.feedback}".strip())
+            user_turn_id = parent_id = branches.add(conn, thread_id, "user", answer, parent_id, base_checkpoint=base_now)
+            conn.commit()
+        if text or body.images:
+            # The transcript notes attached images by name; the images
+            # themselves live in the chat's checkpoint with the message.
+            shown = "\n".join([text, *(f"[image: {im.name}]" for im in body.images)]).strip()
+            user_turn_id = parent_id = branches.add(conn, thread_id, "user", shown, parent_id, base_checkpoint=base_now)
+            conn.commit()
+        if user_turn_id is not None:
+            yield _sse("turn", {"id": user_turn_id, "versions": branches.versions(conn, branches.turn(conn, thread_id, user_turn_id))})
+
+        # Checked again here: waiting on a previous run can take seconds,
+        # and a folder deleted meanwhile would be half-recreated by the
+        # agent's first file write. (A deletion during the run itself
+        # still can't send the agent anywhere else.)
         try:
             folders.require_folder(body.folder)
         except folders.FolderError as e:
             yield _sse("error", {"message": e.message, "code": e.code})
             return
-
-        yield _sse("session", {"id": thread_id})
-
-        # No point calling a provider we know isn't set up; say what to fix
-        # rather than letting the SDK fail obscurely. Checked per model,
-        # since POS_MODELS may name one whose keys are absent.
-        unusable = config.model_error(body.model or config.MODEL_NAME)
-        if unusable:
-            yield _sse("error", {"message": unusable})
+        model_spec = body.model or config.MODEL_NAME
+        # Once per turn: for LM Studio it is a request to the server.
+        model_info = await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))
+        if body.images and not model_info.vision:
+            yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
+            return
+        # Approving a plan picks the mode the build runs in.
+        permission_mode = body.permission_mode
+        if unattended is not None:
+            permission_mode = unattended.mode
+        elif body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
+            permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
+        elif thread_id and body.edit_of is None and await asyncio.to_thread(_pending_approval, thread_id):
+            # An approval card is waiting. The run resumes by re-checking
+            # whether that call needs asking -- under a mode switched
+            # meanwhile it might not, and the user's answer would be
+            # dropped (a rejected delete would run). Manual always asks.
+            permission_mode = "manual"
+        # "Always allow in this chat", saved so it survives a restart.
+        always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
+        # Before the agent: its shell commands watch this too, so Stop
+        # kills one that is running instead of waiting for it.
+        stop = threading.Event()
+        try:
+            # Off the event loop, like every other slow step here: a
+            # blocked loop can't even read a /chat/stop request.
+            agent = await asyncio.to_thread(
+                agent_mod.build_agent,
+                app.state.checkpointer,
+                root_dir=root_dir,
+                model_name=body.model,
+                # The chat, for plan mode's docs; the prompt-cache key is
+                # left to build_agent, which shares it between chats.
+                thread_id=thread_id,
+                always_allow=always_allowed,
+                permission_mode=permission_mode,
+                vision=model_info.vision,
+                stop=stop,
+                # A chat can set up scheduled tasks (always with a yes); a
+                # scheduled run can't start more of itself.
+                extra_tools=(
+                    [schedules.make_schedule_tool(root_dir, model_spec, body.reasoning_effort)]
+                    if unattended is None and permission_mode != "plan"
+                    else None
+                ),
+                allow_browser=unattended.allow_browser if unattended is not None else True,
+                # Only a level this model has, in its provider's words; a
+                # model without thinking, or a level saved under another
+                # model, gets nothing and so its own default.
+                reasoning_effort=models_mod.effort_to_send(
+                    config.split_model(model_spec)[0],
+                    model_info,
+                    body.reasoning_effort,
+                ),
+            )
+        except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
+            yield _sse("error", {"message": errors.explain(e, model_spec)})
+            return
+        cfg = {"configurable": {"thread_id": thread_id}}
+        # The run starts from the branch on show. Named only when that
+        # isn't the newest checkpoint: LangGraph forks from a named one,
+        # and otherwise carries on from the newest -- maybe another branch.
+        latest = await asyncio.to_thread(app.state.checkpointer.get_tuple, cfg)
+        latest_id = latest.config["configurable"].get("checkpoint_id") if latest else None
+        run_cfg = (
+            {"configurable": {"thread_id": thread_id, "checkpoint_id": fork_from}}
+            if fork_from and fork_from != latest_id
+            else cfg
+        )
+        # Messages the thread already had, so we can tell which ones
+        # THIS call adds (see the backend design discussion: a fresh
+        # thread's state is `{}`, not a "messages": [] key).
+        state = await asyncio.to_thread(agent.get_state, run_cfg)
+        if user_turn_id is not None:
+            # Where an edit or retry of this message starts again from.
+            base = (getattr(state, "config", None) or {}).get("configurable", {}).get("checkpoint_id")
+            await asyncio.to_thread(_set_turn, user_turn_id, base_checkpoint=base)
+        prior_messages = state.values.get("messages", [])
+        prior_ids = {m.id for m in prior_messages}
+        waiting = state.interrupts[0].value if state.interrupts else None
+        if body.edit_of is not None:
+            waiting = None  # an edit starts afresh; what the old branch waited on stays there
+        plan_waiting = _plan_waiting(waiting)
+        pending = [] if plan_waiting or not waiting else waiting["action_requests"]
+        if body.resume is not None and body.resume.plan and not plan_waiting:
+            yield _sse("error", {"message": "No plan in this chat is waiting for an answer."})
+            return
+        if body.resume is not None and not body.resume.plan and not pending:
+            yield _sse("error", {"message": "Nothing in this chat is waiting for approval."})
             return
 
-        # Never removed from _LOCKS: a waiter woken by release must find the
-        # same lock a newer request gets, or both could start.
-        lock = _LOCKS.setdefault(thread_id, asyncio.Lock())
-        await lock.acquire()
-        locked = True
-        conn = None
-        try:
-            conn = db.connect()
-            # One run per thread at a time. A reply still finishing (its
-            # browser may have left) is stopped and saved first, so two runs
-            # never write one thread.
-            previous = _RUNS.get(thread_id)
-            if previous is not None:
-                await _wait_for_run(previous)
-
-            if new_session and body.resume is None:
-                # Named from the first message right away -- no model call
-                # (see titles.from_message). POS_TITLE_MODEL may refine it later.
-                provisional = titles.from_message(text)
-                conn.execute(
-                    "INSERT INTO sessions (id, folder, title) VALUES (?, ?, ?)",
-                    (thread_id, body.folder, provisional),
-                )
-                conn.commit()
-            if body.resume is not None and body.resume.plan:
-                # The plan card's answer is the user's turn: the build (or
-                # the revision) after it is its own exchange in the chat.
-                answer = {"approve_auto": "Build it (Auto)", "approve_manual": "Build it (ask each step)"}.get(
-                    body.resume.plan, f"Keep planning: {body.resume.feedback}".strip())
-                conn.execute("INSERT INTO turns (thread_id, role, text) VALUES (?, 'user', ?)", (thread_id, answer))
-                conn.commit()
-            if text or body.images:
-                # The transcript notes attached images by name; the images
-                # themselves live in the chat's checkpoint with the message.
-                shown = "\n".join([text, *(f"[image: {im.name}]" for im in body.images)]).strip()
-                conn.execute(
-                    "INSERT INTO turns (thread_id, role, text) VALUES (?, 'user', ?)",
-                    (thread_id, shown),
-                )
-                conn.commit()
-
-            # Checked again here: waiting on a previous run can take seconds,
-            # and a folder deleted meanwhile would be half-recreated by the
-            # agent's first file write. (A deletion during the run itself
-            # still can't send the agent anywhere else.)
-            try:
-                folders.require_folder(body.folder)
-            except folders.FolderError as e:
-                yield _sse("error", {"message": e.message, "code": e.code})
-                return
-            model_spec = body.model or config.MODEL_NAME
-            # Once per turn: for LM Studio it is a request to the server.
-            model_info = await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))
-            if body.images and not model_info.vision:
-                yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
-                return
-            # Approving a plan picks the mode the build runs in.
-            permission_mode = body.permission_mode
-            if body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
-                permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
-            elif thread_id and await asyncio.to_thread(_pending_approval, thread_id):
-                # An approval card is waiting. The run resumes by re-checking
-                # whether that call needs asking -- under a mode switched
-                # meanwhile it might not, and the user's answer would be
-                # dropped (a rejected delete would run). Manual always asks.
-                permission_mode = "manual"
-            # "Always allow in this chat", saved so it survives a restart.
-            always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
-            try:
-                # Off the event loop, like every other slow step here: a
-                # blocked loop can't even read a /chat/stop request.
-                agent = await asyncio.to_thread(
-                    agent_mod.build_agent,
-                    app.state.checkpointer,
-                    root_dir=root_dir,
-                    model_name=body.model,
-                    cache_key=thread_id,
-                    always_allow=always_allowed,
-                    permission_mode=permission_mode,
-                    vision=model_info.vision,
-                    # Only a level this model has, in its provider's words; a
-                    # model without thinking, or a level saved under another
-                    # model, gets nothing and so its own default.
-                    reasoning_effort=models_mod.effort_to_send(
-                        config.split_model(model_spec)[0],
-                        model_info,
-                        body.reasoning_effort,
-                    ),
-                )
-            except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
-                yield _sse("error", {"message": errors.explain(e, model_spec)})
-                return
-            cfg = {"configurable": {"thread_id": thread_id}}
-            # Messages the thread already had, so we can tell which ones
-            # THIS call adds (see the backend design discussion: a fresh
-            # thread's state is `{}`, not a "messages": [] key).
-            state = await asyncio.to_thread(agent.get_state, cfg)
-            prior_messages = state.values.get("messages", [])
-            prior_ids = {m.id for m in prior_messages}
-            waiting = state.interrupts[0].value if state.interrupts else None
-            plan_waiting = _plan_waiting(waiting)
-            pending = [] if plan_waiting or not waiting else waiting["action_requests"]
-            if body.resume is not None and body.resume.plan and not plan_waiting:
-                yield _sse("error", {"message": "No plan in this chat is waiting for an answer."})
-                return
-            if body.resume is not None and not body.resume.plan and not pending:
-                yield _sse("error", {"message": "Nothing in this chat is waiting for approval."})
-                return
-
-            stop = threading.Event()
-            # @-mentions become real paths for the tools, with small files
-            # attached. The transcript keeps what was typed (stored above).
-            if body.resume is not None and body.resume.plan:
-                if body.resume.plan != "revise":
-                    start: str | None = None
-                    try:
-                        start = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
-                    except snapshots.SnapshotError as e:
-                        logger.warning("No snapshot for %s: %s", thread_id, e)
-                    await asyncio.to_thread(features.update, plan_waiting["feature_id"], status="building", start_snapshot=start)
-                agent_input = Command(resume={"plan": body.resume.plan, "feedback": body.resume.feedback})
-            elif plan_waiting:
-                # A new message while a plan waits: it is what to change.
-                agent_input = Command(resume={"plan": "revise", "feedback": text})
-            elif body.resume is not None:
-                if body.resume.decision == "approve":
-                    # A site the user let the agent fetch from: Auto mode may
-                    # fetch from it again in this chat (agent._URL_TOOLS).
-                    for action in pending:
-                        for host in agent_mod.approved_hosts(action["name"], action.get("args") or {}):
-                            await asyncio.to_thread(db.allow_tool, thread_id, f"host:{host}")
-                            always_allowed.add(f"host:{host}")
-                if body.resume.always and body.resume.decision == "approve":
-                    for name in {a["name"] for a in pending}:
-                        # Never for an unsandboxed shell: each command is shown.
-                        if name == "execute" and not sandbox.status().ok:
-                            continue
-                        await asyncio.to_thread(db.allow_tool, thread_id, name)
-                        always_allowed.add(name)
-                agent_input: Any = Command(resume={"decisions": [{"type": body.resume.decision}] * len(pending)})
-            elif pending:
-                # A new message while an approval waits: decline what was
-                # waiting, passing the message on as the user's reason.
-                agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
-            else:
-                agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
-                if body.images:
-                    # LangChain's standard blocks: the text, then each image.
-                    agent_input = {"messages": [{"role": "user", "content": [
-                        {"type": "text", "text": agent_text},
-                        *({"type": "image", "base64": im.data, "mime_type": im.mime} for im in body.images),
-                    ]}]}
-                else:
-                    agent_input = {"messages": [{"role": "user", "content": agent_text}]}
-            # The folder as it was before this turn, so the turn can be undone.
-            # Best effort: a folder git can't snapshot just has no undo.
-            # Not for an approval answer: that continues the turn whose
-            # snapshot was already taken.
-            snapshot: str | None = None
-            if body.resume is None:
+        # @-mentions become real paths for the tools, with small files
+        # attached. The transcript keeps what was typed (stored above).
+        if body.resume is not None and body.resume.plan:
+            if body.resume.plan != "revise":
+                start: str | None = None
                 try:
-                    snapshot = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
+                    start = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
                 except snapshots.SnapshotError as e:
                     logger.warning("No snapshot for %s: %s", thread_id, e)
+                await asyncio.to_thread(features.update, plan_waiting["feature_id"], status="building", start_snapshot=start)
+            agent_input = Command(resume={"plan": body.resume.plan, "feedback": body.resume.feedback})
+        elif plan_waiting:
+            # A new message while a plan waits: it is what to change.
+            agent_input = Command(resume={"plan": "revise", "feedback": text})
+        elif body.resume is not None:
+            if body.resume.decision == "approve":
+                # A site the user let the agent fetch from: Auto mode may
+                # fetch from it again in this chat (agent._URL_TOOLS).
+                for action in pending:
+                    for host in agent_mod.approved_hosts(action["name"], action.get("args") or {}):
+                        await asyncio.to_thread(db.allow_tool, thread_id, f"host:{host}")
+                        always_allowed.add(f"host:{host}")
+            if body.resume.always and body.resume.decision == "approve":
+                for name in {a["name"] for a in pending}:
+                    # Never for an unsandboxed shell: each command is shown.
+                    if name == "execute" and not sandbox.status().ok:
+                        continue
+                    if name in agent_mod.ALWAYS_ASK:  # asks every time, by design
+                        continue
+                    await asyncio.to_thread(db.allow_tool, thread_id, name)
+                    always_allowed.add(name)
+            decisions = [{"type": body.resume.decision}] * len(pending)
+            if unattended is not None and unattended.decisions is not None:
+                decisions = unattended.decisions
+            agent_input: Any = Command(resume={"decisions": decisions})
+        elif pending:
+            # A new message while an approval waits: decline what was
+            # waiting, passing the message on as the user's reason.
+            agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
+        else:
+            agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
+            if body.images:
+                # LangChain's standard blocks: the text, then each image.
+                agent_input = {"messages": [{"role": "user", "content": [
+                    {"type": "text", "text": agent_text},
+                    *({"type": "image", "base64": im.data, "mime_type": im.mime} for im in body.images),
+                ]}]}
+            else:
+                agent_input = {"messages": [{"role": "user", "content": agent_text}]}
+        # The folder as it was before this turn, so the turn can be undone.
+        # Best effort: a folder git can't snapshot just has no undo.
+        # Not for an approval answer: that continues the turn whose
+        # snapshot was already taken.
+        snapshot: str | None = None
+        if body.resume is None:
             try:
-                stream = agent.stream_events(
-                    agent_input,
-                    version="v3",
-                    config={**cfg, "callbacks": [_StopHandler(stop)]},
-                )
+                snapshot = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
+            except snapshots.SnapshotError as e:
+                logger.warning("No snapshot for %s: %s", thread_id, e)
+        try:
+            stream = agent.stream_events(
+                agent_input,
+                version="v3",
+                config={**run_cfg, "callbacks": [_StopHandler(stop)]},
+            )
+        except Exception as e:  # noqa: BLE001 -- reported as an error event
+            yield _sse("error", {"message": errors.explain(e, model_spec)})
+            return
+
+        # The worker thread runs the stream and hands each event over a
+        # queue, so the event loop stays free -- for /chat/stop above all.
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        out = {"text": "", "round": ""}
+        # Results already in the thread belong to earlier turns; without
+        # this every turn re-announced the last one's tool results.
+        seen_results = {m.tool_call_id for m in prior_messages if isinstance(m, ToolMessage)}
+        failure: list[BaseException] = []
+
+        def produce() -> None:
+            try:
+                for chunk in _stream_turn(stream, stop, seen_results, out):
+                    loop.call_soon_threadsafe(queue.put_nowait, chunk)
             except Exception as e:  # noqa: BLE001 -- reported as an error event
-                yield _sse("error", {"message": errors.explain(e, model_spec)})
-                return
-
-            # The worker thread runs the stream and hands each event over a
-            # queue, so the event loop stays free -- for /chat/stop above all.
-            loop = asyncio.get_running_loop()
-            queue: asyncio.Queue = asyncio.Queue()
-            out = {"text": "", "round": ""}
-            # Results already in the thread belong to earlier turns; without
-            # this every turn re-announced the last one's tool results.
-            seen_results = {m.tool_call_id for m in prior_messages if isinstance(m, ToolMessage)}
-            failure: list[BaseException] = []
-
-            def produce() -> None:
-                try:
-                    for chunk in _stream_turn(stream, stop, seen_results, out):
-                        loop.call_soon_threadsafe(queue.put_nowait, chunk)
-                except Exception as e:  # noqa: BLE001 -- reported as an error event
-                    if _caused_by_stop(e):
-                        out["stopped"] = "yes"
-                    else:
-                        failure.append(e)
-                finally:
-                    # abort() must run on the thread that iterates the stream;
-                    # it closes the graph, cancelling the in-flight model call.
-                    if out.get("stopped"):
-                        stream.abort()
-                    loop.call_soon_threadsafe(queue.put_nowait, None)
-
-            async def finish() -> dict:
-                """Waits for the run, then saves the turn. Independent of the
-                browser: a reply cut short by a reload or a closed tab is still
-                stored, with its usage, as the checkpoint already holds it.
-                Never raises: a failure comes back as {"error": ...}, so it
-                can't surface in whichever request waits on this run next."""
-                try:
-                    return await save_turn()
-                except Exception as e:  # noqa: BLE001 -- reported, not raised
-                    logger.exception("Saving the turn for %s failed", thread_id)
-                    return {"error": errors.explain(e, model_spec)}
-
-            async def save_turn() -> dict:
-                await run.worker
-                if failure:
-                    return {"error": errors.explain(failure[0], model_spec)}
-                stopped = bool(out.get("stopped"))
-                if stopped and out.get("round"):
-                    # The round that was cut off never reached the checkpoint, so
-                    # the model would not know what it had said -- ask "what was
-                    # that about?" and it starts again from scratch. Keep the
-                    # partial reply in the thread, as Claude Code and Codex do.
-                    await asyncio.to_thread(
-                        agent.update_state, cfg, {"messages": [AIMessage(content=out["round"])]}, as_node="model"
-                    )
-                # From the checkpoint, which holds every finished step -- also
-                # for a run that was stopped or paused for approval.
-                after = await asyncio.to_thread(agent.get_state, cfg)
-                # By id, not position: summarization replaces earlier messages,
-                # so the list can be shorter than before this turn.
-                payload = trace_mod.build_trace(
-                    [m for m in after.values.get("messages", []) if m.id not in prior_ids],
-                    reasoning_effort=body.reasoning_effort.lower(),
-                    model_spec=model_spec,
-                    timings=out.get("timings"),
-                )
-                payload["text"] = out["text"]
-                # How long the browser waited for the first word, and for all
-                # of it. On a local model the first number shows whether the
-                # prompt cache was hit (~0.2 s) or the prompt re-read (seconds).
-                first = out.get("first_token_at")
-                payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
-                payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
-                payload["usage"]["snapshot"] = snapshot
-                if stopped:
-                    payload["finish_reason"] = "stopped"
-                plan_asked = _plan_waiting(after.interrupts[0].value) if after.interrupts else None
-                if plan_asked:
-                    feature = await asyncio.to_thread(features.get, plan_asked["feature_id"])
-                    payload["finish_reason"] = "plan"
-                    payload["plan"] = {"feature_id": plan_asked["feature_id"], "title": feature.title if feature else ""}
-                elif after.interrupts:
-                    asked = after.interrupts[0].value["action_requests"]
-                    payload["finish_reason"] = "approval"
-                    payload["approval"] = {
-                        "tool": asked[0]["name"],
-                        "args": asked[0]["args"],
-                        "count": len(asked),
-                        # Every call the one answer covers, so the user sees all.
-                        "items": [{"tool": a["name"], "args": a["args"]} for a in asked],
-                    }
-                save = db.connect()
-                try:
-                    save.execute(
-                        """INSERT INTO turns
-                           (thread_id, role, text, model, finish_reason, reasoning_effort, usage_json, tool_calls_json)
-                           VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)""",
-                        (
-                            thread_id,
-                            payload["text"],
-                            payload["model"],
-                            payload["finish_reason"],
-                            payload["reasoning_effort"],
-                            json.dumps(payload["usage"]),
-                            json.dumps(payload["tool_calls"]),
-                        ),
-                    )
-                    save.commit()
-                finally:
-                    save.close()
-                return payload
-
-            started = time.monotonic()
-            run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
-            run.finished = loop.create_task(finish())
-            _BACKGROUND.add(run.finished)
-            _RUNS[thread_id] = run
-
-            def forget(task: asyncio.Task) -> None:
-                _BACKGROUND.discard(task)
-                if _RUNS.get(thread_id) is run:
-                    _RUNS.pop(thread_id, None)
-
-            run.finished.add_done_callback(forget)
-            # The run is registered; the next request for this chat may now
-            # take the lock and will wait for this run through _RUNS.
-            lock.release()
-            locked = False
-
-            try:
-                while (chunk := await queue.get()) is not None:
-                    yield chunk
+                if _caused_by_stop(e):
+                    out["stopped"] = "yes"
+                else:
+                    failure.append(e)
             finally:
-                # The browser went away mid-reply (closed tab, new chat):
-                # nobody is listening, so stop generating. `finish` still
-                # saves what was produced.
-                if not run.worker.done():
-                    stop.set()
-            result = await asyncio.shield(run.finished)
-            if "error" in result:
-                yield _sse("error", {"message": result["error"]})
-                return
-            payload = result
-            full_text = payload["text"]
+                # abort() must run on the thread that iterates the stream;
+                # it closes the graph, cancelling the in-flight model call.
+                if out.get("stopped"):
+                    stream.abort()
+                loop.call_soon_threadsafe(queue.put_nowait, None)
 
-            yield _sse("done", payload)
+        async def finish() -> dict:
+            """Waits for the run, then saves the turn. Independent of the
+            browser: a reply cut short by a reload or a closed tab is still
+            stored, with its usage, as the checkpoint already holds it.
+            Never raises: a failure comes back as {"error": ...}, so it
+            can't surface in whichever request waits on this run next."""
+            try:
+                return await save_turn()
+            except Exception as e:  # noqa: BLE001 -- reported, not raised
+                logger.exception("Saving the turn for %s failed", thread_id)
+                return {"error": errors.explain(e, model_spec)}
 
-            if new_session and not config.TITLE_MODEL:
-                # Already named from the first message; tell the sidebar.
-                yield _sse("title", {"title": provisional, "usage": None})
-            elif new_session:
-                # Off the event loop: it is a whole model call.
-                title, title_usage = await asyncio.to_thread(titles.generate, text, full_text)
-                if title:
-                    conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, thread_id))
-                    conn.commit()
-                # Titling is a real billed request. It runs after `done`, so
-                # its tokens are folded into the turn that triggered it and
-                # sent along for the UI to add -- otherwise the app's totals
-                # sit one call below the provider's on every new chat.
-                merged = None
-                if title_usage:
-                    merged = _add_title_usage(payload["usage"], title_usage, body.model or config.MODEL_NAME)
-                    conn.execute(
-                        "UPDATE turns SET usage_json = ? WHERE id = (SELECT MAX(id) FROM turns WHERE thread_id = ?)",
-                        (json.dumps(merged), thread_id),
-                    )
-                    conn.commit()
-                if title or merged:
-                    yield _sse("title", {"title": title, "usage": merged})
+        async def save_turn() -> dict:
+            await run.worker
+            # A failed run is still stored, as an "error" reply: the branch
+            # must move past it to the checkpoints it did write (a tool it
+            # ran after an approval), or the next message would start from
+            # before them and the answered approval card would come back.
+            error = errors.explain(failure[0], model_spec) if failure else None
+            stopped = bool(out.get("stopped")) and not error
+            # Whether the run wrote a checkpoint of its own. If not (stopped
+            # or failed at once), the newest one is still whatever it was
+            # before -- maybe another branch's -- so read, and add to, the
+            # point this run started from instead.
+            newest = await asyncio.to_thread(app.state.checkpointer.get_tuple, cfg)
+            wrote = newest is not None and newest.config["configurable"].get("checkpoint_id") != latest_id
+            here = cfg if wrote else run_cfg
+            if stopped and out.get("round"):
+                # The round that was cut off never reached the checkpoint, so
+                # the model would not know what it had said -- ask "what was
+                # that about?" and it starts again from scratch. Keep the
+                # partial reply in the thread, as Claude Code and Codex do.
+                # Marked as cut off, so the model doesn't take it as finished
+                # and carry on as if it had said all it meant to.
+                partial = out["round"].rstrip() + "\n\n[The user stopped this reply here.]"
+                await asyncio.to_thread(
+                    agent.update_state, here, {"messages": [AIMessage(content=partial)]}, as_node="model"
+                )
+                here = cfg  # that write is now the newest checkpoint
+            # From the checkpoint, which holds every finished step -- also
+            # for a run that was stopped or paused for approval.
+            after = await asyncio.to_thread(agent.get_state, here)
+            # By id, not position: summarization replaces earlier messages,
+            # so the list can be shorter than before this turn.
+            payload = trace_mod.build_trace(
+                [m for m in after.values.get("messages", []) if m.id not in prior_ids],
+                reasoning_effort=body.reasoning_effort.lower(),
+                model_spec=model_spec,
+                timings=out.get("timings"),
+            )
+            payload["text"] = out["text"]
+            # How long the browser waited for the first word, and for all
+            # of it. On a local model the first number shows whether the
+            # prompt cache was hit (~0.2 s) or the prompt re-read (seconds).
+            first = out.get("first_token_at")
+            payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
+            payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
+            payload["usage"]["snapshot"] = snapshot
+            if stopped:
+                payload["finish_reason"] = "stopped"
+            # A failed run's reply is just "error": whatever card the state
+            # it started from showed is the GET /sessions reload's to bring back.
+            if error:
+                payload["finish_reason"] = "error"
+            plan_asked = _plan_waiting(after.interrupts[0].value) if after.interrupts and not error else None
+            if plan_asked:
+                feature = await asyncio.to_thread(features.get, plan_asked["feature_id"])
+                payload["finish_reason"] = "plan"
+                payload["plan"] = {"feature_id": plan_asked["feature_id"], "title": feature.title if feature else ""}
+            elif after.interrupts and not error:
+                asked = after.interrupts[0].value["action_requests"]
+                payload["finish_reason"] = "approval"
+                payload["approval"] = {
+                    "tool": asked[0]["name"],
+                    "args": asked[0]["args"],
+                    "count": len(asked),
+                    # Every call the one answer covers, so the user sees all.
+                    "items": [{"tool": a["name"], "args": a["args"]} for a in asked],
+                }
+            save = db.connect()
+            try:
+                end = (getattr(after, "config", None) or {}).get("configurable", {}).get("checkpoint_id")
+                branches.add(
+                    save,
+                    thread_id,
+                    "assistant",
+                    payload["text"],
+                    parent_id,
+                    model=payload["model"],
+                    finish_reason=payload["finish_reason"],
+                    reasoning_effort=payload["reasoning_effort"],
+                    usage_json=json.dumps(payload["usage"]),
+                    tool_calls_json=json.dumps(payload["tool_calls"]),
+                    end_checkpoint=end,
+                )
+                if user_turn_id is not None and not (getattr(state, "config", None) or {}).get("configurable", {}).get("checkpoint_id"):
+                    # A new chat started from nothing: its first message
+                    # forks from the thread's very first checkpoint.
+                    first = list(app.state.checkpointer.list(cfg))
+                    if first:
+                        save.execute(
+                            "UPDATE turns SET base_checkpoint = ? WHERE id = ?",
+                            (first[-1].config["configurable"]["checkpoint_id"], user_turn_id),
+                        )
+                save.commit()
+            finally:
+                save.close()
+            # Stored, but still reported to the browser as the error it was.
+            return {"error": error} if error else payload
+
+        started = time.monotonic()
+        run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
+        run.finished = loop.create_task(finish())
+        _BACKGROUND.add(run.finished)
+        _RUNS[thread_id] = run
+
+        def forget(task: asyncio.Task) -> None:
+            _BACKGROUND.discard(task)
+            if _RUNS.get(thread_id) is run:
+                _RUNS.pop(thread_id, None)
+
+        run.finished.add_done_callback(forget)
+        # The run is registered; the next request for this chat may now
+        # take the lock and will wait for this run through _RUNS.
+        lock.release()
+        locked = False
+
+        try:
+            while (chunk := await queue.get()) is not None:
+                yield chunk
         finally:
-            if conn is not None:
-                conn.close()
-            if locked:  # an early return before the run was registered
-                lock.release()
+            # The browser went away mid-reply (closed tab, new chat):
+            # nobody is listening, so stop generating. `finish` still
+            # saves what was produced.
+            if not run.worker.done():
+                stop.set()
+        result = await asyncio.shield(run.finished)
+        if "error" in result:
+            yield _sse("error", {"message": result["error"]})
+            return
+        payload = result
+        full_text = payload["text"]
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+        yield _sse("done", payload)
+
+        if new_session and not config.TITLE_MODEL:
+            # Already named from the first message; tell the sidebar.
+            yield _sse("title", {"title": provisional, "usage": None})
+        elif new_session:
+            # Off the event loop: it is a whole model call.
+            title, title_usage = await asyncio.to_thread(titles.generate, text, full_text)
+            if title:
+                conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, thread_id))
+                conn.commit()
+            # Titling is a real billed request. It runs after `done`, so
+            # its tokens are folded into the turn that triggered it and
+            # sent along for the UI to add -- otherwise the app's totals
+            # sit one call below the provider's on every new chat.
+            merged = None
+            if title_usage:
+                merged = _add_title_usage(payload["usage"], title_usage, body.model or config.MODEL_NAME)
+                conn.execute(
+                    "UPDATE turns SET usage_json = ? WHERE id = (SELECT MAX(id) FROM turns WHERE thread_id = ?)",
+                    (json.dumps(merged), thread_id),
+                )
+                conn.commit()
+            if title or merged:
+                yield _sse("title", {"title": title, "usage": merged})
+    finally:
+        if conn is not None:
+            conn.close()
+        if locked:  # an early return before the run was registered
+            lock.release()
+
 
 
 @app.post("/chat/stop")
@@ -869,8 +1027,8 @@ async def chat_stop(body: StopBody):
     """Stops a reply mid-way.
 
     Only asks: the run stops at its next event, aborting the model call in
-    flight, and its stream then ends with `done` as usual. A tool already
-    running (a long shell command) finishes first.
+    flight, and its stream then ends with `done` as usual. A shell command
+    that is running is killed, with everything it started (procs.py).
     """
     run = _RUNS.get(body.thread_id)
     if run is None or run.worker.done():
@@ -886,24 +1044,62 @@ def list_sessions(folder: str | None = None):
     try:
         if folder is not None:
             rows = conn.execute(
-                "SELECT id, folder, title, created_at FROM sessions WHERE folder = ? ORDER BY created_at DESC",
+                "SELECT id, folder, title, created_at, schedule_id, unread FROM sessions WHERE folder = ? ORDER BY created_at DESC",
                 (folder,),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, folder, title, created_at FROM sessions ORDER BY created_at DESC"
+                "SELECT id, folder, title, created_at, schedule_id, unread FROM sessions ORDER BY created_at DESC"
             ).fetchall()
         # Whether each chat can still run: a folder deleted or moved since
         # leaves the chat readable but read-only until it's recreated.
-        return [{**dict(r), "folder_exists": folders.folder_exists(r["folder"])} for r in rows]
+        return [
+            {**dict(r), "unread": bool(r["unread"]), "folder_exists": folders.folder_exists(r["folder"])}
+            for r in rows
+        ]
     finally:
         conn.close()
+
+
+def _set_turn(turn_id: int, **cols: Any) -> None:
+    conn = db.connect()
+    try:
+        conn.execute(f"UPDATE turns SET {', '.join(f'{k} = ?' for k in cols)} WHERE id = ?", (*cols.values(), turn_id))  # noqa: S608 -- names are ours
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _head_state(session_id: str) -> Any:
+    """The saved agent state at the end of the branch on show -- not the
+    newest checkpoint, which may belong to another version of the chat."""
+    conn = db.connect()
+    try:
+        top = branches.head(conn, session_id)
+        # A user turn at the head (its reply refused before it ran) shows
+        # the state it would have started from, not the newest checkpoint.
+        point = branches.resume_point(conn, top)
+    finally:
+        conn.close()
+    configurable: dict[str, Any] = {"thread_id": session_id}
+    if point:
+        configurable["checkpoint_id"] = point
+    return app.state.checkpointer.get_tuple({"configurable": configurable})
+
+
+def _same_folder(a: str | None, b: str | None) -> bool:
+    """Whether two folder paths name the same folder (case and separators
+    aside on Windows)."""
+    if not a or not b:
+        return False
+    norm = lambda p: os.path.normcase(os.path.normpath(p))  # noqa: E731
+    return norm(a) == norm(b)
 
 
 def _pending_approval(session_id: str) -> dict | None:
     """The approval a chat is paused at, from its saved state, or None --
     so the card comes back after a reload or a restart."""
-    saved = app.state.checkpointer.get_tuple({"configurable": {"thread_id": session_id}})
+    saved = _head_state(session_id)
     for _task, channel, value in (saved.pending_writes or []) if saved else []:
         if channel == "__interrupt__":
             interrupts = value if isinstance(value, (list, tuple)) else [value]
@@ -921,7 +1117,7 @@ def _pending_approval(session_id: str) -> dict | None:
 
 def _pending_plan(session_id: str) -> dict | None:
     """The plan a chat is waiting on an answer for, or None (see _pending_approval)."""
-    saved = app.state.checkpointer.get_tuple({"configurable": {"thread_id": session_id}})
+    saved = _head_state(session_id)
     for _task, channel, value in (saved.pending_writes or []) if saved else []:
         if channel == "__interrupt__":
             for interrupt in value if isinstance(value, (list, tuple)) else [value]:
@@ -940,14 +1136,12 @@ def get_session(session_id: str):
         session = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
-        rows = conn.execute(
-            """SELECT role, text, model, finish_reason, reasoning_effort, usage_json, tool_calls_json, created_at
-               FROM turns WHERE thread_id = ? ORDER BY id""",
-            (session_id,),
-        ).fetchall()
         turns = []
-        for r in rows:
-            turn = dict(r)
+        for r in branches.path(conn, session_id):
+            turn = {k: r[k] for k in ("id", "role", "text", "model", "finish_reason", "reasoning_effort", "usage_json", "tool_calls_json", "created_at")}
+            if r["role"] == "user":
+                turn["versions"] = branches.versions(conn, r)
+                turn["can_edit"] = branches.can_fork(r)
             # .pop() always runs here (unlike inside a ternary, where the
             # untaken branch -- and its pop -- never executes, leaking the
             # raw *_json fields into turns with no usage/tool_calls).
@@ -984,6 +1178,18 @@ async def delete_session(session_id: str):
     return {"deleted": session_id}
 
 
+@app.post("/sessions/{session_id}/read")
+def mark_session_read(session_id: str):
+    """Clears a scheduled run's unread dot: the user has opened its chat."""
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE sessions SET unread = 0 WHERE id = ?", (session_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"read": session_id}
+
+
 class RestoreBody(BaseModel):
     """Request body for POST /sessions/{id}/restore."""
 
@@ -1016,6 +1222,49 @@ async def restore_snapshot(session_id: str, body: RestoreBody):
         except snapshots.SnapshotError as e:
             raise HTTPException(status_code=409, detail=f"Couldn't undo: {e}") from e
     return {"restored": body.snapshot}
+
+
+class SwitchBody(BaseModel):
+    """Request body for POST /sessions/{id}/switch."""
+
+    turn_id: int
+
+
+@app.post("/sessions/{session_id}/switch")
+async def switch_version(session_id: str, body: SwitchBody):
+    """Shows another version of one of your messages (the ◀ n/N ▶ arrows).
+
+    The chat then continues from that version's branch, and the folder goes
+    back to how that branch left it -- once it has been left at least once
+    (each switch and edit saves the folder for the branch it leaves).
+    """
+    async with _LOCKS.setdefault(session_id, asyncio.Lock()):
+        run = _RUNS.get(session_id)
+        if run is not None and not (run.finished or run.worker).done():
+            raise HTTPException(status_code=409, detail="Stop the reply before switching versions.")
+        conn = db.connect()
+        try:
+            target = branches.turn(conn, session_id, body.turn_id)
+            session = conn.execute("SELECT folder FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if target is None or target["role"] != "user" or session is None:
+                raise HTTPException(status_code=404, detail="message not found")
+            current = branches.head(conn, session_id)
+            new_head = branches.turn(conn, session_id, branches.deepest(conn, session_id, target["id"]))
+            restored = False
+            if folders.folder_exists(session["folder"]) and current is not None and current["id"] != new_head["id"]:
+                try:
+                    left = await asyncio.to_thread(snapshots.take, session["folder"], session_id)
+                    conn.execute("UPDATE turns SET end_snapshot = ? WHERE id = ?", (left, current["id"]))
+                    if new_head["end_snapshot"]:
+                        await asyncio.to_thread(snapshots.restore, session["folder"], session_id, new_head["end_snapshot"])
+                        restored = True
+                except snapshots.SnapshotError as e:
+                    logger.warning("Files not switched for %s: %s", session_id, e)
+            branches.set_head(conn, session_id, new_head["id"])
+            conn.commit()
+        finally:
+            conn.close()
+    return {**get_session(session_id), "files_restored": restored}
 
 
 class RenameBody(BaseModel):

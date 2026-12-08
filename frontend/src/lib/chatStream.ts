@@ -45,6 +45,8 @@ export interface ChatHandlers {
   /** A call's arguments still streaming in: `path` once readable. */
   onActivityProgress: (id: string, tool: string, path: string | null, chars: number) => void;
   onDone: (d: ChatDone) => void;
+  /** Your message was stored: its id and its versions'. */
+  onTurn?: (id: number, versions: number[]) => void;
   /** `usage` is the turn's totals re-stated to include the title call,
    * which is billed but happens after `done`. Null when titling produced
    * nothing. */
@@ -63,6 +65,8 @@ export interface ChatRequest {
   /** Images for a vision model: base64 data without the data: prefix. */
   images?: ImageAttachment[];
   permission_mode?: "manual" | "auto" | "full" | "plan";
+  /** Sent as a new version of this earlier message (Edit or Retry). */
+  edit_of?: number;
 }
 
 export interface ImageAttachment {
@@ -94,6 +98,7 @@ function dispatch(event: string, d: Record<string, unknown>, h: ChatHandlers): v
     h.onActivityProgress(d.id as string, d.tool as string, (d.path as string) ?? null, (d.chars as number) ?? 0);
   else if (event === "activity_result") h.onActivityResult(d.id as string, (d.result as string) ?? "");
   else if (event === "done") h.onDone(d as unknown as ChatDone);
+  else if (event === "turn") h.onTurn?.(d.id as number, (d.versions as number[]) ?? []);
   else if (event === "title") h.onTitle((d.title as string) ?? null, (d.usage as Usage) ?? null);
   else if (event === "error") h.onError((d.message as string) || "Something went wrong.", (d.code as string) || undefined);
 }
