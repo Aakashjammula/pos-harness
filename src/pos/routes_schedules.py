@@ -34,6 +34,8 @@ class ScheduleBody(BaseModel):
     allow_browser: bool = False
     catch_up: bool | None = None  # left out: on for daily/weekly, off for "every N"
     enabled: bool = True
+    email_result: bool = False  # needs POS_SMTP_* in .env (mail.py)
+    token_limit: int | None = None  # tokens per run; left out: schedules.DEFAULT_TOKEN_LIMIT
 
 
 class SchedulePatch(BaseModel):
@@ -48,6 +50,8 @@ class SchedulePatch(BaseModel):
     allow_browser: bool | None = None
     catch_up: bool | None = None
     enabled: bool | None = None
+    email_result: bool | None = None
+    token_limit: int | None = None
 
 
 @router.get("/schedules")

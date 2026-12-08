@@ -6,6 +6,7 @@ import {
   browserZone,
   createSchedule,
   deleteSchedule,
+  formatTokens,
   formatWhen,
   fromSpec,
   listSchedules,
@@ -169,6 +170,12 @@ export function ScheduledPage({ folders, currentFolder, models, defaultModel, on
                     {status.last_error && ` Last error: ${status.last_error}`}
                   </span>
                 )}
+                {status?.daily_token_limit != null && (
+                  <span className={status.tokens_today >= status.daily_token_limit ? "text-danger" : ""}>
+                    {" "}
+                    Today: {formatTokens(status.tokens_today)} of {formatTokens(status.daily_token_limit)} tokens.
+                  </span>
+                )}
               </p>
             </div>
             <button type="button" className={primary} onClick={() => setEditing({})}>
@@ -249,6 +256,8 @@ export function ScheduledPage({ folders, currentFolder, models, defaultModel, on
                         <span>{s.model}</span>
                         <span>{PERMISSIONS.find((p) => p.value === s.permission)?.label}</span>
                         {s.allow_browser && <span>Browser</span>}
+                        {s.email_result && <span>Emails result</span>}
+                        <span title="Spending limit per run">≤ {formatTokens(s.token_limit)} tokens</span>
                         <span>
                           {s.enabled ? `Next: ${formatWhen(s.next_run_at)} (${relative(s.next_run_at, now)})` : "Paused"}
                         </span>
@@ -299,6 +308,7 @@ export function ScheduledPage({ folders, currentFolder, models, defaultModel, on
           currentFolder={currentFolder}
           models={models}
           defaultModel={defaultModel}
+          status={status}
           onCancel={() => setEditing(null)}
           onSaved={async () => {
             if (!editing.schedule) askForNotifications();
@@ -367,8 +377,12 @@ function History({
                 <span className="text-text">{formatWhen(r.started_at ?? r.due_at)}</span>
                 <span className={st.tone}>{st.label}</span>
                 {r.cost != null && r.cost > 0 && <span className="text-text-faint">${r.cost.toFixed(4)}</span>}
+                {r.tokens != null && r.tokens > 0 && <span className="text-text-faint">{formatTokens(r.tokens)} tokens</span>}
               </div>
               {r.error && <div className="mt-0.5 text-text-faint">{r.error}</div>}
+              {r.email_status && (
+                <div className={`mt-0.5 ${r.email_status.startsWith("failed") ? "text-danger" : "text-text-faint"}`}>Email {r.email_status}</div>
+              )}
             </div>
             {r.thread_id && (r.status === "done" || r.status === "failed" || r.status === "running") && (
               <button type="button" className="shrink-0 text-[12px] text-accent hover:underline" onClick={() => onOpenChat(r.thread_id!, folder)}>
@@ -389,6 +403,7 @@ function ScheduleForm({
   currentFolder,
   models,
   defaultModel,
+  status,
   onCancel,
   onSaved,
 }: {
@@ -398,6 +413,7 @@ function ScheduleForm({
   currentFolder: string | null;
   models: ModelInfo[];
   defaultModel: string;
+  status: SchedulerStatus | null;
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -413,6 +429,10 @@ function ScheduleForm({
   const [browser, setBrowser] = useState(schedule?.allow_browser ?? template?.allow_browser ?? false);
   const [catchUp, setCatchUp] = useState(schedule?.catch_up ?? template?.catch_up ?? true);
   const [catchUpTouched, setCatchUpTouched] = useState(!!schedule);
+  const [email, setEmail] = useState(schedule?.email_result ?? false);
+  const emailReady = !!status?.email_configured;
+  // In thousands of tokens: easier to type than 500000.
+  const [limitK, setLimitK] = useState(String(Math.round((schedule?.token_limit ?? status?.default_token_limit ?? 500_000) / 1000)));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const folderOptions = [...new Set([folder, ...folders].filter(Boolean))];
@@ -435,6 +455,8 @@ function ScheduleForm({
       permission,
       allow_browser: browser,
       catch_up: catchUp,
+      email_result: email,
+      token_limit: Math.round(Number(limitK) * 1000),
       ...(schedule ? {} : { timezone: browserZone() }),
     };
     try {
@@ -553,6 +575,39 @@ function ScheduleForm({
             <input type="checkbox" checked={browser} onChange={(e) => setBrowser(e.target.checked)} />
             Let it use the browser (for reading web pages)
           </label>
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[13px] text-text">
+              Email me the result
+              <span className="block text-[11.5px] text-text-faint">
+                {emailReady
+                  ? "Sent when a run finishes, unless it had nothing new."
+                  : "Set POS_SMTP_HOST and POS_SMTP_FROM in .env to turn this on (see .env.example)."}
+              </span>
+            </span>
+            <Switch on={email} label="Email me the result" onChange={(v) => setEmail(v && emailReady)} />
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <label className="text-[13px] text-text" htmlFor="st-limit">
+              Spending limit per run
+              <span className="block text-[11.5px] text-text-faint">
+                Tokens in and out over all its model calls; the run stops when it reaches this.
+                {status?.daily_token_limit != null && ` All tasks together: ${formatTokens(status.daily_token_limit)} a day.`}
+              </span>
+            </label>
+            <span className="flex shrink-0 items-center gap-1.5 text-[12.5px] text-text-muted">
+              <input
+                id="st-limit"
+                type="number"
+                min={10}
+                max={50000}
+                step={10}
+                className={`${field} w-24`}
+                value={limitK}
+                onChange={(e) => setLimitK(e.target.value)}
+              />
+              k tokens
+            </span>
+          </div>
           <div className="flex items-center justify-between gap-4">
             <span className="text-[13px] text-text">
               Run when pos opens if missed

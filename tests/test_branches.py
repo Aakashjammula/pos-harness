@@ -243,3 +243,58 @@ def test_each_rounds_text_is_its_own_paragraph(chat, monkeypatch):
     done = send("look")["done"]
     assert done["text"] == "Looking.\n\nFound nothing."
     assert _texts(session())[-1] == "Looking.\n\nFound nothing."
+
+
+def _turn_events(client, state, folder, text: str) -> tuple[list[dict], dict]:
+    """Every `turn` event a message's stream sent, in order, and the rest by name."""
+    body = {"message": text, "thread_id": state["thread"], "folder": str(folder), "model": "lmstudio:x"}
+    turns, events = [], {}
+    with client.stream("POST", "/chat/stream", json=body) as r:
+        for block in r.iter_text():
+            for part in block.split("\n\n"):
+                lines = dict(line.split(": ", 1) for line in part.splitlines() if ": " in line)
+                if "event" in lines:
+                    data = json.loads(lines["data"])
+                    events[lines["event"]] = data
+                    if lines["event"] == "turn":
+                        turns.append(data)
+    state["thread"] = events.get("session", {}).get("id", state["thread"])
+    return turns, events
+
+
+def test_a_new_chats_first_message_becomes_editable_once_its_reply_ran(chat):
+    send, session, client, state, folder = chat
+    turns, events = _turn_events(client, state, folder, "hello")
+    assert "done" in events
+    # Not while the reply runs (nothing to fork from yet); yes once it has.
+    assert [t["can_edit"] for t in turns] == [False, True]
+    assert turns[0]["id"] == turns[1]["id"] == session()["turns"][0]["id"]
+    assert session()["turns"][0]["can_edit"] is True
+    send("HELLO", edit_of=turns[0]["id"])
+    assert _texts(session()) == ["HELLO", "echo: HELLO"]
+
+
+def test_a_first_message_whose_reply_never_ran_offers_no_edit(chat, monkeypatch):
+    _, session, client, state, folder = chat
+
+    def broken(*a, **k):
+        raise RuntimeError("bad key")
+
+    monkeypatch.setattr(app_mod.agent_mod, "build_agent", broken)
+    turns, events = _turn_events(client, state, folder, "hello")
+    assert "error" in events
+    # The server would refuse the edit, so the button isn't offered.
+    assert turns[-1]["can_edit"] is False
+    assert session()["turns"][0]["can_edit"] is False
+
+
+def test_a_later_message_is_editable_from_the_start(chat):
+    send, session, client, state, folder = chat
+    send("one")
+    turns, _ = _turn_events(client, state, folder, "two")
+    assert [t["can_edit"] for t in turns] == [True, True]
+
+
+def test_no_turn_event_for_a_chat_deleted_mid_reply():
+    # The chat (and so the turn) went while the reply ran: nothing to announce.
+    assert app_mod._stored_turn_event("no-such-chat", 12345) is None

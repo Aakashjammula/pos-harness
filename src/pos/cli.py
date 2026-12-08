@@ -45,18 +45,30 @@ def _link() -> None:
     print(http_headers.startup_link(port=port))
 
 
+def _autostart() -> None:
+    """`pos autostart`: starts pos at sign-in (`--off` stops that). See autostart.py."""
+    import sys
+
+    from pos import autostart
+
+    autostart.main(sys.argv[2:])
+
+
 def main() -> None:
     """Starts the server and opens a browser at it."""
     import sys
 
-    commands = {"password": _password, "link": _link}
+    commands = {"password": _password, "link": _link, "autostart": _autostart}
     if len(sys.argv) > 1 and sys.argv[1] in commands:
         commands[sys.argv[1]]()
         return
     parser = argparse.ArgumentParser(
         prog="pos",
         description="Run the pos agent locally.",
-        epilog="Also: `pos password` sets a sign-in password for other browsers; `pos link` prints the sign-in link.",
+        epilog=(
+            "Also: `pos password` sets a sign-in password for other browsers; `pos link` prints the sign-in link; "
+            "`pos autostart [--off|--print]` starts pos when you sign in, so scheduled tasks run."
+        ),
     )
     parser.add_argument("--port", type=int, default=8000, help="port to serve on (default: 8000)")
     parser.add_argument(

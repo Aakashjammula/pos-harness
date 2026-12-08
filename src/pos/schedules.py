@@ -28,9 +28,16 @@ that catches up runs once, for the latest time it missed, if that was within
 CATCH_UP_WINDOW; anything else is recorded as missed. Runs that were going
 when pos stopped are recorded as interrupted and not retried.
 
-TODO(email): sending a finished run's reply by email is not built yet. The
-place for it is _finish(), next to the unread flag; it would need an SMTP
-setting in .env and a per-schedule "email me" switch.
+Spending limits: each schedule has a token limit per run (token_limit,
+DEFAULT_TOKEN_LIMIT unless set), counted over every model call the run makes
+(app._LimitHandler). Reaching it stops the run the way Stop does. On top,
+POS_SCHEDULE_DAILY_TOKENS (optional) caps what all scheduled runs together
+may use in a day: a run gets what is left of it at most, and once it is used
+up, runs are recorded as skipped until midnight.
+
+A schedule may email its result (email_result), through the SMTP server in
+.env (mail.py) -- sent after the run is recorded; whether it went is kept on
+the run (email_status). A NOTHING_NEW run sends nothing.
 """
 
 from __future__ import annotations
@@ -38,6 +45,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import re
 import sqlite3
 import uuid
 from collections.abc import Callable
@@ -47,6 +56,7 @@ from typing import Any
 from pos import config
 from pos import db
 from pos import folders
+from pos import mail
 from pos import when as when_mod
 
 logger = logging.getLogger(__name__)
@@ -67,6 +77,34 @@ MAX_ROUNDS = 25
 NOBODY_THERE = "No one is present to approve this scheduled run; describe what you would do instead."
 
 ACTIVE = ("queued", "running")
+# Tokens one run may use unless its schedule says otherwise: input + output,
+# over all its model calls. A short read-and-report task with a big model
+# uses ~20-100k; this stops a run that loops long before it costs much.
+DEFAULT_TOKEN_LIMIT = 500_000
+TOKEN_LIMIT_RANGE = (10_000, 50_000_000)
+
+
+def daily_token_limit() -> int | None:
+    """POS_SCHEDULE_DAILY_TOKENS: all scheduled runs' tokens per day, or None."""
+    raw = os.environ.get("POS_SCHEDULE_DAILY_TOKENS", "").strip().replace("_", "").replace(",", "")
+    try:
+        value = int(raw) if raw else 0
+    except ValueError:
+        logger.warning("POS_SCHEDULE_DAILY_TOKENS isn't a whole number: ignored")
+        return None
+    return value if value > 0 else None
+
+
+def tokens_today(now: datetime | None = None) -> int:
+    """Tokens scheduled runs started since this computer's midnight have used."""
+    now = now or _now()
+    zone = when_mod.default_zone()
+    midnight = when_mod.local(now, zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(tokens), 0) FROM schedule_runs WHERE started_at >= ?", (when_mod.iso(midnight),)
+        ).fetchone()
+    return int(row[0])
 
 
 class ScheduleError(ValueError):
@@ -83,8 +121,9 @@ def _now() -> datetime:
 def _out(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
     """A schedule as the API shows it."""
     item = dict(row)
-    for key in ("allow_browser", "catch_up", "enabled"):
+    for key in ("allow_browser", "catch_up", "enabled", "email_result"):
         item[key] = bool(item[key])
+    item["token_limit"] = item["token_limit"] or DEFAULT_TOKEN_LIMIT
     try:
         item["when_text"] = when_mod.describe(when_mod.parse(item["when_spec"]))
     except when_mod.WhenError:
@@ -120,7 +159,7 @@ def runs(schedule_id: int, limit: int = 30) -> list[dict]:
 
 
 _FIELDS = ("name", "prompt", "folder", "model", "reasoning_effort", "when_spec", "timezone",
-           "permission", "allow_browser", "catch_up", "enabled")
+           "permission", "allow_browser", "catch_up", "enabled", "email_result", "token_limit")
 
 
 def _validate(fields: dict) -> dict:
@@ -161,7 +200,27 @@ def _validate(fields: dict) -> dict:
     for key in ("allow_browser", "catch_up"):
         out[key] = bool(out.get(key))
     out["enabled"] = bool(out.get("enabled", True))
+    out["email_result"] = bool(out.get("email_result"))
+    limit = out.get("token_limit")
+    if limit in (None, ""):
+        out["token_limit"] = None
+    else:
+        try:
+            out["token_limit"] = int(limit)
+        except (TypeError, ValueError) as e:
+            raise ScheduleError("The token limit must be a whole number.") from e
+        low, high = TOKEN_LIMIT_RANGE
+        if not low <= out["token_limit"] <= high:
+            raise ScheduleError(f"The token limit must be between {low:,} and {high:,}.")
     return out
+
+
+def _check_email(fields: dict) -> None:
+    """Switching "email me the result" on needs email set up. (Checked only
+    when switched on: a schedule saved earlier still saves, and its runs
+    record that sending failed.)"""
+    if fields.get("email_result") and not mail.configured():
+        raise ScheduleError("Email isn't set up: add POS_SMTP_HOST and POS_SMTP_FROM to .env (see .env.example).")
 
 
 def _next_iso(fields: dict, now: datetime) -> str:
@@ -173,6 +232,7 @@ def create(fields: dict, now: datetime | None = None) -> dict:
     """Saves a new schedule; its first run is the next time it is due."""
     now = now or _now()
     clean = _validate({"permission": "read_only", **{k: v for k, v in fields.items() if k in _FIELDS}})
+    _check_email(clean)
     clean["next_run_at"] = _next_iso(clean, now)
     names = [*_FIELDS, "next_run_at"]
     with db.connect() as conn:
@@ -196,6 +256,8 @@ def update(schedule_id: int, changes: dict, now: datetime | None = None) -> dict
         return None
     old = dict(row)
     merged = _validate({**{k: old[k] for k in _FIELDS}, **{k: v for k, v in changes.items() if k in _FIELDS}})
+    if not old["email_result"]:
+        _check_email(merged)
     retime = (
         merged["when_spec"] != old["when_spec"]
         or merged["timezone"] != old["timezone"]
@@ -284,6 +346,8 @@ def decide(schedule: dict, items: list[dict]) -> list[dict]:
     for item in items:
         tool, args = item.get("tool") or item.get("name") or "", item.get("args") or {}
         browsing = schedule.get("allow_browser") and mcp.registry.server_of(tool) == agent_mod.BROWSER_SERVER
+        if browsing:
+            args = _strip_written_queries(tool, args, schedule.get("prompt") or "")
         hosts = {f"host:{h}" for h in agent_mod.approved_hosts(tool, args)}
         if browsing and not agent_mod._looks_unsafe(tool, args, schedule["folder"], builtin, hosts):
             out.append({"type": "approve"})
@@ -292,15 +356,101 @@ def decide(schedule: dict, items: list[dict]) -> list[dict]:
     return out
 
 
+_URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'`)\]]+", re.I)
+
+
+def _strip_written_queries(tool: str, args: dict, prompt: str) -> dict:
+    """The call's URLs with the query string taken off where the user wrote it.
+
+    Auto mode won't fetch a URL with a query string (agent._fetch_is_unsafe):
+    `?q=<something just read>` would carry it off to the site. A query the
+    user wrote can't carry anything the run read, so a URL is let through --
+    judged without its query -- when it is one the task's prompt contains, or
+    when it is on a site the prompt names and every value in its query
+    (decoded) appears in the prompt word for word, as in "search
+    example.com for rust 1.90". Anything else keeps its query and is refused.
+    """
+    from urllib.parse import parse_qsl, urlsplit, urlunsplit
+
+    from pos import agent as agent_mod
+
+    urls = agent_mod._urls(tool, args)
+    if not urls:
+        return args
+    arg = agent_mod._URL_TOOLS[tool.split("__", 2)[-1]]
+    written = {u.rstrip(".,;:!?").lower() for u in _URL_IN_TEXT.findall(prompt)}
+    written_hosts = set()
+    for u in written:
+        try:
+            written_hosts.add((urlsplit(u).hostname or "").rstrip("."))
+        except ValueError:
+            continue
+    # Bare names too: "search example.com for ...".
+    written_hosts |= {h.lower().rstrip(".") for h in re.findall(r"\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b", prompt, re.I)}
+    text = " ".join(prompt.lower().split())
+
+    def allowed(url: str) -> str:
+        try:
+            parts = urlsplit(url.strip())
+            host = (parts.hostname or "").lower().rstrip(".")
+        except ValueError:
+            return url
+        if not (parts.query or parts.fragment) or parts.scheme not in ("http", "https") or not host:
+            return url
+        bare = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        if url.strip().rstrip("/").lower() in {w.rstrip("/") for w in written}:
+            return bare
+        if host not in written_hosts and not any(host.endswith("." + h) for h in written_hosts if h):
+            return url
+        try:
+            values = [v for _, v in parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)]
+        except ValueError:
+            return url
+        if parts.fragment and " ".join(parts.fragment.lower().split()) not in text:
+            return url
+        if all(" ".join(v.lower().split()) in text for v in values if v):
+            return bare
+        return url
+
+    checked = [allowed(u) for u in urls]
+    value = args.get(arg)
+    return {**args, arg: checked[0] if isinstance(value, str) else checked}
+
+
 def _finish(run_id: int, status: str, *, error: str | None = None, cost: float | None = None,
-            thread_id: str | None = None, read: bool = False, now: datetime) -> None:
+            tokens: int | None = None, thread_id: str | None = None, read: bool = False, now: datetime) -> None:
     with db.connect() as conn:
         conn.execute(
-            "UPDATE schedule_runs SET status = ?, error = ?, cost = ?, finished_at = ? WHERE id = ?",
-            (status, error, cost, when_mod.iso(now), run_id),
+            "UPDATE schedule_runs SET status = ?, error = ?, cost = ?, tokens = ?, finished_at = ? WHERE id = ?",
+            (status, error, cost, tokens, when_mod.iso(now), run_id),
         )
         if thread_id and read:
             conn.execute("UPDATE sessions SET unread = 0 WHERE id = ?", (thread_id,))
+
+
+def _email(run_id: int, schedule: dict, started: datetime, *, text: str, error: str | None) -> None:
+    """Sends a finished run's result, if its schedule asks; records whether it went."""
+    if not schedule.get("email_result"):
+        return
+    if not error and text.lstrip().startswith(NOTHING_NEW):
+        status = "not sent: nothing new"
+    else:
+        shown = when_mod.local(started, schedule["timezone"])
+        subject = f"pos: {schedule['name']} · {shown:%a} {shown.day} {shown:%b} {shown:%H:%M}"
+        if error:
+            subject += " (failed)"
+        body = "\n\n".join(p for p in (
+            f"The run failed: {error}" if error else "",
+            text.strip() or ("(No reply.)" if not error else ""),
+            f"--\nScheduled task \"{schedule['name']}\" in {schedule['folder']}. The whole run is a chat in pos.",
+        ) if p)
+        try:
+            status = f"sent to {mail.send(subject, body)}"
+        except mail.MailError as e:
+            logger.warning("Scheduled run %s: %s", run_id, e)
+            status = f"failed: {e}"
+    with db.connect() as conn:
+        conn.execute("UPDATE schedule_runs SET email_status = ? WHERE id = ?", (status, run_id))
 
 
 def _events(chunks: list[str]) -> list[tuple[str, dict]]:
@@ -348,6 +498,16 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
     if problem:
         _finish(run_id, "failed", error=problem, now=now())
         return
+    # The spending limit: this schedule's, or what is left of the day's.
+    limit = schedule["token_limit"] or DEFAULT_TOKEN_LIMIT
+    daily = daily_token_limit()
+    if daily is not None:
+        left = daily - await asyncio.to_thread(tokens_today, started)
+        if left <= 0:
+            _finish(run_id, "skipped", now=now(), error=(
+                f"The daily limit for scheduled tasks ({daily:,} tokens, POS_SCHEDULE_DAILY_TOKENS) is used up."))
+            return
+        limit = min(limit, left)
 
     thread_id = str(uuid.uuid4())
     with db.connect() as conn:
@@ -360,8 +520,11 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
     common = {"thread_id": thread_id, "folder": schedule["folder"], "model": schedule["model"],
               "reasoning_effort": schedule["reasoning_effort"]}
     body = app_mod.ChatBody(message=_prompt(schedule, started), **common)
-    unattended = app_mod.Unattended(mode=schedule["permission"], allow_browser=bool(schedule["allow_browser"]))
+    unattended = app_mod.Unattended(mode=schedule["permission"], allow_browser=bool(schedule["allow_browser"]),
+                                    token_limit=limit)
     cost, text, error = 0.0, "", None
+    over = (f"Stopped at the spending limit: {{used:,}} tokens used, the limit is {limit:,}"
+            + (" (what was left of today's)" if limit != (schedule["token_limit"] or DEFAULT_TOKEN_LIMIT) else "") + ".")
     for _ in range(MAX_ROUNDS):
         events = dict(_events([c async for c in app_mod.run_turn(body, unattended)]))
         if "error" in events:
@@ -370,6 +533,11 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
         done = events.get("done") or {}
         cost += (done.get("usage") or {}).get("cost_usd") or 0.0
         text = done.get("text") or ""
+        if unattended.over_limit and done.get("finish_reason") in ("stopped", "approval"):
+            # Cut off by the limit (a run that finished on the very call
+            # that reached it just finished: it isn't marked).
+            error = over.format(used=unattended.used_tokens)
+            break
         if done.get("finish_reason") != "approval":
             break
         unattended.decisions = decide(schedule, done["approval"]["items"])
@@ -377,9 +545,10 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
     else:
         error = f"Stopped after {MAX_ROUNDS} refused actions in a row."
     _finish(
-        run_id, "failed" if error else "done", error=error, cost=round(cost, 6), thread_id=thread_id,
-        read=not error and text.lstrip().startswith(NOTHING_NEW), now=now(),
+        run_id, "failed" if error else "done", error=error, cost=round(cost, 6), tokens=unattended.used_tokens,
+        thread_id=thread_id, read=not error and text.lstrip().startswith(NOTHING_NEW), now=now(),
     )
+    await asyncio.to_thread(_email, run_id, schedule, started, text=text, error=error)
 
 
 # -- the timer -----------------------------------------------------------
@@ -447,6 +616,10 @@ class Scheduler:
             "last_error": self.last_error,
             "active_runs": active,
             "latest_finished": dict(latest) if latest else None,
+            "email_configured": mail.configured(),
+            "default_token_limit": DEFAULT_TOKEN_LIMIT,
+            "daily_token_limit": daily_token_limit(),
+            "tokens_today": tokens_today(self.now()),
         }
 
     async def _run_forever(self) -> None:
@@ -580,11 +753,12 @@ def make_schedule_tool(folder: str | None, model: str | None, reasoning_effort: 
         catch_up: bool | None = None,
         permission: str = "read_only",
         allow_browser: bool = False,
+        email_result: bool = False,
     ) -> str:
         try:
             made = create({
                 "name": name, "prompt": prompt, "when_spec": when, "catch_up": catch_up,
-                "permission": permission, "allow_browser": allow_browser,
+                "permission": permission, "allow_browser": allow_browser, "email_result": email_result,
                 "folder": folder, "model": model, "reasoning_effort": reasoning_effort,
             })
         except ScheduleError as e:
@@ -602,6 +776,7 @@ def make_schedule_tool(folder: str | None, model: str | None, reasoning_effort: 
             "`prompt`: the full instructions, standalone. `when`: 'daily 08:00', 'weekdays 08:00', "
             "'weekly fri 17:00' (or mon,wed), 'every 2 hours', 'every 30 minutes' (min 15), 24-hour, local time. "
             "`permission`: 'read_only' (default; look but don't change), 'auto', or 'full'. "
-            "`allow_browser`: true only if it must read web pages."
+            "`allow_browser`: true only if it must read web pages. "
+            "`email_result`: true only if the user asks to get the result by email."
         ),
     )

@@ -172,13 +172,13 @@ export function useChatSession() {
               setHistoryVersion((v) => v + 1); // a new session now exists
             }
           },
-          onTurn: (id, versions) => {
+          onTurn: (id, versions, serverCanEdit) => {
             accepted = true;
-            // A plan answer or a message with images can't be sent again as
-            // text (the images aren't kept, the answer isn't text): the
-            // server says the same when the chat is reloaded.
-            const canEdit = !planLine && !images.length;
-            patchLine(youId, (l) => ({ ...l, turnId: id, versions, canEdit, createdAt: new Date().toISOString() }));
+            // The server says whether an edit will work (a plan answer, a
+            // message with images, or a new chat's first message whose reply
+            // never ran can't be sent again). Older servers don't say.
+            const canEdit = serverCanEdit ?? (!planLine && !images.length);
+            patchLine(youId, (l) => ({ ...l, turnId: id, versions, canEdit, createdAt: l.createdAt ?? new Date().toISOString() }));
           },
           onToken: (piece) => {
             setActivity(null); // text arriving means the tool work is done

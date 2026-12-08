@@ -45,8 +45,10 @@ export interface ChatHandlers {
   /** A call's arguments still streaming in: `path` once readable. */
   onActivityProgress: (id: string, tool: string, path: string | null, chars: number) => void;
   onDone: (d: ChatDone) => void;
-  /** Your message was stored: its id and its versions'. */
-  onTurn?: (id: number, versions: number[]) => void;
+  /** Your message was stored: its id, its versions', and whether the server
+   * will take an edit of it. Sent again once the reply has ended, when a new
+   * chat's first message has become editable (or stayed not). */
+  onTurn?: (id: number, versions: number[], canEdit?: boolean) => void;
   /** `usage` is the turn's totals re-stated to include the title call,
    * which is billed but happens after `done`. Null when titling produced
    * nothing. */
@@ -98,7 +100,7 @@ function dispatch(event: string, d: Record<string, unknown>, h: ChatHandlers): v
     h.onActivityProgress(d.id as string, d.tool as string, (d.path as string) ?? null, (d.chars as number) ?? 0);
   else if (event === "activity_result") h.onActivityResult(d.id as string, (d.result as string) ?? "");
   else if (event === "done") h.onDone(d as unknown as ChatDone);
-  else if (event === "turn") h.onTurn?.(d.id as number, (d.versions as number[]) ?? []);
+  else if (event === "turn") h.onTurn?.(d.id as number, (d.versions as number[]) ?? [], d.can_edit as boolean | undefined);
   else if (event === "title") h.onTitle((d.title as string) ?? null, (d.usage as Usage) ?? null);
   else if (event === "error") h.onError((d.message as string) || "Something went wrong.", (d.code as string) || undefined);
 }

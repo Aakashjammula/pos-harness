@@ -123,6 +123,8 @@ CREATE TABLE IF NOT EXISTS schedules (
     allow_browser INTEGER NOT NULL DEFAULT 0,
     catch_up INTEGER NOT NULL DEFAULT 1,
     enabled INTEGER NOT NULL DEFAULT 1,
+    email_result INTEGER NOT NULL DEFAULT 0,
+    token_limit INTEGER,
     next_run_at TEXT,
     last_run_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -139,7 +141,9 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
     status TEXT NOT NULL,
     thread_id TEXT,
     error TEXT,
-    cost REAL
+    cost REAL,
+    tokens INTEGER,
+    email_status TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs (schedule_id);
@@ -159,7 +163,30 @@ def connect() -> sqlite3.Connection:
     conn.executescript(_SCHEMA)
     _add_branch_columns(conn)
     _add_schedule_columns(conn)
+    _add_schedule_limit_columns(conn)
     return conn
+
+
+# Added after the schedule tables first shipped: email and spending limits.
+_SCHEDULE_EXTRA = {
+    "schedules": {"email_result": "INTEGER NOT NULL DEFAULT 0", "token_limit": "INTEGER"},
+    "schedule_runs": {"tokens": "INTEGER", "email_status": "TEXT"},
+}
+
+
+def _add_schedule_limit_columns(conn: sqlite3.Connection) -> None:
+    """Adds the email and spending-limit columns to older databases."""
+    for table, wanted in _SCHEDULE_EXTRA.items():
+        have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 -- names are ours
+        for name, ddl in wanted.items():
+            if name in have:
+                continue
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")  # noqa: S608 -- names are ours
+                conn.commit()
+            except sqlite3.OperationalError as e:
+                if "duplicate column" not in str(e):  # another connection just did it
+                    raise
 
 
 def _add_schedule_columns(conn: sqlite3.Connection) -> None:

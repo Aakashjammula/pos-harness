@@ -13,6 +13,9 @@ export interface ScheduleRun {
   thread_id: string | null;
   error: string | null;
   cost: number | null;
+  tokens: number | null;
+  /** "sent to ...", "failed: ...", "not sent: nothing new"; null when not asked for. */
+  email_status: string | null;
   chat_title?: string | null;
 }
 
@@ -30,6 +33,9 @@ export interface Schedule {
   allow_browser: boolean;
   catch_up: boolean;
   enabled: boolean;
+  email_result: boolean;
+  /** Tokens one run may use (input + output, all its model calls). */
+  token_limit: number;
   next_run_at: string | null;
   last_run_at: string | null;
   created_at: string;
@@ -48,6 +54,8 @@ export interface ScheduleInput {
   allow_browser: boolean;
   catch_up: boolean;
   enabled?: boolean;
+  email_result?: boolean;
+  token_limit?: number;
 }
 
 export interface SchedulerStatus {
@@ -57,6 +65,19 @@ export interface SchedulerStatus {
   last_error: string | null;
   active_runs: number;
   latest_finished: { id: number; schedule_id: number; status: RunStatus; thread_id: string | null; finished_at: string; name: string } | null;
+  /** POS_SMTP_* is set in .env, so "email me the result" can be switched on. */
+  email_configured: boolean;
+  default_token_limit: number;
+  /** POS_SCHEDULE_DAILY_TOKENS: all scheduled runs together, per day; null when unset. */
+  daily_token_limit: number | null;
+  tokens_today: number;
+}
+
+/** 1234567 -> "1.2M", 500000 -> "500k". */
+export function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {

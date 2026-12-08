@@ -43,7 +43,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -529,9 +529,88 @@ class Unattended:
     mode: str
     allow_browser: bool = False
     decisions: list[dict] | None = None
+    # The spending limit, in tokens (input + output, every model call),
+    # counted across all of a run's rounds. Reaching it stops the run as
+    # the Stop button does; `over_limit` then says why.
+    token_limit: int | None = None
+    used_tokens: int = 0
+    over_limit: bool = False
+
+
+class _LimitHandler(BaseCallbackHandler):
+    """Counts each model call's tokens for an unattended run, and asks the
+    run to stop once its limit is reached (_StopHandler does the stopping:
+    no new model call or tool starts after that)."""
+
+    def __init__(self, unattended: Unattended, stop: threading.Event) -> None:
+        self.unattended = unattended
+        self.stop = stop
+
+    def on_llm_end(self, response: Any, **_kwargs: Any) -> None:
+        used = 0
+        for generations in getattr(response, "generations", None) or []:
+            for gen in generations:
+                usage = getattr(getattr(gen, "message", None), "usage_metadata", None) or {}
+                used += (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+        if not used:
+            # Some providers report on the result instead of the message.
+            usage = (getattr(response, "llm_output", None) or {}).get("token_usage") or {}
+            used = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
+        u = self.unattended
+        u.used_tokens += used
+        if u.token_limit is not None and u.used_tokens >= u.token_limit:
+            u.over_limit = True
+            self.stop.set()
+
+
+def _turn_event(conn: Any, thread_id: str, turn_id: int) -> dict:
+    """The `turn` event: the user's message as stored, and whether Edit and
+    Retry will work on it (branches.edit_refusal) -- so the button shows
+    only when the server will take the edit."""
+    row = branches.turn(conn, thread_id, turn_id)
+    return {"id": turn_id, "versions": branches.versions(conn, row), "can_edit": branches.can_fork(row)}
+
+
+def _stored_turn_event(thread_id: str, turn_id: int) -> dict | None:
+    """_turn_event, or None when the turn is gone (the chat was deleted meanwhile)."""
+    conn = db.connect()
+    try:
+        if branches.turn(conn, thread_id, turn_id) is None:
+            return None
+        return _turn_event(conn, thread_id, turn_id)
+    finally:
+        conn.close()
 
 
 async def run_turn(body: ChatBody, unattended: Unattended | None = None) -> AsyncIterator[str]:
+    """Runs one turn of a chat and yields it as server-sent events (_run_turn).
+
+    As the turn ends (just before done or error), the user's message is
+    announced again: a new chat's first message only gets the checkpoint an edit
+    starts from when its reply has run, so it can be edited only then --
+    and never, if the reply was refused before it started.
+    """
+    turn_id: int | None = None
+    thread_id: str | None = None
+    # aclosing: a browser that leaves closes this generator, and that must
+    # reach the inner one at once -- its `finally` is what stops the run.
+    async with aclosing(_run_turn(body, unattended)) as events:
+        async for chunk in events:
+            # Just before the end (done or error), which stays the last word:
+            # by then the turn is saved with what an edit needs.
+            if turn_id is not None and thread_id and chunk.startswith(("event: done\n", "event: error\n")):
+                stored = await asyncio.to_thread(_stored_turn_event, thread_id, turn_id)
+                if stored is not None:
+                    yield _sse("turn", stored)
+                turn_id = None
+            yield chunk
+            if chunk.startswith("event: session\n"):
+                thread_id = json.loads(chunk.split("data: ", 1)[1])["id"]
+            elif chunk.startswith("event: turn\n"):
+                turn_id = json.loads(chunk.split("data: ", 1)[1])["id"]
+
+
+async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> AsyncIterator[str]:
     """Runs one turn of a chat and yields it as server-sent events.
 
     The core of POST /chat/stream, shared with scheduled tasks so they take
@@ -649,7 +728,7 @@ async def run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asyn
             user_turn_id = parent_id = branches.add(conn, thread_id, "user", shown, parent_id, base_checkpoint=base_now)
             conn.commit()
         if user_turn_id is not None:
-            yield _sse("turn", {"id": user_turn_id, "versions": branches.versions(conn, branches.turn(conn, thread_id, user_turn_id))})
+            yield _sse("turn", _turn_event(conn, thread_id, user_turn_id))
 
         # Checked again here: waiting on a previous run can take seconds,
         # and a folder deleted meanwhile would be half-recreated by the
@@ -814,7 +893,10 @@ async def run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asyn
             stream = agent.stream_events(
                 agent_input,
                 version="v3",
-                config={**run_cfg, "callbacks": [_StopHandler(stop)]},
+                config={**run_cfg, "callbacks": [
+                    _StopHandler(stop),
+                    *([_LimitHandler(unattended, stop)] if unattended is not None else []),
+                ]},
             )
         except Exception as e:  # noqa: BLE001 -- reported as an error event
             yield _sse("error", {"message": errors.explain(e, model_spec)})

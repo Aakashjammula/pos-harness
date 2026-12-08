@@ -22,7 +22,7 @@ function detailOf(args: Record<string, unknown>): string {
     return [
       `Schedule this? “${String(args.name ?? "Task")}”`,
       `When: ${args.when}`,
-      `Permission: ${perm}${args.allow_browser ? ", may use the browser" : ""}`,
+      `Permission: ${perm}${args.allow_browser ? ", may use the browser" : ""}${args.email_result ? ", emails you the result" : ""}`,
       "",
       String(args.prompt),
     ].join("\n");
