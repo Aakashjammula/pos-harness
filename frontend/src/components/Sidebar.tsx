@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SessionSummary } from "@/lib/sessions";
-import { BrandMark, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+import { BrandMark, ClockIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
 
 interface SidebarProps {
   sessions: SessionSummary[] | null; // null = still loading / failed
@@ -14,6 +14,9 @@ interface SidebarProps {
   onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
   onOpenFolder: () => void;
   onOpenSettings: () => void;
+  onOpenScheduled: () => void;
+  /** Highlights the Scheduled entry while its page is open. */
+  scheduledOpen?: boolean;
   /** Narrow screens: the list is a drawer, shown while this is true. */
   open?: boolean;
   onClose?: () => void;
@@ -41,6 +44,8 @@ export function Sidebar({
   onRenameSession,
   onOpenFolder,
   onOpenSettings,
+  onOpenScheduled,
+  scheduledOpen = false,
   open = false,
   onClose,
 }: SidebarProps) {
@@ -134,6 +139,18 @@ export function Sidebar({
         Open folder
       </button>
 
+      <button
+        type="button"
+        onClick={close(onOpenScheduled)}
+        aria-current={scheduledOpen ? "page" : undefined}
+        className={`mx-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+          scheduledOpen ? "bg-surface-sunken text-text" : "text-text-muted"
+        }`}
+      >
+        <ClockIcon className="h-4 w-4 shrink-0" />
+        Scheduled
+      </button>
+
       <div className="mt-2 flex flex-col gap-0.5">
         {sessions === null ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">Loading…</div>
@@ -204,11 +221,14 @@ export function Sidebar({
                           onClick={close(() => onSelectSession(s))}
                           onDoubleClick={() => startRename(s)}
                           aria-current={s.id === activeSessionId ? "true" : undefined}
-                          className={`min-w-0 flex-1 truncate py-1.5 text-left text-[13px] ${
-                            s.id === activeSessionId ? "text-text" : "text-text-muted"
-                          }`}
+                          className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] ${
+                            s.id === activeSessionId || s.unread ? "text-text" : "text-text-muted"
+                          } ${s.unread ? "font-medium" : ""}`}
                         >
-                          {s.title || "Untitled chat"}
+                          {/* A scheduled run's chat: a clock, and a dot until it is opened. */}
+                          {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
+                          <span className="truncate">{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
+                          {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
                         </button>
                       )}
                       <button

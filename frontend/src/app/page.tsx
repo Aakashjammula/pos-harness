@@ -5,9 +5,11 @@ import {
   deleteSession,
   fetchSession,
   fetchSessions,
+  markSessionRead,
   recreateFolder,
   renameSession,
   restoreSnapshot,
+  switchVersion,
   type SessionSummary,
 } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
@@ -15,6 +17,8 @@ import { fetchTools } from "@/lib/tools";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
 import { SettingsPage } from "@/components/SettingsPage";
+import { ScheduledPage } from "@/components/ScheduledPage";
+import { schedulerStatus } from "@/lib/schedules";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TracePage } from "@/components/TracePage";
 import { FilePanel, type OpenRequest } from "@/components/FilePanel";
@@ -49,6 +53,7 @@ export default function Home() {
     if (m !== "full") localStorage.setItem("pos.permissionMode", m);
   };
   const [showSettings, setShowSettings] = useState(false);
+  const [showScheduled, setShowScheduled] = useState(false);
   // The chat list on a narrow screen, where it is a drawer.
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showFeatures, setShowFeatures] = useState(false);
@@ -139,6 +144,32 @@ export default function Home() {
     if (session.historyVersion > 0) refreshSessions();
   }, [session.historyVersion, refreshSessions]);
 
+  // Scheduled runs finish with nobody watching. Every half minute: has a
+  // new one finished? Then its chat appears in the sidebar, and -- if this
+  // tab may -- a notification says so. The first look only sets the mark.
+  useEffect(() => {
+    let seen: number | null | undefined;
+    const check = async () => {
+      try {
+        const latest = (await schedulerStatus()).latest_finished;
+        const id = latest?.id ?? null;
+        if (seen !== undefined && id !== null && id !== seen && latest) {
+          refreshSessions();
+          if ("Notification" in window && Notification.permission === "granted") {
+            const word = latest.status === "failed" ? "failed" : "finished";
+            new Notification(`⏰ ${latest.name} ${word}`, { body: "Open pos to read it.", tag: `pos-run-${id}` });
+          }
+        }
+        seen = id;
+      } catch {
+        // the backend is down or restarting; try again next time
+      }
+    };
+    check();
+    const timer = setInterval(check, 30_000);
+    return () => clearInterval(timer);
+  }, [refreshSessions]);
+
   // How full the model's context is. Not `input_tokens` -- that sums every
   // round of a turn, so a turn with 11 tool calls reports ~121k for a thread
   // that is really ~17k. `context_tokens` is the last round's input, which is
@@ -165,6 +196,35 @@ export default function Home() {
     [session, workspace.folderPath, effectiveLevel, model, permissionMode]
   );
 
+  // Edit and Retry: the same message settings, as a new version of that message.
+  const handleResend = useCallback(
+    (turnId: number, text: string) =>
+      session.sendText(text, {
+        folder: workspace.folderPath,
+        reasoningEffort: effectiveLevel,
+        model,
+        permissionMode,
+        editOf: turnId,
+      }),
+    [session, workspace.folderPath, effectiveLevel, model, permissionMode]
+  );
+
+  // The ◀ n/N ▶ arrows: the chat (and the folder) as that version left it.
+  const handleSwitchVersion = useCallback(
+    async (turnId: number) => {
+      const id = session.threadId;
+      if (!id) return;
+      try {
+        const r = await switchVersion(id, turnId);
+        session.loadHistory(id, r.turns, r.pending_approval ?? null, r.pending_plan ?? null);
+        if (r.files_restored) session.addNotice("Files put back as this version left them.");
+      } catch (e) {
+        session.addNotice(e instanceof Error ? e.message : "Couldn't switch versions.", "error");
+      }
+    },
+    [session]
+  );
+
   // Opening a past chat also switches to the folder it belongs to -- otherwise
   // the next message in it would run against whichever folder happened to be
   // open, and get stored under that one.
@@ -174,6 +234,12 @@ export default function Home() {
         const { turns, pending_approval, pending_plan } = await fetchSession(summary.id);
         workspace.setFolder(summary.folder);
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
+        setShowScheduled(false);
+        if (summary.unread) {
+          // Opening a scheduled run's chat is reading it.
+          await markSessionRead(summary.id);
+          refreshSessions();
+        }
         setOpenedMissing(!summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
@@ -181,7 +247,18 @@ export default function Home() {
         // leave the current transcript alone if the reload fails
       }
     },
-    [session, workspace]
+    [session, workspace, refreshSessions]
+  );
+
+  // "Open chat" in a task's history: the run's chat, wherever it is.
+  const handleOpenRunChat = useCallback(
+    async (threadId: string, folder: string) => {
+      const list = await fetchSessions().catch(() => null);
+      if (list) setSessions(list);
+      const found = list?.find((s) => s.id === threadId);
+      await handleSelectSession(found ?? { id: threadId, folder, title: null, created_at: "", folder_exists: true });
+    },
+    [handleSelectSession]
   );
 
   const handleNewChatInFolder = useCallback(
@@ -189,6 +266,7 @@ export default function Home() {
       workspace.setFolder(folder);
       session.newChat();
       setOpenedMissing(false);
+      setShowScheduled(false);
     },
     [session, workspace]
   );
@@ -226,6 +304,7 @@ export default function Home() {
   const handleNewChat = useCallback(() => {
     session.newChat();
     setOpenedMissing(false);
+    setShowScheduled(false);
     workspace.setFolder(null);
     workspace.openFolder();
   }, [session, workspace]);
@@ -264,10 +343,22 @@ export default function Home() {
         }}
         onOpenFolder={workspace.openFolder}
         onOpenSettings={() => setShowSettings(true)}
+        onOpenScheduled={() => setShowScheduled(true)}
+        scheduledOpen={showScheduled}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
-      {showTrace ? (
+      {showScheduled ? (
+        <ScheduledPage
+          folders={[...new Set((sessions ?? []).map((s) => s.folder).filter((f): f is string => !!f))]}
+          currentFolder={workspace.folderPath}
+          models={models}
+          defaultModel={model}
+          onOpenChat={handleOpenRunChat}
+          onBack={() => setShowScheduled(false)}
+          onOpenSidebar={() => setSidebarOpen(true)}
+        />
+      ) : showTrace ? (
         <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
       ) : (
         <ChatPanel
@@ -307,7 +398,10 @@ export default function Home() {
           readOnly={readOnly}
           restoreDraft={session.refusedDraft}
           chatVersion={session.chatVersion}
+          draftKey={session.threadId ?? "new"}
           onUndo={setPendingUndo}
+          onResend={handleResend}
+          onSwitchVersion={handleSwitchVersion}
           sandboxWarning={sandboxWarning}
           onDraftTaken={session.takeRefusedDraft}
           onOpenFeatures={() => setShowFeatures(true)}
