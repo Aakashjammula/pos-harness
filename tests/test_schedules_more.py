@@ -123,6 +123,16 @@ def test_a_run_emails_its_result(env, smtp):
     assert "pos@example.test" in msg["to"][0]
 
 
+def test_a_run_that_cannot_start_is_emailed_too(env, smtp):
+    s = make(env, name="Briefing", email_result=True)
+    env["folder"].rmdir()
+    go(env, lambda sched: sched.run_now(s["id"]))
+    [run] = run_rows(s["id"])
+    assert run["status"] == "failed" and run["email_status"] == "sent to pos@example.test"
+    [msg] = smtp.messages
+    assert "no longer exists" in msg["data"] and "(failed)" in msg["data"]
+
+
 def test_nothing_new_sends_no_email(env, smtp):
     env["model"].text = "NOTHING_NEW"
     s = make(env, email_result=True)

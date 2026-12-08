@@ -468,7 +468,18 @@ async def execute_run(run_id: int, now: Callable[[], datetime] = _now) -> None:
         await _execute(run_id, now)
     except Exception as e:  # noqa: BLE001 -- recorded on the run, not raised into the timer
         logger.exception("Scheduled run %s failed", run_id)
-        _finish(run_id, "failed", error=str(e) or type(e).__name__, now=now())
+        error = str(e) or type(e).__name__
+        _finish(run_id, "failed", error=error, now=now())
+        try:
+            with db.connect() as conn:
+                row = conn.execute(
+                    "SELECT s.* FROM schedules s JOIN schedule_runs r ON r.schedule_id = s.id WHERE r.id = ?",
+                    (run_id,),
+                ).fetchone()
+            if row is not None:
+                await asyncio.to_thread(_email, run_id, dict(row), now(), text="", error=error)
+        except Exception:  # noqa: BLE001 -- the failure is already recorded
+            logger.exception("Scheduled run %s: could not email the failure", run_id)
 
 
 async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
@@ -491,12 +502,15 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
 
     # Checked before making a chat: a run that can't start leaves no empty one.
     # Not retried -- the reason won't go away by itself.
+    # These are emailed too: a run that never started is news worth sending.
+    problem = None
     if not folders.folder_exists(schedule["folder"]):
-        _finish(run_id, "failed", error=f"The folder no longer exists: {schedule['folder']}", now=now())
-        return
-    problem = config.model_error(schedule["model"] or config.MODEL_NAME)
+        problem = f"The folder no longer exists: {schedule['folder']}"
+    else:
+        problem = config.model_error(schedule["model"] or config.MODEL_NAME)
     if problem:
         _finish(run_id, "failed", error=problem, now=now())
+        await asyncio.to_thread(_email, run_id, schedule, started, text="", error=problem)
         return
     # The spending limit: this schedule's, or what is left of the day's.
     limit = schedule["token_limit"] or DEFAULT_TOKEN_LIMIT

@@ -748,6 +748,16 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
           />
         </Row>
       )}
+      {c.name === "playwright" && (
+        <Row label="Stay signed in" hint="Keep sites logged in after a restart, so scheduled jobs can use them. Off starts each time signed out.">
+          <Switch
+            label="Stay signed in"
+            on={settings?.browser_keep_logins ?? true}
+            disabled={!settings}
+            onChange={(v) => onUpdate({ browser_keep_logins: v })}
+          />
+        </Row>
+      )}
       {c.status.startsWith("failed") && <Row label="Error">{c.status.replace(/^failed: /, "")}</Row>}
       {info?.auth === "oauth" && (
         <Row label="Sign-in" hint={c.status === "needs sign-in" ? "Sign in to use its tools." : "Signed in with the server's own login."}>

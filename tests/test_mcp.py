@@ -429,6 +429,9 @@ def test_playwright_writes_only_in_its_own_folder_and_blocks_pos(data_dir, monke
 def test_browser_keeps_sign_ins_in_the_data_dir(data_dir):
     pw = next(c for c in mcp.load_configs() if c.name == "playwright")
     assert pw.env["POS_BROWSER_PROFILE"] == str(data_dir / "browser-profile")
+    mcp.save_settings({"browser_keep_logins": False})  # Settings → Plugins → Stay signed in
+    pw = next(c for c in mcp.load_configs() if c.name == "playwright")
+    assert "POS_BROWSER_PROFILE" not in pw.env
 
 
 def test_server_runs_in_its_cwd(started, tmp_path):

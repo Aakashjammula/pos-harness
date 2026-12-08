@@ -49,6 +49,8 @@ export async function fetchSystemPrompt(): Promise<string> {
 export interface UiSettings {
   /** Show the agent's browser window instead of running it headless. */
   browser_visible: boolean;
+  /** The browser keeps sign-ins (cookies) across restarts. */
+  browser_keep_logins: boolean;
   /** Connectors switched off. */
   disabled: string[];
   /** The model offered when an image goes to one that can't see. */

@@ -101,7 +101,7 @@ export function ScheduledPage({ folders, currentFolder, models, defaultModel, on
   const [editing, setEditing] = useState<{ schedule?: Schedule; template?: Template } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Schedule | null>(null);
   const [openHistory, setOpenHistory] = useState<number | null>(null);
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(() => Date.now());
 
   const refresh = useCallback(async () => {
     try {

@@ -129,7 +129,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -190,9 +190,11 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
         out = db.DB_DIR / "playwright"
         out.mkdir(parents=True, exist_ok=True)
         b = replace(b, cwd=str(out))
-        # Sign-ins kept across restarts, so scheduled jobs stay logged in.
-        # Inside the data dir, which the agent's commands can't read.
-        b = replace(b, env={**b.env, "POS_BROWSER_PROFILE": str(db.DB_DIR / "browser-profile")})
+        # Sign-ins kept across restarts, so scheduled jobs stay logged in
+        # (Settings → Plugins can turn it off). Inside the data dir, which
+        # the agent's commands can't read.
+        if load_settings()["browser_keep_logins"]:
+            b = replace(b, env={**b.env, "POS_BROWSER_PROFILE": str(db.DB_DIR / "browser-profile")})
         if exe := os.environ.get("PLAYWRIGHT_BROWSER_PATH"):
             b = replace(b, env={**b.env, "PLAYWRIGHT_BROWSER_PATH": exe})
     return b

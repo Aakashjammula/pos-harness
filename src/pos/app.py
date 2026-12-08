@@ -1418,6 +1418,7 @@ def clear_deleted_usage():
 
 class SettingsBody(BaseModel):
     browser_visible: bool | None = None
+    browser_keep_logins: bool | None = None  # the browser keeps cookies across restarts
     disabled: list[str] | None = None  # connectors switched off
     vision_model: str | None = None  # offered when a model that can't see gets an image
     skills: dict[str, bool] | None = None  # skills switched on/off, by name
@@ -1443,7 +1444,7 @@ async def put_settings(body: SettingsBody):
     """Saves settings; connectors restart in the background to pick them up."""
     changes = body.model_dump(exclude_none=True)
     saved = mcp.save_settings(changes)
-    if changes.keys() & {"browser_visible", "disabled"}:  # only these change the connectors
+    if changes.keys() & {"browser_visible", "browser_keep_logins", "disabled"}:  # only these change the connectors
         asyncio.create_task(asyncio.to_thread(_restart_mcp))
     return saved
 
