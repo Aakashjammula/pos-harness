@@ -45,12 +45,16 @@ FROM python:3.14-slim
 # DOC_TOOLS=1 adds what the document skills use beyond Python: LibreOffice
 # (convert, recalculate), poppler (render), pandoc and tesseract (OCR).
 # About 600 MB, so off unless asked for (POS_DOC_TOOLS=1 in .env).
+#
+# BROWSER=1 adds Chromium for the browser connector (POS_BROWSER=1).
 ARG DOC_TOOLS=0
+ARG BROWSER=0
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates bubblewrap \
     && if [ "$DOC_TOOLS" = "1" ]; then \
         apt-get install -y --no-install-recommends libreoffice-writer libreoffice-calc libreoffice-impress \
             poppler-utils pandoc tesseract-ocr; \
     fi \
+    && if [ "$BROWSER" = "1" ]; then apt-get install -y --no-install-recommends chromium; fi \
     && rm -rf /var/lib/apt/lists/*
 
 # uid 1000 matches a typical host user, so files the agent writes into the

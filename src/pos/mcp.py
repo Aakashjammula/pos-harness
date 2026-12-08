@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import re
-import shutil
+import sys
 import threading
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -65,11 +65,12 @@ class ServerConfig:
     auth: str = "none"
 
 
+# pos's own connectors, in Python (pos/servers), so none of them needs Node.
 BUILTINS = (
     ServerConfig(
         name="playwright",
-        command="npx",
-        args=("-y", "@playwright/mcp@latest", "--headless", "--isolated"),
+        command=sys.executable,
+        args=("-m", "pos.servers.browser"),
         tools=(
             "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_press_key",
             "browser_wait_for", "browser_navigate_back", "browser_tabs", "browser_close",
@@ -81,8 +82,8 @@ BUILTINS = (
     # (SearXNG: your own instance's URL; Tavily: an API key).
     ServerConfig(
         name="searxng",
-        command="npx",
-        args=("-y", "mcp-searxng"),
+        command=sys.executable,
+        args=("-m", "pos.servers.web", "searxng"),
         env={"SEARXNG_URL": "${SEARXNG_URL}"},
         tools=("searxng_web_search", "web_url_read"),
         read_only_tools=("searxng_web_search",),
@@ -91,8 +92,8 @@ BUILTINS = (
     ),
     ServerConfig(
         name="tavily",
-        command="npx",
-        args=("-y", "tavily-mcp@latest"),
+        command=sys.executable,
+        args=("-m", "pos.servers.web", "tavily"),
         env={"TAVILY_API_KEY": "${TAVILY_API_KEY}"},
         tools=("tavily_search", "tavily_extract"),
         read_only_tools=("tavily_search",),
@@ -156,31 +157,23 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
     if missing:
         return replace(b, enabled=False, unavailable=f"set {', '.join(missing)} in .env")
     b = replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
+    # None of them may open pos itself: a web page driving pos's UI or API
+    # could approve its own tool calls.
+    port = os.environ.get("POS_PORT", "8000")
+    b = replace(b, env={**b.env, "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port}"})
     if b.name == "playwright":
         if load_settings()["browser_visible"]:
             # A window you can watch (Settings → Plugins). It needs the
             # desktop's display: servers otherwise get only the SDK's
             # minimal environment (HOME, PATH, USER...).
             display = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
-            b = replace(b, args=tuple(a for a in b.args if a != "--headless"), env={**b.env, **display})
-        # Its snapshot/screenshot tools write files relative to the server's
-        # cwd -- which would be pos's own checkout (memory/, data/, .env) --
-        # so it runs in a scratch folder of its own. And the browser may not
-        # open pos itself: a web page driving pos's UI could approve its own
-        # tool calls.
+            b = replace(b, args=(*b.args, "--headed"), env={**b.env, **display})
+        # Runs in a scratch folder of its own rather than pos's checkout.
         out = db.DB_DIR / "playwright"
         out.mkdir(parents=True, exist_ok=True)
-        port = os.environ.get("POS_PORT", "8000")
-        blocked = f"http://localhost:{port};http://127.0.0.1:{port}"
-        b = replace(b, cwd=str(out), args=(*b.args, "--output-dir", str(out), "--blocked-origins", blocked))
-        # Playwright looks for Google Chrome at a fixed path by default; use the
-        # Chromium/Chrome this machine has, or PLAYWRIGHT_BROWSER_PATH.
-        exe = os.environ.get("PLAYWRIGHT_BROWSER_PATH") or next(
-            (p for n in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable") if (p := shutil.which(n))),
-            None,
-        )
-        if exe:
-            b = replace(b, args=(*b.args, "--browser", "chromium", "--executable-path", exe))
+        b = replace(b, cwd=str(out))
+        if exe := os.environ.get("PLAYWRIGHT_BROWSER_PATH"):
+            b = replace(b, env={**b.env, "PLAYWRIGHT_BROWSER_PATH": exe})
     return b
 
 
