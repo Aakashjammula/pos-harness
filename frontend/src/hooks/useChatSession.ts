@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useRef, useState } from "react";
 import { stopChat, streamChat, type Approval, type PendingPlan, type Resume } from "@/lib/chatStream";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";

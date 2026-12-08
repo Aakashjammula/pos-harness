@@ -1,16 +1,10 @@
-"use client";
-
-import dynamic from "next/dynamic";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { fetchFile, previewUrl } from "@/lib/files";
 import { FileTree } from "./FileTree";
 
 // CodeMirror is browser-only and the heaviest thing in the UI, so it gets
 // its own bundle, fetched the first time a file is opened.
-const CodeView = dynamic(() => import("./CodeView"), {
-  ssr: false,
-  loading: () => <div className="p-3 text-[12px] text-text-faint">Loading viewer…</div>,
-});
+const CodeView = lazy(() => import("./CodeView"));
 
 const WIDTH_KEY = "pos.filePanelWidth.v1";
 const MIN_WIDTH = 360;
@@ -249,7 +243,9 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
               {current.error}
             </div>
           ) : (
-            <CodeView path={active} content={current.content} />
+            <Suspense fallback={<div className="p-3 text-[12px] text-text-faint">Loading viewer…</div>}>
+              <CodeView path={active} content={current.content} />
+            </Suspense>
           )}
         </div>
       </div>

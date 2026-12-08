@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useId, useState } from "react";
 
 /** A Mermaid diagram from fenced ```mermaid text. Rendered in the browser

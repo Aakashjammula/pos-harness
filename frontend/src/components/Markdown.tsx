@@ -1,5 +1,3 @@
-"use client";
-
 import { Mermaid } from "./Mermaid";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";

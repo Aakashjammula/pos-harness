@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useState } from "react";
 import type { SessionSummary } from "@/lib/sessions";
 import { BrandMark, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";

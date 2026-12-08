@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect, useState } from "react";
 import { fetchDir, type FileEntry } from "@/lib/files";
 

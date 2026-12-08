@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ModelInfo } from "@/lib/models";
 import {
@@ -427,7 +425,6 @@ function Logo({ src, name }: { src?: string | null; name: string }) {
   if (!src || broken) return <Initial name={name} />;
   return (
     <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-white">
-      {/* eslint-disable-next-line @next/next/no-img-element -- static export, tiny local icons */}
       <img src={src} alt="" width={20} height={20} className="h-5 w-5 object-contain" onError={() => setBroken(true)} />
     </span>
   );

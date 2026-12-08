@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect } from "react";
 
 /** Calls `onOutside` on a click/tap outside `ref`'s element, or on Escape.

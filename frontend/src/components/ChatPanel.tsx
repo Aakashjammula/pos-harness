@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine } from "@/lib/types";
 import { formatUsageDetail, formatUsageLine } from "@/lib/format";
@@ -568,7 +566,6 @@ export function ChatPanel({
                             {line.images && line.images.length > 0 && (
                               <div className="mb-1.5 flex flex-wrap gap-1.5">
                                 {line.images.map((src, n) => (
-                                  // eslint-disable-next-line @next/next/no-img-element -- the user's own image, as a data: URL
                                   <img key={n} src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
                                 ))}
                               </div>
@@ -736,7 +733,6 @@ export function ChatPanel({
               {attachments.map((a) => (
                 <div key={a.id} className="group relative flex items-center gap-2 rounded-lg border border-border bg-bg px-2 py-1.5 text-[12px] text-text-muted">
                   {a.url ? (
-                    // eslint-disable-next-line @next/next/no-img-element -- a local preview, not a page asset
                     <img src={a.url} alt={a.file.name} className="h-10 w-10 rounded object-cover" />
                   ) : (
                     <span className="flex h-10 w-10 items-center justify-center rounded bg-surface-sunken text-[10px] uppercase text-text-faint">

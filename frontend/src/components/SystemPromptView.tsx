@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 import { fetchSystemPrompt } from "@/lib/tools";
 

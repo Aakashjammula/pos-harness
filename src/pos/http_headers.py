@@ -1,10 +1,7 @@
 """Security headers for the packaged app.
 
-When the UI is served by Next.js (development), `next.config.ts` sends
-these. A static export can't -- `headers()` is one of the features
-`output: 'export'` doesn't support, since there's no Node server left to
-send them. So the same headers are sent from here instead, which is also
-the only place that can send them once FastAPI is serving the UI itself.
+The UI is plain files built by Vite (frontend/), served by FastAPI, so
+these headers are sent from here.
 """
 
 from __future__ import annotations
@@ -17,13 +14,12 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import FastAPI, Request, Response
 
-# Same policy as next.config.ts. 'unsafe-inline' is required by Next's
-# hydration scripts and Tailwind's injected styles; 'unsafe-eval' is not
-# included because the packaged build is production, never `next dev`.
-# connect-src is 'self' alone: packaged, the API and the UI are one origin.
+# No inline scripts: Vite's build loads everything from files. Styles keep
+# 'unsafe-inline' for React's style attributes and Mermaid's diagrams.
+# connect-src is 'self' alone: the API and the UI are one origin.
 _CSP = "; ".join((
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
@@ -150,7 +146,7 @@ def _has_token(request: Any) -> bool:
 
 def _is_asset(path: str, static_dir: Path | None) -> bool:
     """A file of the built UI -- nothing secret, served to anyone."""
-    if path.startswith("/_next/"):
+    if path.startswith("/assets/"):
         return True
     if static_dir is None or not path.endswith(_ASSET_SUFFIXES):
         return False

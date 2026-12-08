@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect, useState } from "react";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";

@@ -1,5 +1,3 @@
-"use client";
-
 import type { Approval } from "@/lib/chatStream";
 
 interface ApprovalCardProps {

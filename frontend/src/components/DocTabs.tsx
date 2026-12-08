@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { featureDocs, type DocTab, type Feature } from "@/lib/features";
 import { Markdown } from "./Markdown";

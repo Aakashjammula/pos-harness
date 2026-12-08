@@ -1,5 +1,3 @@
-"use client";
-
 import { useMemo, useState } from "react";
 import { toolPath } from "@/lib/files";
 import { Background, Controls, ReactFlow, type Edge, type Node } from "@xyflow/react";

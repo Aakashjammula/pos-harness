@@ -463,7 +463,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(lifespan=lifespan)
 
-# The built UI. `npm run build:app` in frontend/ writes Next.js's static
+# The built UI. `npm run build:app` in frontend/ writes Vite's build
 # export here and it is committed, so running this server is the whole app:
 # no Node, nothing to build, one port.
 STATIC_DIR = Path(__file__).resolve().parent / "static"

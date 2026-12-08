@@ -1,5 +1,3 @@
-"use client";
-
 import { useState } from "react";
 import { projectPath, toolPath } from "@/lib/files";
 import type { Round, ToolCall } from "@/lib/types";
