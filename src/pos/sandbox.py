@@ -12,7 +12,11 @@ Inside the sandbox a command sees:
 - `.env` files and other secrets in the folder blanked out, the folder's
   git hooks and config read-only, and pos's own data folder hidden;
 - its own process list, so other processes' environments can't be read;
-- no network, unless the server was started with POS_SHELL_NETWORK=1.
+- the network its level allows (POS_SANDBOX): none (`strict`, the
+  default), this machine only (`local`), package registries and this
+  machine (`packages`), or everything (`network`). `local` and `packages`
+  go through an allowlisting proxy (netproxy.py). `off` turns the sandbox
+  off: every command then asks for approval, as on Windows.
 
 This is the mechanism Claude Code uses on Linux. Needs `bwrap` (the
 `bubblewrap` package); without it commands run unsandboxed and a warning
@@ -38,7 +42,7 @@ from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import EditResult, ExecuteResponse, WriteResult
 from deepagents.backends.utils import perform_string_replacement
 
-from pos import config, procs, winshell
+from pos import config, netproxy, procs, winshell
 from pos.guards import SECRET_DIRS, is_secret_path
 
 logger = logging.getLogger(__name__)
@@ -51,6 +55,12 @@ _HOME_TOOLCHAINS = (
 # Folders not worth walking when looking for secret files to blank out.
 _SKIP = {".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", "target"}
 _MAX_DEPTH = 4
+# Where the proxy's folder (socket and relay script) appears in the sandbox,
+# and the port the relay listens on, on the sandbox's own loopback.
+_NET_DIR = "/tmp/.pos-net"
+RELAY_PORT = 41_080
+# Levels that reach the network through the proxy.
+PROXIED = ("local", "packages")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,6 +69,9 @@ class SandboxStatus:
 
     ok: bool
     reason: str
+    # POS_SANDBOX, and what commands can reach at it, for the UI.
+    level: str = "strict"
+    network: str = "none"
 
 
 @functools.cache
@@ -69,6 +82,14 @@ def status() -> SandboxStatus:
     containers) forbid the user namespaces it needs, and every command
     would then fail. So this runs a real, empty sandbox.
     """
+    st = _probe()
+    level = config.SANDBOX_LEVEL if st.ok else "off"
+    return dataclasses.replace(st, level=level, network=network_summary(level))
+
+
+def _probe() -> SandboxStatus:
+    if config.SANDBOX_LEVEL == "off":
+        return SandboxStatus(False, "the sandbox is turned off (POS_SANDBOX=off)")
     if not sys.platform.startswith("linux"):
         hint = " (on Windows, run pos with `docker compose up` for it)" if sys.platform == "win32" else ""
         return SandboxStatus(False, f"shell sandboxing is only available on Linux{hint}; "
@@ -107,16 +128,120 @@ def _secrets(root: Path) -> tuple[list[Path], list[Path]]:
     return files, dirs
 
 
-def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -> list[str]:
+def network_summary(level: str, extra: tuple[str, ...] | None = None) -> str:
+    """What shell commands can reach at `level`, in a few words."""
+    extra = netproxy.clean_domains(config.SANDBOX_DOMAINS if extra is None else extra)
+    if level == "local":
+        return "only " + ", ".join(("localhost", *extra))
+    if level == "packages":
+        return "only " + ", ".join(("PyPI", "npm", "crates.io", "GitHub", *extra, "localhost"))
+    return {"network": "full", "off": "full (no sandbox)"}.get(level, "none")
+
+
+def prompt_note(level: str) -> str:
+    """The shell network for the system prompt, in one short clause; empty
+    for the levels the prompt already words (strict, network, off)."""
+    if level not in PROXIED:
+        return ""
+    return (f"its network reaches {network_summary(level)} ({level} level); other hosts are blocked, "
+            "so for those tell the user the exact command to run themselves")
+
+
+def _pos_port() -> int | None:
+    raw = os.environ.get("POS_PORT", "8000")
+    return int(raw) if raw.isdigit() else None
+
+
+def proxy_for(level: str) -> netproxy.SandboxProxy | None:
+    """The proxy for `level`, started on first use; None when the level
+    has none. pos's own port stays closed: the API is not for commands."""
+    allow = netproxy.allowlist_for(level, config.SANDBOX_DOMAINS, _pos_port())
+    return netproxy.shared(allow, level) if allow else None
+
+
+_refused: set[str] = set()
+
+
+def check_write_dir(raw: str) -> tuple[Path | None, str]:
+    """A POS_SANDBOX_WRITE entry as a folder to bind writable, or why not."""
+    path = Path(os.path.expanduser(raw.strip()))
+    if not path.is_absolute():
+        return None, "not an absolute path"
+    path = path.resolve()
+    home = Path.home().resolve()
+    from pos import db
+
+    data = Path(db.DB_DIR).resolve()
+    if path == Path("/") or path == home or path in home.parents:
+        return None, "that would open the whole home folder or system"
+    if is_secret_path(str(path)):
+        return None, "it is a credentials folder or inside one"
+    if path == data or data in path.parents or path in data.parents:
+        return None, "it holds pos's own data"
+    if not path.is_dir():
+        return None, "no such folder"
+    return path, ""
+
+
+def write_dirs(raw: tuple[str, ...] | None = None) -> list[str]:
+    """POS_SANDBOX_WRITE's folders that pass check_write_dir. Each refused
+    one is logged once."""
+    kept = []
+    for entry in config.SANDBOX_WRITE if raw is None else raw:
+        path, why = check_write_dir(entry)
+        if path is not None:
+            kept.append(str(path))
+        elif entry not in _refused:
+            _refused.add(entry)
+            logger.warning("POS_SANDBOX_WRITE: %s is not made writable: %s.", entry, why)
+    return kept
+
+
+def _proxy_args(proxy_dir: str) -> list[str]:
+    """Binds the proxy's folder in and points the proxy variables at the relay."""
+    url = f"http://127.0.0.1:{RELAY_PORT}"
+    args = ["--ro-bind", proxy_dir, _NET_DIR]
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        args += ["--setenv", name, url]
+    # Empty, so localhost goes through the proxy too: inside the sandbox,
+    # localhost is the sandbox's own; the proxy reaches the machine's.
+    for name in ("NO_PROXY", "no_proxy"):
+        args += ["--setenv", name, ""]
+    # The relay runs on pos's own Python, which may live in the hidden home.
+    base = Path(sys.base_prefix).resolve()
+    if Path.home().resolve() in base.parents:
+        args += ["--ro-bind", str(base), str(base)]
+    return args
+
+
+def relay_command(command: str) -> list[str]:
+    """`command`, run inside the sandbox behind the relay."""
+    return [os.path.realpath(sys.executable), "-I", f"{_NET_DIR}/{netproxy.SandboxProxy.RELAY}",
+            f"{_NET_DIR}/{netproxy.SandboxProxy.SOCKET}", str(RELAY_PORT), "/bin/sh", "-c", command]
+
+
+def bwrap_args(
+    folder: str,
+    level: str = "strict",
+    read_only: list[str] | None = None,
+    *,
+    write: list[str] | None = None,
+    proxy_dir: str | None = None,
+) -> list[str]:
     """The bubblewrap command line that confines a shell command to `folder`.
 
     Args:
         folder: The open folder, the only writable place.
-        network: Whether commands may use the network.
+        level: The sandbox level (POS_SANDBOX). Only `network` shares the
+            machine's network; the others have just their own loopback.
         read_only: Further folders commands may read -- the app's skills,
             whose scripts a skill tells the model to run. Mounted after the
             home folder is hidden, which would otherwise cover them again.
+        write: Further folders commands may write (POS_SANDBOX_WRITE, as
+            write_dirs checked them).
+        proxy_dir: The proxy's folder, for `local` and `packages`.
     """
+    network = level == "network"
     root = Path(folder).resolve()
     home = Path.home().resolve()
     args = [
@@ -150,6 +275,11 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
             if path.is_dir():
                 args += ["--ro-bind", str(path), str(path)]
     args += ["--bind", str(root), str(root)]
+    extra_write = [Path(w) for w in write or []]
+    for path in extra_write:
+        args += ["--bind", str(path), str(path)]
+    if proxy_dir:
+        args += _proxy_args(proxy_dir)
     # pos's own data (chats, OAuth tokens and clients, connector API keys,
     # the API token) is hidden wherever it is -- inside the open folder too;
     # mounted after the folder so it wins. Opening the data folder itself
@@ -168,11 +298,12 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
         if path.is_dir():
             args += ["--ro-bind", str(path), str(path)]
     args += _git_protection(root)
-    secret_files, secret_dirs = _secrets(root)
-    for secret in secret_files:
-        args += ["--ro-bind", "/dev/null", str(secret)]
-    for secret in secret_dirs:
-        args += ["--tmpfs", str(secret)]
+    for place in (root, *extra_write):
+        secret_files, secret_dirs = _secrets(place)
+        for secret in secret_files:
+            args += ["--ro-bind", "/dev/null", str(secret)]
+        for secret in secret_dirs:
+            args += ["--tmpfs", str(secret)]
     cargo_credentials = home / ".cargo" / "credentials.toml"
     if cargo_credentials.is_file():
         args += ["--ro-bind", "/dev/null", str(cargo_credentials)]
@@ -217,12 +348,16 @@ class SandboxedShellBackend(LocalShellBackend):
         self,
         *args: Any,
         network: bool = False,
+        level: str | None = None,
         read_only: list[str] | None = None,
+        write: list[str] | None = None,
         stop: threading.Event | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
-        self.network = network
+        # The sandbox level; network=True is the older way to say "network".
+        self.level = level or ("network" if network else "strict")
+        self.writable = list(write or [])
         self.read_only = list(read_only or [])
         # The reply's stop switch: set, it kills the command that is running.
         self.stop = stop
@@ -232,8 +367,11 @@ class SandboxedShellBackend(LocalShellBackend):
             return ExecuteResponse(output="Error: Command must be a non-empty string.", exit_code=1, truncated=False)
         st = status()
         if st.ok:
-            wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network, self.read_only), "/bin/sh", "-c", command])
-            return self._run(wrapped, timeout=timeout)
+            proxy = proxy_for(self.level) if self.level in PROXIED else None
+            args = bwrap_args(str(self.cwd), self.level, self.read_only, write=self.writable,
+                              proxy_dir=str(proxy.dir) if proxy else None)
+            inner = relay_command(command) if proxy else ["/bin/sh", "-c", command]
+            return self._run(shlex.join([*args, *inner]), timeout=timeout)
         if config.REQUIRE_SANDBOX:
             return ExecuteResponse(
                 output=f"Refused: shell commands are not sandboxed here ({st.reason}), "

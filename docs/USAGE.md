@@ -245,14 +245,31 @@ On Linux, every shell command the agent runs goes through bubblewrap:
 
 - only the open folder is writable;
 - your home folder, `.env` files and other secrets are hidden;
-- **no network** — so `uv sync`, `pip install`, `npm install` fail inside it.
-  The agent is told to give you the command instead: run it yourself in the
-  project folder, then let the agent continue.
+- **no network** by default — so `uv sync`, `pip install`, `npm install`
+  fail inside it. The agent is told to give you the command instead: run it
+  yourself in the project folder, then let the agent continue.
 - pos's own Python (with the libraries skills use) is available read-only.
 
-Settings: `POS_SHELL_NETWORK=1` gives the sandbox network (turn it off again
-when you don't need it); `POS_REQUIRE_SANDBOX=1` refuses to run commands at
-all if bubblewrap is missing.
+`POS_SANDBOX` sets how much network commands get:
+
+| Level | Shell commands can reach |
+|---|---|
+| `strict` (default) | nothing |
+| `local` | only this machine: localhost (LM Studio, a dev server, a database) |
+| `packages` | PyPI, npm, crates.io, GitHub, and localhost — installs work |
+| `network` | everything (the older `POS_SHELL_NETWORK=1` means this) |
+| `off` | no sandbox; every command asks for your approval |
+
+`local` and `packages` go through a small proxy inside pos; nothing else
+leaves the machine. Tools that use `HTTP_PROXY`/`HTTPS_PROXY` (pip, uv, npm,
+curl, git) work; a tool that ignores them gets no network. A blocked host
+gets a "403" naming it. Add hosts with `POS_SANDBOX_DOMAINS=example.com,*.corp.test`
+(`*.` covers names under it). pos's own port stays closed.
+
+`POS_SANDBOX_WRITE=~/.cache/uv` makes more folders writable (comma-separated;
+home itself, `/` and credential folders are refused). `POS_REQUIRE_SANDBOX=1`
+refuses to run commands at all if bubblewrap is missing. **Settings → Safety**
+shows the level in use.
 
 ### On Windows
 
@@ -315,7 +332,9 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
 | `POS_TITLE_MODEL` | A cheaper model for chat titles |
-| `POS_SHELL_NETWORK`, `POS_REQUIRE_SANDBOX` | Sandbox network and strictness |
+| `POS_SANDBOX` | Sandbox level: `strict`, `local`, `packages`, `network`, `off` |
+| `POS_SANDBOX_DOMAINS`, `POS_SANDBOX_WRITE` | Extra hosts for `local`/`packages`; extra writable folders |
+| `POS_REQUIRE_SANDBOX` | Refuse shell commands when they can't be sandboxed |
 | `POS_SHELL` | Windows only: the agent's shell (`bash`, `powershell`, `cmd`, or a path) |
 
 ## Troubleshooting

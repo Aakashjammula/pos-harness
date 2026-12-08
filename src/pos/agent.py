@@ -361,24 +361,40 @@ def _is_empty(response: Any) -> bool:
 _NETWORK_ERROR = re.compile(
     r"could not resolve host|temporary failure in name resolution|name or service not known|"
     r"failed to lookup address|network is unreachable|failed to fetch|connection refused|"
-    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN",
+    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN|"
+    # The sandbox proxy's refusal (local/packages levels).
+    r"tunnel connection failed|CONNECT tunnel failed|ProxyError|blocked by the pos sandbox",
     re.I,
 )
 _NETWORK_HINT = (
     "\n\n[pos] This failed because the sandbox has no network. Don't retry or investigate: "
     "finish what works offline and tell the user the exact command to run themselves (e.g. `uv sync`)."
 )
+_LIMITED_HINT = (
+    "\n\n[pos] This failed because the sandbox's network reaches {reach}. Don't retry or investigate: "
+    "finish what works and tell the user the exact command to run themselves."
+)
 
 
 def shell_has_network() -> bool:
-    """Whether the agent's commands can reach the network: always when they
-    run unsandboxed (Windows, macOS, no bubblewrap), else only if allowed."""
+    """Whether the agent's commands can reach the whole network: always when
+    they run unsandboxed (Windows, macOS, no bubblewrap, POS_SANDBOX=off),
+    else only at the `network` level."""
     return config.SHELL_NETWORK or not sandbox.status().ok
 
 
-def _network_hint(output: str, network: bool) -> str:
+def shell_network_limit() -> str:
+    """At the `local` and `packages` levels, what commands can reach
+    ("only PyPI, ..."); empty otherwise."""
+    st = sandbox.status()
+    return st.network if st.ok and st.level in sandbox.PROXIED else ""
+
+
+def _network_hint(output: str, network: bool, limited: str = "") -> str:
     """The note to add to a shell result that failed for lack of network."""
-    return _NETWORK_HINT if not network and _NETWORK_ERROR.search(output or "") else ""
+    if network or not _NETWORK_ERROR.search(output or ""):
+        return ""
+    return _LIMITED_HINT.format(reach=limited) if limited else _NETWORK_HINT
 
 
 def _result_token_limit(context_window: int | None) -> int:
@@ -442,7 +458,7 @@ class NetworkHintMiddleware(AgentMiddleware):
     def _add(self, request: Any, result: Any) -> Any:
         if request.tool_call.get("name") != "execute" or not isinstance(result, ToolMessage):
             return result
-        hint = _network_hint(str(result.content), shell_has_network())
+        hint = _network_hint(str(result.content), shell_has_network(), shell_network_limit())
         return result.model_copy(update={"content": f"{result.content}{hint}"}) if hint else result
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
@@ -1023,7 +1039,8 @@ def build_agent(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
         max_output_bytes=_shell_limit(window),
-        network=config.SHELL_NETWORK,
+        level=config.SANDBOX_LEVEL,
+        write=sandbox.write_dirs(),
         # So a skill's scripts can run; the sandbox hides the home folder,
         # and the skills sit inside it. The global memory too: read-only even
         # when the open folder contains it, since every chat reads it.
@@ -1152,6 +1169,7 @@ def build_agent(
         # model that forgets).
         system_prompt=system_prompt(
             shell=permission_mode != "plan", network=shell_has_network(), sandboxed=sandbox.status().ok,
+            limited=sandbox.prompt_note(sandbox.status().level),
             # The connectors this chat is offered (plan mode: read-only ones).
             connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},
             builtin=builtin_servers,

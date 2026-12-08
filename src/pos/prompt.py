@@ -105,15 +105,17 @@ _WITH_NETWORK = "it has network access, so installs and downloads work"
 
 
 def system_prompt(shell: bool = True, network: bool = False, sandboxed: bool = True,
-                  connectors: Collection[str] = (), builtin: Collection[str] = (*_SEARCH, _BROWSER)) -> str:
+                  connectors: Collection[str] = (), builtin: Collection[str] = (*_SEARCH, _BROWSER),
+                  limited: str = "") -> str:
     """SYSTEM_PROMPT without the parts that describe what this run doesn't
     have: the shell (plan mode offers none) or connectors (none on). Every
     line saved is re-read on every request by a small local model. Skills
-    describe themselves (skills.prompt_section)."""
+    describe themselves (skills.prompt_section). `limited` words a network
+    that reaches only some hosts (sandbox.prompt_note)."""
     text = _TEMPLATE.format(shell_line=_SHELL_LINE, connectors=connector_bullet(connectors, builtin))
     if not sandboxed:
         text = text.replace(_SANDBOXED, _UNSANDBOXED)
-    text = text.replace(_MAYBE_NETWORK, _WITH_NETWORK if network else _NO_NETWORK)
+    text = text.replace(_MAYBE_NETWORK, _WITH_NETWORK if network else limited or _NO_NETWORK)
     if not shell:
         text = "\n".join(line for line in text.split("\n") if not line.startswith(_SHELL_BULLETS))
         text = text.replace("You have tools to read files, search, and run commands", "You have tools to read files and search")

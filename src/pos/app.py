@@ -460,6 +460,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             st.reason,
             "They are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Each one asks for approval.",
         )
+    else:
+        logger.info("Shell sandbox: %s level, network: %s.", st.level, st.network)
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
         app.state.checkpointer = checkpointer
         # Servers start in the background so a slow or hanging one never
