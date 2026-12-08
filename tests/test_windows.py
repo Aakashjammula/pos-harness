@@ -174,6 +174,9 @@ def test_skills_find_libreoffice_in_program_files(monkeypatch: pytest.MonkeyPatc
 
     mod = importlib.import_module(module)
     monkeypatch.setattr(shutil, "which", lambda name: None)
+    # Hide a real LibreOffice in /usr/lib or /opt: only the fake one counts.
+    isfile = os.path.isfile
+    monkeypatch.setattr(os.path, "isfile", lambda p: str(p).startswith(str(tmp_path)) and isfile(p))
     for var in ("ProgramW6432", "ProgramFiles(x86)"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("ProgramFiles", str(tmp_path))

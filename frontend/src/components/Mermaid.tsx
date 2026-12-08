@@ -10,15 +10,17 @@ export function Mermaid({ code }: { code: string }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
   const dark = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const key = `${dark ? "dark" : "light"}\n${code}`;
-  const [svg, setSvg] = useState<string | null>(() => drawn.get(key) ?? null);
-  const [error, setError] = useState<string | null>(null);
+  // What the last draw gave, for the key it was drawn for. A diagram already
+  // drawn comes straight from the cache, so the effect only draws new ones.
+  const [result, setResult] = useState<{ key: string; svg?: string; error?: string } | null>(null);
+  const cached = drawn.get(key);
+  const mine = result?.key === key ? result : null;
+  const svg = cached ?? mine?.svg ?? null;
+  const error = cached ? null : (mine?.error ?? null);
 
   useEffect(() => {
+    if (drawn.has(key)) return;
     let live = true;
-    if (drawn.has(key)) {
-      setSvg(drawn.get(key)!);
-      return;
-    }
     (async () => {
       try {
         const mermaid = (await import("mermaid")).default;
@@ -31,12 +33,9 @@ export function Mermaid({ code }: { code: string }) {
         });
         const out = await mermaid.render(`m${id}`, code);
         drawn.set(key, out.svg);
-        if (live) {
-          setSvg(out.svg);
-          setError(null);
-        }
+        if (live) setResult({ key, svg: out.svg });
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message.split("\n")[0] : "Diagram error");
+        if (live) setResult({ key, error: e instanceof Error ? e.message.split("\n")[0] : "Diagram error" });
       }
     })();
     return () => {
