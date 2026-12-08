@@ -1,6 +1,30 @@
 import type { Latency, Usage } from "./types";
 
 /** 1048576 -> "1M", 200000 -> "200k", 4200 -> "4.2k". */
+/** A server timestamp in ms, or NaN. SQLite's are UTC without a zone
+ * ("2026-12-08 10:42:00"), which `new Date()` would take as local time. */
+export function parseServerTime(when: string): number {
+  return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(when) ? when : `${when.replace(" ", "T")}Z`);
+}
+
+/** "just now", "5 min ago", "3 hours ago", "2 days ago", then the date. */
+export function timeAgo(when: string, now = Date.now()): string {
+  const t = parseServerTime(when);
+  if (Number.isNaN(t)) return "";
+  const s = Math.max(0, (now - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) {
+    const h = Math.floor(s / 3600);
+    return `${h} hour${h === 1 ? "" : "s"} ago`;
+  }
+  if (s < 7 * 86400) {
+    const d = Math.floor(s / 86400);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }
+  return new Date(t).toLocaleDateString();
+}
+
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${+(n / 1_000).toFixed(1)}k`;
@@ -9,58 +33,79 @@ export function formatTokens(n: number): string {
 
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
 
-/**
- * One short line under a reply, e.g.
- * "8.3s · 13.1k in · 99% cached · 49 out · 180 think · 27 tok/s".
- *
- * Thinking is split out of the output: on a thinking model it is often most
- * of it. "cached" only appears when the provider reports cache use, and
- * cost only when there is one -- a local model's $0.0000 says nothing.
- * The exact numbers are in `formatUsageDetail`, shown on hover.
- */
-export function formatUsageLine(usage?: Usage, latency?: Latency): string {
-  const parts: string[] = [];
-  if (latency) parts.push(seconds(latency.total));
-  if (usage?.input_tokens != null && usage.output_tokens != null) {
-    parts.push(`${formatTokens(usage.input_tokens)} in`);
-    if (usage.cache_reported !== false && usage.input_tokens > 0 && usage.cache_read != null) {
-      parts.push(`${Math.round((usage.cache_read / usage.input_tokens) * 100)}% cached`);
-    }
-    const thinking = usage.reasoning_tokens ?? 0;
-    const answer = usage.output_tokens - thinking;
-    parts.push(`${formatTokens(answer)} out`);
-    if (thinking > 0) parts.push(`${formatTokens(thinking)} think`);
-    if (usage.gen_ms && usage.output_tokens) {
-      parts.push(`${Math.round(usage.output_tokens / (usage.gen_ms / 1000))} tok/s`);
-    }
-  }
-  if (usage?.cost_usd) parts.push(`$${usage.cost_usd.toFixed(4)}`);
-  // The tokens above only count rounds that finished; say why it ends early.
-  if (usage?.finish_reason === "stopped") parts.push("stopped");
-  return parts.join(" · ");
+/** Below this, generation time is too short to divide by: a cached or
+ * one-chunk reply would report "10800 tok/s". */
+const MIN_RATE_MS = 200;
+
+/** Output tokens per second, or null when the timing can't support one. */
+export function tokensPerSecond(usage?: Usage): number | null {
+  if (!usage?.gen_ms || !usage.output_tokens || usage.gen_ms < MIN_RATE_MS) return null;
+  return Math.round(usage.output_tokens / (usage.gen_ms / 1000));
 }
 
-/** The exact figures behind `formatUsageLine`, for its tooltip. */
-export function formatUsageDetail(usage?: Usage, latency?: Latency): string {
-  const lines: string[] = [];
+/**
+ * Several turns' usage as one: an answer that paused for approval is stored
+ * as one turn per resume, but reads as a single reply. Counts add up; the
+ * context figures are the last turn's, since that is where the thread ends.
+ */
+export function combineUsage(parts: { usage?: Usage; latency?: Latency }[]): { usage?: Usage; latency?: Latency } {
+  const used = parts.filter((p) => p.usage);
+  if (used.length <= 1) return used[0] ?? {};
+  const add = (pick: (u: Usage) => number | null | undefined) => {
+    const values = used.map((p) => pick(p.usage!)).filter((v): v is number => v != null);
+    return values.length ? values.reduce((a, b) => a + b, 0) : undefined;
+  };
+  const last = used[used.length - 1].usage!;
+  const latencies = parts.map((p) => p.latency).filter((l): l is Latency => !!l);
+  return {
+    usage: {
+      ...last,
+      input_tokens: add((u) => u.input_tokens),
+      output_tokens: add((u) => u.output_tokens),
+      reasoning_tokens: add((u) => u.reasoning_tokens),
+      cache_read: add((u) => u.cache_read),
+      cache_creation: add((u) => u.cache_creation),
+      cost_usd: add((u) => u.cost_usd),
+      gen_ms: add((u) => u.gen_ms),
+      cache_reported: used.some((p) => p.usage!.cache_reported !== false),
+    },
+    latency: latencies.length
+      ? { ttft: latencies[0].ttft, total: latencies.reduce((n, l) => n + l.total, 0) }
+      : undefined,
+  };
+}
+
+/**
+ * A reply's figures as label/value rows, for the info popover under it:
+ * time, tokens in (and how much came from cache), tokens out (and how much
+ * of that was thinking), speed and cost. Cost only when there is one -- a
+ * local model's $0.0000 says nothing.
+ */
+export function usageRows(usage?: Usage, latency?: Latency): [string, string][] {
+  const rows: [string, string][] = [];
+  const n = (v: number) => v.toLocaleString("en-US");
   if (latency) {
-    lines.push(`total time ${(latency.total / 1000).toFixed(2)}s`);
-    lines.push(latency.ttft != null ? `first word after ${(latency.ttft / 1000).toFixed(2)}s` : "no answer text");
+    rows.push(["Time", seconds(latency.total)]);
+    if (latency.ttft != null) rows.push(["First word", seconds(latency.ttft)]);
   }
   if (usage?.input_tokens != null) {
-    lines.push(`input ${usage.input_tokens.toLocaleString("en-US")} tokens (all rounds)`);
-    lines.push(
-      usage.cache_reported === false
-        ? "cache use not reported by this provider"
-        : `from cache ${(usage.cache_read ?? 0).toLocaleString("en-US")}`
-    );
+    rows.push(["Input", `${n(usage.input_tokens)} tokens`]);
+    if (usage.cache_reported !== false && usage.input_tokens > 0 && usage.cache_read != null) {
+      rows.push(["Cached", `${n(usage.cache_read)} (${Math.round((usage.cache_read / usage.input_tokens) * 100)}%)`]);
+    }
   }
   if (usage?.output_tokens != null) {
     const thinking = usage.reasoning_tokens ?? 0;
-    lines.push(`output ${usage.output_tokens.toLocaleString("en-US")} = ${(usage.output_tokens - thinking).toLocaleString("en-US")} answer + ${thinking.toLocaleString("en-US")} thinking`);
+    rows.push(["Output", `${n(usage.output_tokens)} tokens`]);
+    if (thinking > 0) rows.push(["Thinking", `${n(thinking)} of those`]);
   }
-  if (usage?.cost_usd != null) lines.push(`cost $${usage.cost_usd.toFixed(4)}`);
-  return lines.join("\n");
+  const rate = tokensPerSecond(usage);
+  if (rate != null) rows.push(["Speed", `${rate} tok/s`]);
+  if (usage?.cost_usd) rows.push(["Cost", `$${usage.cost_usd.toFixed(4)}`]);
+  if (usage?.model) rows.push(["Model", usage.model]);
+  // The tokens above only count rounds that finished; say why it ends early.
+  if (usage?.finish_reason === "stopped") rows.push(["Ended", "stopped early"]);
+  return rows;
 }
 
 export const TRACE_RESULT_MAX_CHARS = 200;

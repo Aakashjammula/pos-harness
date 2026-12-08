@@ -29,13 +29,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
 from deepagents.backends import LocalShellBackend
-from deepagents.backends.protocol import ExecuteResponse
+from deepagents.backends.protocol import EditResult, ExecuteResponse, WriteResult
+from deepagents.backends.utils import perform_string_replacement
 
-from pos import config
+from pos import config, procs, winshell
 from pos.guards import SECRET_DIRS, is_secret_path
 
 logger = logging.getLogger(__name__)
@@ -67,7 +70,9 @@ def status() -> SandboxStatus:
     would then fail. So this runs a real, empty sandbox.
     """
     if not sys.platform.startswith("linux"):
-        return SandboxStatus(False, "shell sandboxing is only available on Linux (on Windows, run pos in WSL2)")
+        hint = " (on Windows, run pos with `docker compose up` for it)" if sys.platform == "win32" else ""
+        return SandboxStatus(False, f"shell sandboxing is only available on Linux{hint}; "
+                             "every command asks for approval instead")
     if shutil.which("bwrap") is None:
         return SandboxStatus(False, "bubblewrap is not installed (install the `bubblewrap` package)")
     try:
@@ -205,25 +210,152 @@ def _git_protection(root: Path) -> list[str]:
 
 
 class SandboxedShellBackend(LocalShellBackend):
-    """A LocalShellBackend whose commands run inside bubblewrap."""
+    """A LocalShellBackend whose commands run inside bubblewrap, end when
+    the user presses Stop, and whose file writes are all-or-nothing."""
 
-    def __init__(self, *args: Any, network: bool = False, read_only: list[str] | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        network: bool = False,
+        read_only: list[str] | None = None,
+        stop: threading.Event | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.network = network
         self.read_only = list(read_only or [])
+        # The reply's stop switch: set, it kills the command that is running.
+        self.stop = stop
 
     def execute(self, command: str, *, timeout: int | None = None) -> Any:
+        if not command or not isinstance(command, str):
+            return ExecuteResponse(output="Error: Command must be a non-empty string.", exit_code=1, truncated=False)
         st = status()
-        if not st.ok:
-            if config.REQUIRE_SANDBOX:
-                return ExecuteResponse(
-                    output=f"Refused: shell commands are not sandboxed here ({st.reason}), "
-                    "and POS_REQUIRE_SANDBOX is set.",
-                    exit_code=1,
-                    truncated=False,
-                )
-            # Reached only after the user approved this exact command (the
-            # approval card always asks when there is no sandbox).
-            return super().execute(command, timeout=timeout)
-        wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network, self.read_only), "/bin/sh", "-c", command])
-        return super().execute(wrapped, timeout=timeout)
+        if st.ok:
+            wrapped = shlex.join([*bwrap_args(str(self.cwd), self.network, self.read_only), "/bin/sh", "-c", command])
+            return self._run(wrapped, timeout=timeout)
+        if config.REQUIRE_SANDBOX:
+            return ExecuteResponse(
+                output=f"Refused: shell commands are not sandboxed here ({st.reason}), "
+                "and POS_REQUIRE_SANDBOX is set.",
+                exit_code=1,
+                truncated=False,
+            )
+        # Reached only after the user approved this exact command (the
+        # approval card always asks when there is no sandbox).
+        return self._run(winshell.argv(command) if winshell.IS_WINDOWS else command, timeout=timeout)
+
+    def _run(self, args: list[str] | str, *, timeout: int | None = None) -> ExecuteResponse:
+        """Runs it and reports in LocalShellBackend's output shape, so
+        nothing downstream changes. On Windows, in the shell winshell picks
+        rather than `cmd.exe`, decoding output as UTF-8."""
+        effective = timeout if timeout is not None else self._default_timeout
+        if effective <= 0:
+            raise ValueError(f"timeout must be positive, got {effective}")
+        stopped = False
+        try:
+            code, out, err = procs.run(args, cwd=str(self.cwd), env=self._env, timeout=effective, stop=self.stop)
+        except procs.Stopped as e:
+            stopped, code, out, err = True, 130, e.out, e.err
+        except subprocess.TimeoutExpired:
+            return ExecuteResponse(
+                output=f"Error: Command timed out after {effective} seconds. For long-running commands, "
+                "re-run using the timeout parameter.",
+                exit_code=124,
+                truncated=False,
+            )
+        except OSError as e:
+            return ExecuteResponse(output=f"Error executing command ({type(e).__name__}): {e}", exit_code=1, truncated=False)
+        if winshell.IS_WINDOWS and isinstance(args, list) and "-EncodedCommand" in args:
+            err = winshell.decode_clixml(err)
+        parts = [out] if out else []
+        if err:
+            parts.extend(f"[stderr] {line}" for line in err.strip().split("\n"))
+        output = "\n".join(parts) if parts else "<no output>"
+        truncated = len(output) > self._max_output_bytes
+        if truncated:
+            output = output[: self._max_output_bytes] + f"\n\n... Output truncated at {self._max_output_bytes} bytes."
+        if stopped:
+            # Said plainly, so the next turn doesn't assume it finished.
+            output = (
+                f"{output.rstrip()}\n\nStopped: the user pressed Stop, and this command and everything "
+                "it started were killed before it finished."
+            )
+        elif code != 0:
+            output = f"{output.rstrip()}\n\nExit code: {code}"
+        return ExecuteResponse(output=output, exit_code=code, truncated=truncated)
+
+    # All-or-nothing writes: the new content goes to a temporary file beside
+    # the target, which then replaces it in one step. A crash mid-write
+    # leaves the old file whole, never half of the new one.
+
+    def write(self, file_path: str, content: str) -> WriteResult:
+        try:
+            path = self._resolve_path(file_path)
+        except (OSError, RuntimeError) as e:
+            return WriteResult(error=f"Error writing file '{file_path}': {e}")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _replace_atomically(path, content)
+            return WriteResult(path=file_path)
+        except (OSError, UnicodeEncodeError) as e:
+            return WriteResult(error=f"Error writing file '{file_path}': {e}")
+
+    def edit(self, file_path: str, old_string: str, new_string: str, replace_all: bool = False) -> EditResult:  # noqa: FBT001, FBT002
+        try:
+            path = self._resolve_path(file_path)
+        except (OSError, RuntimeError) as e:
+            return EditResult(error=f"Error editing file '{file_path}': {e}")
+        try:
+            if not path.is_file() or path.is_symlink():
+                return EditResult(error=f"Error: File '{file_path}' not found")
+            content = path.read_text(encoding="utf-8")
+            # As deepagents does: the text-mode read turned \r\n into \n.
+            old_string = old_string.replace("\r\n", "\n").replace("\r", "\n")
+            new_string = new_string.replace("\r\n", "\n").replace("\r", "\n")
+            result = perform_string_replacement(content, old_string, new_string, replace_all)
+            if isinstance(result, str):
+                return EditResult(error=result)
+            new_content, occurrences = result
+            _replace_atomically(path, new_content)
+            return EditResult(path=file_path, occurrences=int(occurrences))
+        except (OSError, UnicodeDecodeError, UnicodeEncodeError) as e:
+            return EditResult(error=f"Error editing file '{file_path}': {e}")
+
+
+def _replace_atomically(path: Path, content: str) -> None:
+    """Writes `content` to `path` through a temporary file in the same folder.
+
+    A symlink at `path` is replaced, never written through. The file keeps
+    its permissions. If Windows won't let it be replaced (another program
+    holds it open), it is written in place instead.
+    """
+    try:
+        mode = path.stat().st_mode & 0o7777 if path.exists() and not path.is_symlink() else 0o644
+    except OSError:
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".pos-tmp")
+    try:
+        # newline="" so LF stays LF on Windows, as deepagents writes it.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        try:
+            os.replace(tmp, path)
+        except PermissionError:
+            if not winshell.IS_WINDOWS:
+                raise
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(content)
+    finally:
+        # Cleanup must never replace the real error: the temp file may have
+        # taken a read-only mode above, and Windows won't delete a read-only
+        # file, so make it writable first and ignore what still fails.
+        if os.path.exists(tmp):
+            try:
+                os.chmod(tmp, 0o600)
+                os.unlink(tmp)
+            except OSError:
+                pass

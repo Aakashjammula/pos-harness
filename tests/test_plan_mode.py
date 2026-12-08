@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -111,8 +110,25 @@ def test_plan_middleware_only_in_plan_mode(tmp_path):
     from pos import agent
 
     names = lambda mode: [type(m).__name__ for m in agent._plan_middleware(mode, str(tmp_path), "t", {})]
-    assert names("plan") == ["PlanModeMiddleware", "DesignDocsMiddleware", "PlanPromptMiddleware"]
+    assert names("plan") == ["PlanModeMiddleware", "DesignDocsMiddleware"]
     assert names("manual") == ["DesignDocsMiddleware"]
+    assert [type(m).__name__ for m in agent._plan_prompt_middleware("plan", str(tmp_path), "t")] == ["PlanPromptMiddleware"]
+    assert agent._plan_prompt_middleware("manual", str(tmp_path), "t") == []
+
+
+def test_plan_prompt_sits_just_before_the_folder_block(tmp_path, monkeypatch):
+    """Its doc lines change between turns: only the folder block may follow it."""
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from pos import agent
+
+    seen = {}
+    real = agent.create_agent
+    monkeypatch.setattr(agent, "create_agent", lambda *a, **k: seen.update(k) or real(*a, **k))
+    agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", thread_id="t",
+                      permission_mode="plan")
+    kinds = [type(m).__name__ for m in seen["middleware"]]
+    assert kinds[-2:] == ["PlanPromptMiddleware", "FolderMiddleware"]
 
 
 # -- Task 3: the plan prompt, templates and submit_plan ---------------------------
@@ -220,7 +236,7 @@ def test_plan_mode_offers_only_read_only_connector_tools(monkeypatch, tmp_path):
         return real(*a, **k)
 
     monkeypatch.setattr(agent, "create_agent", spy)
-    monkeypatch.setattr(config, "build_model", lambda *a, **k: __import__("tests.test_skills_memory", fromlist=["Scripted"]).Scripted())
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: __import__("test_skills_memory").Scripted())
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", permission_mode="plan", cache_key="tz")
     assert "mcp__srv__search" in seen["tools"] and "mcp__srv__create" not in seen["tools"]
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x", permission_mode="manual", cache_key="tz2")

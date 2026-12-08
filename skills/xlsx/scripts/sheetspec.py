@@ -25,8 +25,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from lint_formulas import AVOID, check as lint_check, fix as lint_fix  # noqa: E402
-from recalc import ERROR_TOKENS, recalculate, external_link_risk  # noqa: E402
+from lint_formulas import check as lint_check, fix as lint_fix  # noqa: E402
+from recalc import ERROR_TOKENS, recalculate  # noqa: E402
 
 ADDR = re.compile(r"^([A-Za-z]{1,3})(\d+)$")
 CELL_LINE = re.compile(r"^([A-Za-z]{1,3}\d+(?::[A-Za-z]{1,3}\d+)?)\s*:\s?(.*)$")

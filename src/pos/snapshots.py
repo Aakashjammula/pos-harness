@@ -78,7 +78,7 @@ def _git(folder: Path, thread_id: str, *args: str, index: str | None = None) -> 
         *args,
     ]
     try:
-        done = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True, timeout=_TIMEOUT)
+        done = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise SnapshotError(str(e)) from e
     if done.returncode != 0:
@@ -97,9 +97,9 @@ def take(folder: str | Path, thread_id: str) -> str:
         # Checked every time, before anything is added: without it, secrets
         # and dependency folders would be stored.
         exclude = repo / "info" / "exclude"
-        if not exclude.is_file() or exclude.read_text() != _EXCLUDE:
+        if not exclude.is_file() or exclude.read_text(encoding="utf-8") != _EXCLUDE:
             exclude.parent.mkdir(parents=True, exist_ok=True)
-            exclude.write_text(_EXCLUDE)
+            exclude.write_text(_EXCLUDE, encoding="utf-8")
         # Left by a git that was killed (timeout); it would block every
         # later snapshot. Only this app uses this repository.
         (repo / "index.lock").unlink(missing_ok=True)

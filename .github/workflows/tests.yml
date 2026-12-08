@@ -23,3 +23,15 @@ jobs:
         run: uv sync
       - name: Run tests
         run: uv run python -m pytest -q tests
+
+  pytest-windows:
+    # No sandbox here: this checks the Windows shell (Git Bash, PowerShell,
+    # cmd), paths, encodings and the skills' scripts. The runner has Git Bash.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install dependencies
+        run: uv sync
+      - name: Run tests
+        run: uv run python -m pytest -q tests

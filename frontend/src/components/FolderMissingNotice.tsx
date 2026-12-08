@@ -1,5 +1,3 @@
-"use client";
-
 interface FolderMissingNoticeProps {
   folder: string;
   busy: boolean;

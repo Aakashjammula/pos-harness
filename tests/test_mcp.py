@@ -21,6 +21,12 @@ from pos import mcp
 FAKE = str(Path(__file__).parent / "fake_mcp_server.py")
 
 
+
+@pytest.fixture(autouse=True)
+def _browser_installed(monkeypatch):
+    """Playwright is an optional extra; tests of the connector's config don't need it."""
+    monkeypatch.setattr(mcp, "browser_installed", lambda: True)
+
 def fake(name: str = "fake", *extra: str, tools: tuple[str, ...] | None = None, **kw: Any) -> mcp.ServerConfig:
     return mcp.ServerConfig(name=name, command=sys.executable, args=(FAKE, *extra), tools=tools, **kw)
 
@@ -116,9 +122,23 @@ def test_a_user_connector_cannot_declare_itself_read_only(started):
     assert not r.read_only("mcp__fake__echo")
 
 
-def test_playwright_is_stdio(data_dir):
+def test_the_browser_is_optional(data_dir, monkeypatch):
+    # Playwright is the `browser` extra: without it the connector says how to get it.
+    monkeypatch.setattr(mcp, "browser_installed", lambda: False)
     pw = _builtin("playwright")
-    assert pw.command == "npx" and pw.url is None and pw.enabled
+    assert not pw.enabled and "uv sync --extra browser" in pw.unavailable
+
+
+def test_builtins_are_python_not_npx(data_dir, monkeypatch):
+    # No Node.js needed: each built-in is one of pos's own Python servers.
+    monkeypatch.setattr(mcp, "browser_installed", lambda: True)
+    monkeypatch.setenv("SEARXNG_URL", "http://localhost:8888")
+    monkeypatch.setenv("TAVILY_API_KEY", "x")
+    import sys
+
+    for name, module in (("playwright", "pos.servers.browser"), ("searxng", "pos.servers.web"), ("tavily", "pos.servers.web")):
+        b = _builtin(name)
+        assert b.command == sys.executable and b.args[:2] == ("-m", module) and b.url is None and b.enabled
 
 
 def test_no_tavily_tool_and_old_chats_still_load(data_dir, monkeypatch):
@@ -192,7 +212,11 @@ def test_missing_command_is_failed_and_others_work(started):
 
 
 def test_hanging_server_times_out(started, monkeypatch):
-    monkeypatch.setattr(mcp, "START_TIMEOUT", 1.0)
+    import sys
+
+    # A Python MCP server takes ~1.5 s just to start on Windows; still far
+    # below the hanging one's 30 s.
+    monkeypatch.setattr(mcp, "START_TIMEOUT", 5.0 if sys.platform == "win32" else 1.0)
     r = started(fake("slow", "--sleep", "30"), fake("ok"))
     assert r.statuses()["slow"].startswith("failed")
     assert r.statuses()["ok"] == "running"
@@ -397,10 +421,17 @@ def test_playwright_writes_only_in_its_own_folder_and_blocks_pos(data_dir, monke
     pw = next(c for c in mcp.load_configs() if c.name == "playwright")
     out = data_dir / "playwright"
     assert pw.cwd == str(out) and out.is_dir()
-    assert "--output-dir" in pw.args and pw.args[pw.args.index("--output-dir") + 1] == str(out)
-    blocked = pw.args[pw.args.index("--blocked-origins") + 1]
+    blocked = pw.env["POS_BLOCKED_ORIGINS"]
     assert "http://localhost:8123" in blocked and "http://127.0.0.1:8123" in blocked
     assert "browser_take_screenshot" not in pw.tools
+
+
+def test_browser_keeps_sign_ins_in_the_data_dir(data_dir):
+    pw = next(c for c in mcp.load_configs() if c.name == "playwright")
+    assert pw.env["POS_BROWSER_PROFILE"] == str(data_dir / "browser-profile")
+    mcp.save_settings({"browser_keep_logins": False})  # Settings → Plugins → Stay signed in
+    pw = next(c for c in mcp.load_configs() if c.name == "playwright")
+    assert "POS_BROWSER_PROFILE" not in pw.env
 
 
 def test_server_runs_in_its_cwd(started, tmp_path):
@@ -424,7 +455,8 @@ def test_dead_session_drops_its_tools_without_a_call(started, monkeypatch):
     import time
 
     r = started(fake("a"), fake("b"))
-    os.kill(int(text(get(r, "pid", "a").invoke({}))), signal.SIGKILL)
+    # SIGTERM on Windows is TerminateProcess -- as abrupt; there is no SIGKILL.
+    os.kill(int(text(get(r, "pid", "a").invoke({}))), getattr(signal, "SIGKILL", signal.SIGTERM))
     for _ in range(50):
         if not any(t.name.startswith("mcp__a__") for t in r.tools()):
             break
@@ -459,22 +491,25 @@ def test_tools_route_shows_server_status(started, monkeypatch):
     assert body["mcp"] == {"fake": "running"}
 
 
-def test_playwright_uses_an_installed_chromium(data_dir, monkeypatch):
-    # Playwright's default is Google Chrome at a fixed path; use what's installed.
+def test_playwright_uses_an_installed_browser(data_dir, monkeypatch):
+    from pos.servers import browser
+
     monkeypatch.delenv("PLAYWRIGHT_BROWSER_PATH", raising=False)
-    monkeypatch.setattr(mcp.shutil, "which", lambda n: "/usr/bin/chromium" if n == "chromium" else None)
-    pw = _builtin("playwright")
-    assert pw.args[pw.args.index("--browser") + 1] == "chromium"
-    assert pw.args[pw.args.index("--executable-path") + 1] == "/usr/bin/chromium"
+    monkeypatch.setattr(browser.shutil, "which", lambda n: "/usr/bin/chromium" if n == "chromium" else None)
+    assert browser.find_browser() == {"executable_path": "/usr/bin/chromium"}
+    monkeypatch.setattr(browser.shutil, "which", lambda n: None)
+    monkeypatch.setattr(browser.sys, "platform", "win32")
+    assert browser.find_browser() == {"channel": "msedge"}
     monkeypatch.setenv("PLAYWRIGHT_BROWSER_PATH", "/opt/my/chrome")
-    assert "/opt/my/chrome" in _builtin("playwright").args
+    assert browser.find_browser() == {"executable_path": "/opt/my/chrome"}
+    assert _builtin("playwright").env["PLAYWRIGHT_BROWSER_PATH"] == "/opt/my/chrome"
 
 
 def test_browser_visible_setting(data_dir, monkeypatch):
-    # Settings → "Show the browser window": drops --headless, saved in the data dir.
-    assert "--headless" in _builtin("playwright").args
+    # Settings → "Show the browser window": adds --headed, saved in the data dir.
+    assert "--headed" not in _builtin("playwright").args
     mcp.save_settings({"browser_visible": True})
-    assert "--headless" not in _builtin("playwright").args
+    assert "--headed" in _builtin("playwright").args
     assert mcp.load_settings()["browser_visible"] is True
 
 

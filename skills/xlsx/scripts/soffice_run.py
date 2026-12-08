@@ -41,12 +41,15 @@ def find_soffice():
         path = shutil.which(name)
         if path:
             return path
-    for cand in ("/usr/lib/libreoffice/program/soffice",
-                 "/opt/libreoffice/program/soffice",
-                 "/Applications/LibreOffice.app/Contents/MacOS/soffice"):
-        if os.path.exists(cand):
-            return cand
-    return None
+    cands = ["/usr/lib/libreoffice/program/soffice",
+             "/opt/libreoffice/program/soffice",
+             "/Applications/LibreOffice.app/Contents/MacOS/soffice"]
+    # The Windows installer doesn't add LibreOffice to PATH. soffice.com is
+    # the console build: it waits, and passes output through.
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(var):
+            cands += [os.path.join(os.environ[var], "LibreOffice", "program", exe) for exe in ("soffice.com", "soffice.exe")]
+    return next((c for c in cands if os.path.isfile(c)), None)
 
 
 def make_profile(base_dir):
@@ -59,12 +62,24 @@ def make_profile(base_dir):
 
 def soffice_env(work_dir):
     env = dict(os.environ)
-    env["SAL_USE_VCLPLUGIN"] = "svp"          # headless rendering backend, no display needed
+    if sys.platform.startswith("linux"):
+        env["SAL_USE_VCLPLUGIN"] = "svp"      # headless rendering backend, no display needed
     home = env.get("HOME")
     if not home or not os.path.isdir(home) or not os.access(home, os.W_OK):
         env["HOME"] = str(work_dir)            # some builds touch $HOME even with a custom profile
     env.setdefault("TMPDIR", str(work_dir))
     return env
+
+
+def _kill_tree(proc):
+    """Kills soffice and the soffice.bin it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        proc.kill()
 
 
 def run_soffice(args, timeout=120, profile_url=None):
@@ -81,16 +96,13 @@ def run_soffice(args, timeout=120, profile_url=None):
         cmd = [exe, f"-env:UserInstallation={url}", "--headless", "--invisible",
                "--nologo", "--norestore", "--nodefault", "--nolockcheck"] + list(args)
         proc = subprocess.Popen(cmd, env=soffice_env(work), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True,
+                                stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                                 stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             out, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             # kill the whole process group: soffice spawns soffice.bin children
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, AttributeError):
-                proc.kill()
+            _kill_tree(proc)
             proc.communicate()
             raise
         return proc.returncode, out

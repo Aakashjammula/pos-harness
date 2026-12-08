@@ -39,6 +39,11 @@ cp .env.example .env    # choose your model
 uv run pos              # opens http://127.0.0.1:8000
 ```
 
+On Windows, use `Copy-Item .env.example .env`, and install
+[Git for Windows](https://git-scm.com/download/win) so the agent gets a bash
+shell. For the shell sandbox on Windows, run `docker compose up -d --build`
+instead ([Windows notes](docs/USAGE.md#on-windows)).
+
 Click **Open folder**, pick a project and start chatting. The
 [usage guide](docs/USAGE.md) covers models, connectors, skills and the sandbox.
 
@@ -66,7 +71,7 @@ Click **Open folder**, pick a project and start chatting. The
 - **Token-efficient by design** — short prompts and tool descriptions, skills that load only what a task needs, one command per job. Less context spent on the harness means more left for your code.
 - **Local and private** — your folder, your machine, your model. No account, no login, no telemetry.
 - **Plans like an engineer** — high-level and low-level design for every change, kept in your repo as living docs.
-- **Safe by default** — shell commands run in a bubblewrap sandbox with no network, risky actions ask first, and every reply can be undone.
+- **Safe by default** — on Linux, shell commands run in a bubblewrap sandbox with no network; on Windows the same sandbox runs in Docker, and run natively each command asks first. Risky actions ask first, and every reply can be undone.
 - **Connects to your tools** — the same remote MCP servers claude.ai uses, signed in with OAuth, plus local ones.
 - **Open all the way down** — Apache-2.0, with every bundled skill under an open license.
 

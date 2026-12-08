@@ -1,5 +1,3 @@
-"use client";
-
 import { useMemo, useState } from "react";
 import { toolPath } from "@/lib/files";
 import { Background, Controls, ReactFlow, type Edge, type Node } from "@xyflow/react";
@@ -411,7 +409,7 @@ export function TracePage({ lines, onBack, root }: TracePageProps) {
   const cost = lines.reduce((sum, l) => sum + (l.usage?.cost_usd ?? 0), 0);
 
   return (
-    <div className="flex h-screen flex-1 flex-col">
+    <div className="flex h-dvh min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 items-center gap-3.5 border-b border-border px-6 py-3.5">
         <button
           type="button"

@@ -29,7 +29,7 @@ def via_pandoc(path, fmt, track):
     tmpdir = None
     if path.lower().endswith(".odt"):
         res = subprocess.run(["pandoc", path, "-f", "odt", "-t", "gfm" if fmt == "md" else "plain",
-                              "--wrap=none"], capture_output=True, text=True, timeout=120)
+                              "--wrap=none"], capture_output=True, encoding="utf-8", errors="replace", timeout=120)
         if res.returncode != 0:
             raise RuntimeError(res.stderr.strip())
         return res.stdout
@@ -41,7 +41,7 @@ def via_pandoc(path, fmt, track):
     cmd = ["pandoc", src, "-s", "-f", "docx", "-t", to, "--wrap=none",
            "--track-changes=" + track]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
     finally:
         if tmpdir:
             shutil.rmtree(tmpdir, ignore_errors=True)

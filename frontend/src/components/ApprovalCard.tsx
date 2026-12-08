@@ -1,5 +1,3 @@
-"use client";
-
 import type { Approval } from "@/lib/chatStream";
 
 interface ApprovalCardProps {
@@ -10,6 +8,7 @@ interface ApprovalCardProps {
 const VERBS: Record<string, string> = {
   execute: "run a shell command",
   delete: "delete",
+  schedule_task: "schedule a task",
 };
 
 function verbOf(tool: string): string {
@@ -17,6 +16,17 @@ function verbOf(tool: string): string {
 }
 
 function detailOf(args: Record<string, unknown>): string {
+  if (typeof args.when === "string" && typeof args.prompt === "string") {
+    // schedule_task: what will run, when, and what it may do.
+    const perm = { read_only: "Read only", auto: "Auto", full: "Full" }[String(args.permission ?? "read_only")] ?? String(args.permission);
+    return [
+      `Schedule this? “${String(args.name ?? "Task")}”`,
+      `When: ${args.when}`,
+      `Permission: ${perm}${args.allow_browser ? ", may use the browser" : ""}${args.email_result ? ", emails you the result" : ""}`,
+      "",
+      String(args.prompt),
+    ].join("\n");
+  }
   return String(args.command ?? args.path ?? args.file_path ?? JSON.stringify(args));
 }
 
@@ -46,13 +56,16 @@ export function ApprovalCard({ approval, onAnswer }: ApprovalCardProps) {
         >
           Reject
         </button>
-        <button
-          type="button"
-          onClick={() => onAnswer("approve", true)}
-          className="rounded-lg border border-border px-3 py-1.5 text-[12.5px] font-medium text-text-muted hover:bg-bg hover:text-text"
-        >
-          Always allow in this chat
-        </button>
+        {/* Scheduling asks every time, so "always" would mean nothing there. */}
+        {!items.some((i) => i.tool === "schedule_task") && (
+          <button
+            type="button"
+            onClick={() => onAnswer("approve", true)}
+            className="rounded-lg border border-border px-3 py-1.5 text-[12.5px] font-medium text-text-muted hover:bg-bg hover:text-text"
+          >
+            Always allow in this chat
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onAnswer("approve", false)}

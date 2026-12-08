@@ -1,9 +1,10 @@
-# Runs the app in a container.
+# Runs the app in a container: for deploying it, and the way to run it
+# sandboxed on Windows (docs/USAGE.md#on-windows).
 #
-# This is for deploying it somewhere, NOT for daily use on your own machine.
-# A container has no display, so the native folder picker cannot open, and
-# `execute` runs inside the container rather than on your computer. The agent
-# sees only what WORKSPACE mounts.
+# The agent's commands run inside the container, and there in bubblewrap --
+# the same shell sandbox as on Linux. It sees only what WORKSPACE mounts. A
+# container has no display, so the native folder picker cannot open; that
+# mounted folder is where you work.
 #
 #   WORKSPACE=C:/Users/me/projects docker compose up --build
 #
@@ -15,13 +16,35 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        # 1 adds LibreOffice, poppler, pandoc and tesseract for the document skills (~600 MB).
+        DOC_TOOLS: ${POS_DOC_TOOLS:-0}
     restart: unless-stopped
+    # bubblewrap builds the sandbox out of user namespaces, which Docker's
+    # default seccomp profile forbids. Opened for that alone; the container
+    # holds no capabilities and can't gain any, so a command inside the
+    # sandbox has far less than one in a default container -- which could
+    # read the API keys from /proc/1/environ.
+    security_opt:
+      - seccomp=unconfined
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # LM Studio on your machine is host.docker.internal from in here
+    # (already true on Docker Desktop; this makes it so on Linux too).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       # Azure and Tavily credentials. Never baked into the image.
       - .env
     environment:
       POS_DATA_DIR: /data
       POS_ROOT_DIR: /workspace
+      # Your screen, for Settings → "Show the browser window": the browser's
+      # window opens on your desktop. On Windows that's WSLg's display
+      # (Windows 11); on a Linux desktop, mount /tmp/.X11-unix instead and run
+      # `xhost +local:` once.
+      DISPLAY: ":0"
     volumes:
       # The folder the agent works in. Mount a parent directory to be able to
       # switch between projects without editing this file.
@@ -29,12 +52,15 @@ services:
       # Chats and checkpoints, kept outside the container so they survive a
       # rebuild.
       - pos-data:/data
+      - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
     ports:
       # Loopback by default: this app has no authentication, and the agent can
       # run shell commands. Set BIND_ADDRESS deliberately, if at all.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8000}:8000"
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/tools')\""]
+      # A static file: the API needs the token, and loading `/` would claim
+      # the first-visit sign-in that belongs to your browser.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/favicon.ico')\""]
       interval: 30s
       timeout: 5s
       retries: 3

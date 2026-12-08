@@ -14,6 +14,67 @@ os.environ["POS_MODEL"] = "lmstudio:test-model"
 
 
 @pytest.fixture(autouse=True)
+def _symlinks_or_skip(monkeypatch: pytest.MonkeyPatch):
+    """On Windows, making a symlink needs Developer Mode or admin rights
+    (GitHub's runners have them; most desktops don't). A test that needs one
+    is skipped there, not failed."""
+    import sys
+    from pathlib import Path
+
+    if sys.platform != "win32":
+        return
+
+    def from_pytest() -> bool:
+        # pytest's own tmp_path makes a `-current` symlink and copes when it can't.
+        # The first caller that isn't pathlib or this shim decides.
+        frame = sys._getframe(2)
+        while frame is not None:
+            name = frame.f_globals.get("__name__", "")
+            if not (name.startswith("pathlib") or name == __name__):
+                return name.startswith("_pytest.")
+            frame = frame.f_back
+        return False
+
+    def guarded(make):
+        def wrapper(*args, **kwargs):
+            try:
+                return make(*args, **kwargs)
+            except OSError as e:
+                if getattr(e, "winerror", None) == 1314 and not from_pytest():  # ERROR_PRIVILEGE_NOT_HELD
+                    pytest.skip("creating symlinks needs Developer Mode on Windows")
+                raise
+        return wrapper
+
+    monkeypatch.setattr(os, "symlink", guarded(os.symlink))
+    monkeypatch.setattr(Path, "symlink_to", guarded(Path.symlink_to))
+
+
+@pytest.fixture(autouse=True)
+def _refuse_lmstudio_at_once(monkeypatch: pytest.MonkeyPatch):
+    """Nothing listens where the tests point LM Studio. Linux refuses such a
+    connection at once; Windows takes ~2 s (4 s via `localhost`), on every
+    model lookup -- which made the suite take many minutes there. Tests that
+    fake LM Studio patch urlopen themselves, after this."""
+    import sys
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlsplit
+
+    if sys.platform != "win32":
+        return
+    real = urllib.request.urlopen
+
+    def urlopen(request, *args, **kwargs):
+        parts = urlsplit(str(getattr(request, "full_url", request)))
+        # The closed ports tests point LM Studio at.
+        if parts.hostname in ("127.0.0.1", "localhost") and parts.port in (1, 9, 1234):
+            raise urllib.error.URLError(ConnectionRefusedError(10061, "No connection could be made"))
+        return real(request, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+
+@pytest.fixture(autouse=True)
 def _testclient_host(monkeypatch: pytest.MonkeyPatch):
     """TestClient's default Host is "testserver"; let it through the host guard."""
     from pos import config

@@ -9,6 +9,15 @@ export interface SessionSummary {
   created_at: string;
   /** False when the chat's folder was deleted or moved: readable, not runnable. */
   folder_exists: boolean;
+  /** Set when a scheduled task made this chat (one per run). */
+  schedule_id?: number | null;
+  /** A scheduled run's chat nobody has opened yet. */
+  unread?: boolean;
+}
+
+/** Clears a scheduled run's unread dot. */
+export async function markSessionRead(id: string): Promise<void> {
+  await fetch(`${API_URL}/sessions/${id}/read`, { method: "POST" }).catch(() => {});
 }
 
 export async function fetchSessions(folder?: string | null): Promise<SessionSummary[]> {
@@ -19,6 +28,7 @@ export async function fetchSessions(folder?: string | null): Promise<SessionSumm
 }
 
 export interface StoredTurn {
+  id?: number;
   role: "user" | "assistant";
   text: string;
   model: string | null;
@@ -29,6 +39,9 @@ export interface StoredTurn {
   // a sibling field.
   tool_calls: ToolCall[] | null;
   created_at: string;
+  /** Your messages: ids of all its versions, this one included. */
+  versions?: number[];
+  can_edit?: boolean;
 }
 
 export async function fetchSession(
@@ -62,6 +75,24 @@ export async function renameSession(id: string, title: string): Promise<{ id: st
     body: JSON.stringify({ title }),
   });
   if (!res.ok) throw new Error(`Couldn't rename the chat (HTTP ${res.status}).`);
+  return res.json();
+}
+
+/** Shows another version of one of your messages; returns the chat as it
+ * now reads, and whether the folder was put back as that version left it. */
+export async function switchVersion(
+  id: string,
+  turnId: number,
+): Promise<{ turns: StoredTurn[]; pending_approval?: Approval | null; pending_plan?: PendingPlan | null; files_restored: boolean }> {
+  const res = await fetch(`${API_URL}/sessions/${id}/switch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ turn_id: turnId }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new Error(body?.detail || `Couldn't switch versions (HTTP ${res.status}).`);
+  }
   return res.json();
 }
 

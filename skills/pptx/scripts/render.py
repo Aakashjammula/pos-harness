@@ -116,7 +116,7 @@ def main():
     work = tempfile.mkdtemp(prefix="pptx-render-")
     try:
         pdf = soffice_convert(a.deck, "pdf", work)
-        info = subprocess.run(["pdfinfo", pdf], capture_output=True, text=True)
+        info = subprocess.run(["pdfinfo", pdf], capture_output=True, encoding="utf-8", errors="replace")
         m = re.search(r"Pages:\s+(\d+)", info.stdout or "")
         pages = int(m.group(1)) if m else None
         if not hidden:
@@ -143,7 +143,7 @@ def main():
             pg = page_of[s]
             target = f"{out_prefix}-{str(s).zfill(width)}"
             r = subprocess.run(["pdftoppm", "-png", "-r", str(a.dpi), "-f", str(pg), "-l", str(pg),
-                                "-singlefile", pdf, target], capture_output=True, text=True)
+                                "-singlefile", pdf, target], capture_output=True, encoding="utf-8", errors="replace")
             if r.returncode != 0:
                 die(f"pdftoppm failed: {r.stderr.strip()}")
             written.append(target + ".png")

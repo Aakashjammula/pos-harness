@@ -13,6 +13,7 @@ out, no secret files.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,14 +21,23 @@ from langchain_core.tools import BaseTool, StructuredTool
 
 from pos.guards import is_secret_path
 
-# A skill file is instructions or a script, not a dataset.
-_MAX_FILE_CHARS = 30_000
+# A skill file is instructions or a script, not a dataset. Less on a small
+# context window (agent.SMALL_WINDOW), where 30,000 would be a fifth of it.
+MAX_FILE_CHARS = 30_000
+SMALL_MAX_FILE_CHARS = 12_000
+# A description in the prompt's list: its first sentence, which says what
+# the skill is for, and no more than this. The rest is in SKILL.md, which
+# the tool loads. The list is re-sent with every request, so each word in it
+# is paid for again and again.
+_LISTED_CHARS = 90
+# A sentence's end: ". " before a capital, so "e.g., Kafka" doesn't count.
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"'])")
 # Folders not worth listing as a skill's extra files.
 _SKIP = {"__pycache__", "node_modules", ".git", ".venv"}
 
 PROMPT_HEADER = """## Skills
 
-Skills are instructions for specific kinds of task. When one fits, call `skill(name)` first and follow what it says. They are not files in this folder.
+Skills are instructions for specific kinds of task. When one fits, call `skill(name)` first and follow what it says. They are not files in this folder. Some (pdf, docx, xlsx, pptx) come with scripts: run those rather than redoing their work by hand, and never read a binary file directly.
 """
 
 
@@ -73,17 +83,27 @@ def _inside(skill: Path, file: str) -> Path | None:
     return target
 
 
+def _listed(description: str) -> str:
+    """A description cut to its first sentence and _LISTED_CHARS, at a word."""
+    description = _SENTENCE_END.split(description.strip(), maxsplit=1)[0]
+    if len(description) <= _LISTED_CHARS:
+        return description
+    return description[:_LISTED_CHARS - 1].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+
+
 def prompt_section(skills: list[dict]) -> str:
     """The prompt's list of skills: one line each, sorted, so it never moves."""
     if not skills:
         return ""
-    lines = [f"- {s['name']}: {s['description']}" for s in skills]
+    lines = [f"- {s['name']}: {_listed(s['description'])}" for s in skills]
     return PROMPT_HEADER + "\n" + "\n".join(lines) + "\n"
 
 
-def make_skill_tool(skills_dir: Path | list[Path], allowed: Callable[[], set[str]] | None = None) -> BaseTool:
+def make_skill_tool(skills_dir: Path | list[Path], allowed: Callable[[], set[str]] | None = None,
+                    max_chars: int = MAX_FILE_CHARS) -> BaseTool:
     """The `skill` tool over the skills in `skills_dir` that `allowed()`
-    names; asked on every call, so a switch in Settings applies at once."""
+    names; asked on every call, so a switch in Settings applies at once.
+    A file it returns is cut at `max_chars`."""
 
     def skill(name: str, file: str | None = None) -> str:
         """Load a skill's instructions, or one of its files.
@@ -105,14 +125,18 @@ def make_skill_tool(skills_dir: Path | list[Path], allowed: Callable[[], set[str
                 return f"Refused: {file} is not one of the {name} skill's files."
             if not target.is_file():
                 return f"{file} not found in the {name} skill. Its files: {', '.join(_extra_files(folder)) or 'none'}."
-            return target.read_text(encoding="utf-8", errors="replace")[:_MAX_FILE_CHARS]
-        body = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:_MAX_FILE_CHARS]
+            return target.read_text(encoding="utf-8", errors="replace")[:max_chars]
+        body = (folder / "SKILL.md").read_text(encoding="utf-8", errors="replace")[:max_chars]
         extras = _extra_files(folder)
+        # Forward slashes even on Windows: bash reads `\` as an escape, and
+        # Python, PowerShell and cmd's programs all take `C:/...` as well.
+        location = folder.resolve().as_posix()
+        quote = " (quote it: it has spaces)" if " " in location else ""
         lines = [
             body.rstrip(),
             "",
-            f"Skill folder: {folder.resolve()}",
-            "Run its scripts with `execute`, using that folder's path (read-only: write outputs into the open folder).",
+            f"Skill folder: {location}",
+            f"Run its scripts with `execute`, using that folder's path{quote} (read-only: write outputs into the open folder).",
         ]
         # Docs by name; scripts only counted -- SKILL.md names the ones to run,
         # and a list of every helper would be re-read on every request.

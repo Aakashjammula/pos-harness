@@ -6,8 +6,8 @@ from `.env`, edited by hand. See `.env.example` for the full list.
 
 from __future__ import annotations
 
-import dataclasses
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,30 +16,6 @@ from langchain.chat_models import init_chat_model
 from pos import lmstudio
 
 load_dotenv()
-
-
-@dataclasses.dataclass(frozen=True)
-class PriceTier:
-    """Per-1M-token USD prices for one context-length tier.
-
-    Attributes:
-        input: Price for input tokens that were neither cached nor newly
-            written to the cache.
-        cached: Price for input tokens read from the prompt cache.
-        cache_write: Price for input tokens newly written to the cache.
-        output: Price for output tokens.
-    """
-
-    input: float
-    cached: float
-    cache_write: float
-    output: float
-
-
-def _float_env(name: str, default: float) -> float:
-    """Reads a float from the environment, falling back to `default`."""
-    raw = os.environ.get(name)
-    return float(raw) if raw else default
 
 
 def _int_env(name: str, default: int) -> int:
@@ -96,7 +72,26 @@ PROVIDER, CONFIG_ERROR = _detect_provider()
 # Needs no key -- build_model below sends a placeholder one, since the
 # OpenAI SDK requires the field to be non-empty even when the server
 # ignores it.
-LMSTUDIO_BASE_URL = os.environ.get("LMSTUDIO_BASE_URL")
+def _ipv4_loopback(url: str | None) -> str | None:
+    """`localhost` as `127.0.0.1`, on Windows.
+
+    There `localhost` resolves to `::1` first, and a connection to a port
+    nothing listens on over IPv6 takes ~2 s to be refused before Windows
+    tries IPv4 -- where LM Studio listens. That was 2 s on every new
+    connection, and pos asks LM Studio about the model on every turn.
+    """
+    if sys.platform != "win32" or not url:
+        return url
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(url)
+    if (parts.hostname or "").lower() != "localhost":
+        return url
+    port = f":{parts.port}" if parts.port else ""
+    return urlunsplit(parts._replace(netloc=f"127.0.0.1{port}"))
+
+
+LMSTUDIO_BASE_URL = _ipv4_loopback(os.environ.get("LMSTUDIO_BASE_URL"))
 # Only when LM Studio's server has "Require API token" on.
 LMSTUDIO_API_KEY = os.environ.get("LMSTUDIO_API_KEY") or None
 
@@ -177,8 +172,6 @@ ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1") + tuple(
 MODEL_SPECS = [m.strip() for m in os.environ.get("POS_MODELS", "").split(",") if m.strip()] or (
     [MODEL_NAME] if MODEL_NAME else []
 )
-
-MAX_OUTPUT_TOKENS = _int_env("AZURE_OPENAI_MAX_OUTPUT_TOKENS", 128_000)
 
 # Overrides. Everything below is looked up per model (see models.py); these
 # only exist for a deployment the catalogue doesn't know, or a rate that has
@@ -270,5 +263,11 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     if provider == "lmstudio":
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
+        # A small model left unbounded can think or repeat itself until the
+        # window is full; a caller's own limit (titles) wins.
+        kwargs.setdefault("max_tokens", 8192)
+        # Small local models get several calls at once wrong (mixed-up
+        # arguments, a call answered twice); one at a time is reliable.
+        kwargs["model_kwargs"] = {"parallel_tool_calls": False, **kwargs.get("model_kwargs", {})}
         return lmstudio.chat_model(name, base_url=LMSTUDIO_BASE_URL, api_key=LMSTUDIO_API_KEY, **kwargs)
     return init_chat_model(f"{provider}:{name}", **kwargs)

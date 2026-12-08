@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import re
-import shutil
+import sys
 import threading
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -65,11 +65,12 @@ class ServerConfig:
     auth: str = "none"
 
 
+# pos's own connectors, in Python (pos/servers), so none of them needs Node.
 BUILTINS = (
     ServerConfig(
         name="playwright",
-        command="npx",
-        args=("-y", "@playwright/mcp@latest", "--headless", "--isolated"),
+        command=sys.executable,
+        args=("-m", "pos.servers.browser"),
         tools=(
             "browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_press_key",
             "browser_wait_for", "browser_navigate_back", "browser_tabs", "browser_close",
@@ -81,8 +82,8 @@ BUILTINS = (
     # (SearXNG: your own instance's URL; Tavily: an API key).
     ServerConfig(
         name="searxng",
-        command="npx",
-        args=("-y", "mcp-searxng"),
+        command=sys.executable,
+        args=("-m", "pos.servers.web", "searxng"),
         env={"SEARXNG_URL": "${SEARXNG_URL}"},
         tools=("searxng_web_search", "web_url_read"),
         read_only_tools=("searxng_web_search",),
@@ -91,8 +92,8 @@ BUILTINS = (
     ),
     ServerConfig(
         name="tavily",
-        command="npx",
-        args=("-y", "tavily-mcp@latest"),
+        command=sys.executable,
+        args=("-m", "pos.servers.web", "tavily"),
         env={"TAVILY_API_KEY": "${TAVILY_API_KEY}"},
         tools=("tavily_search", "tavily_extract"),
         read_only_tools=("tavily_search",),
@@ -128,7 +129,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -151,36 +152,51 @@ def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
+BROWSER_INSTALL_HINT = "install it with `uv sync --extra browser`, then click Check again"
+
+
+def browser_installed() -> bool:
+    """Whether the browser connector's Playwright package is installed.
+
+    It's optional (about 40 MB). Checked afresh on every load, so installing
+    it while pos runs takes effect at the next connector restart.
+    """
+    import importlib
+    import importlib.util
+
+    importlib.invalidate_caches()  # site-packages may have changed since start
+    return importlib.util.find_spec("playwright") is not None
+
+
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
     missing = [v for v in b.needs if not os.environ.get(v, "").strip()]
     if missing:
         return replace(b, enabled=False, unavailable=f"set {', '.join(missing)} in .env")
     b = replace(b, args=tuple(expand(a) for a in b.args), env={k: expand(v) for k, v in b.env.items()})
+    # None of them may open pos itself: a web page driving pos's UI or API
+    # could approve its own tool calls.
+    port = os.environ.get("POS_PORT", "8000")
+    b = replace(b, env={**b.env, "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port}"})
     if b.name == "playwright":
+        if not browser_installed():
+            return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)
         if load_settings()["browser_visible"]:
             # A window you can watch (Settings → Plugins). It needs the
             # desktop's display: servers otherwise get only the SDK's
             # minimal environment (HOME, PATH, USER...).
             display = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
-            b = replace(b, args=tuple(a for a in b.args if a != "--headless"), env={**b.env, **display})
-        # Its snapshot/screenshot tools write files relative to the server's
-        # cwd -- which would be pos's own checkout (memory/, data/, .env) --
-        # so it runs in a scratch folder of its own. And the browser may not
-        # open pos itself: a web page driving pos's UI could approve its own
-        # tool calls.
+            b = replace(b, args=(*b.args, "--headed"), env={**b.env, **display})
+        # Runs in a scratch folder of its own rather than pos's checkout.
         out = db.DB_DIR / "playwright"
         out.mkdir(parents=True, exist_ok=True)
-        port = os.environ.get("POS_PORT", "8000")
-        blocked = f"http://localhost:{port};http://127.0.0.1:{port}"
-        b = replace(b, cwd=str(out), args=(*b.args, "--output-dir", str(out), "--blocked-origins", blocked))
-        # Playwright looks for Google Chrome at a fixed path by default; use the
-        # Chromium/Chrome this machine has, or PLAYWRIGHT_BROWSER_PATH.
-        exe = os.environ.get("PLAYWRIGHT_BROWSER_PATH") or next(
-            (p for n in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable") if (p := shutil.which(n))),
-            None,
-        )
-        if exe:
-            b = replace(b, args=(*b.args, "--browser", "chromium", "--executable-path", exe))
+        b = replace(b, cwd=str(out))
+        # Sign-ins kept across restarts, so scheduled jobs stay logged in
+        # (Settings → Plugins can turn it off). Inside the data dir, which
+        # the agent's commands can't read.
+        if load_settings()["browser_keep_logins"]:
+            b = replace(b, env={**b.env, "POS_BROWSER_PROFILE": str(db.DB_DIR / "browser-profile")})
+        if exe := os.environ.get("PLAYWRIGHT_BROWSER_PATH"):
+            b = replace(b, env={**b.env, "PLAYWRIGHT_BROWSER_PATH": exe})
     return b
 
 

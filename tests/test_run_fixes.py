@@ -71,7 +71,9 @@ def test_shell_output_cap_is_smaller_for_small_windows():
     assert agent._shell_limit(None) == agent.SHELL_OUTPUT_LIMIT
 
 
-def test_network_hint_middleware_appends_to_failed_install():
+def test_network_hint_middleware_appends_to_failed_install(monkeypatch):
+    # A sandbox with no network; unsandboxed (Windows) commands have one.
+    monkeypatch.setattr(agent, "shell_has_network", lambda: False)
     mw = agent.NetworkHintMiddleware()
     req = _req("execute", command="uv sync")
     out = mw.wrap_tool_call(req, lambda r: ToolMessage(content="error: Failed to fetch: https://pypi.org", tool_call_id="c1"))
@@ -111,34 +113,3 @@ def test_images_reach_only_models_that_can_see():
     text = agent.NoImagesMiddleware(vision=False).wrap_tool_call(req, lambda r: ToolMessage(content="plain", tool_call_id="c1"))
     assert text.content == "plain"
 
-
-# -- harness efficiency ------------------------------------------------------------
-
-
-def test_loading_a_skill_lists_its_docs_not_every_script(tmp_path):
-    from pos import skills as skills_mod
-
-    s = tmp_path / "pdf"
-    (s / "scripts").mkdir(parents=True)
-    (s / "SKILL.md").write_text("---\nname: pdf\ndescription: d\n---\nUse scripts/pdf.py\n")
-    (s / "reference.md").write_text("advanced")
-    for i in range(20):
-        (s / "scripts" / f"helper{i}.py").write_text("")
-    out = skills_mod.make_skill_tool(tmp_path).invoke({"name": "pdf"})
-    assert "reference.md" in out
-    assert "helper3.py" not in out
-    assert "20 scripts" in out
-
-
-def _image_result():
-    return ToolMessage(content=[{"type": "image", "base64": "iVBORw0KGgo=", "mime_type": "image/png"}], tool_call_id="c1")
-
-
-def test_images_reach_only_models_that_can_see():
-    req = _req("read_file", file_path="/page-1.png")
-    blind = agent.NoImagesMiddleware(vision=False).wrap_tool_call(req, lambda r: _image_result())
-    assert isinstance(blind.content, str) and "can't view images" in blind.content
-    seeing = agent.NoImagesMiddleware(vision=True).wrap_tool_call(req, lambda r: _image_result())
-    assert seeing.content[0]["type"] == "image"
-    text = agent.NoImagesMiddleware(vision=False).wrap_tool_call(req, lambda r: ToolMessage(content="plain", tool_call_id="c1"))
-    assert text.content == "plain"

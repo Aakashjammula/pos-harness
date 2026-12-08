@@ -1,21 +1,29 @@
-"use client";
-
 import { useEffect, useId, useState } from "react";
+import { CopyButton } from "./CopyButton";
+
+const drawn = new Map<string, string>();
 
 /** A Mermaid diagram from fenced ```mermaid text. Rendered in the browser
  * with strict security (no HTML labels, no scripts in the diagram); a
  * diagram that doesn't parse shows its code and the error instead. */
 export function Mermaid({ code }: { code: string }) {
   const id = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const [svg, setSvg] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const dark = typeof window !== "undefined" && !!window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+  const key = `${dark ? "dark" : "light"}\n${code}`;
+  // What the last draw gave, for the key it was drawn for. A diagram already
+  // drawn comes straight from the cache, so the effect only draws new ones.
+  const [result, setResult] = useState<{ key: string; svg?: string; error?: string } | null>(null);
+  const cached = drawn.get(key);
+  const mine = result?.key === key ? result : null;
+  const svg = cached ?? mine?.svg ?? null;
+  const error = cached ? null : (mine?.error ?? null);
 
   useEffect(() => {
+    if (drawn.has(key)) return;
     let live = true;
     (async () => {
       try {
         const mermaid = (await import("mermaid")).default;
-        const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
         mermaid.initialize({
           startOnLoad: false,
           securityLevel: "strict",
@@ -24,18 +32,16 @@ export function Mermaid({ code }: { code: string }) {
           theme: dark ? "dark" : "default",
         });
         const out = await mermaid.render(`m${id}`, code);
-        if (live) {
-          setSvg(out.svg);
-          setError(null);
-        }
+        drawn.set(key, out.svg);
+        if (live) setResult({ key, svg: out.svg });
       } catch (e) {
-        if (live) setError(e instanceof Error ? e.message.split("\n")[0] : "Diagram error");
+        if (live) setResult({ key, error: e instanceof Error ? e.message.split("\n")[0] : "Diagram error" });
       }
     })();
     return () => {
       live = false;
     };
-  }, [code, id]);
+  }, [code, id, dark, key]);
 
   if (error)
     return (
@@ -46,5 +52,18 @@ export function Mermaid({ code }: { code: string }) {
     );
   if (!svg) return <div className="my-2 text-[12px] text-text-faint">Drawing diagram…</div>;
   // Mermaid's own output, sanitized by it (securityLevel "strict").
-  return <div className="my-2 overflow-x-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: svg }} />;
+  return (
+    <div className="my-4 overflow-hidden rounded-xl border border-border first:mt-0 last:mb-0">
+      <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[12px] text-text-muted">
+        <span>Diagram</span>
+        <CopyButton
+          text={code}
+          label="Copy source"
+          showLabel
+          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-sunken hover:text-text"
+        />
+      </div>
+      <div className="overflow-x-auto p-3 [&_svg]:mx-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: svg }} />
+    </div>
+  );
 }

@@ -14,7 +14,11 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import app as app_mod
-from pos import config, db
+from pos import config, db, sandbox
+
+# Without a sandbox (Windows, macOS) every shell command asks, "always allow"
+# or not (agent._must_ask) -- so there is nothing for these to check.
+needs_sandbox = pytest.mark.skipif(not sandbox.status().ok, reason="no shell sandbox here: every command asks")
 
 
 class ShellAsker(BaseChatModel):
@@ -87,6 +91,7 @@ def test_reject_skips_it(folder):
     assert not (folder / "proof.txt").exists()
 
 
+@needs_sandbox
 def test_always_allow_stops_asking_in_that_chat(folder):
     thread = dict(send(folder, None, "make proof"))["session"]["id"]
     send(folder, thread, resume={"decision": "approve", "always": True})
@@ -136,6 +141,7 @@ def test_answering_an_approval_takes_no_new_snapshot(folder):
     assert payload["usage"].get("snapshot") is None
 
 
+@needs_sandbox
 def test_always_allow_survives_a_restart(folder):
     thread = dict(send(folder, None, "make proof"))["session"]["id"]
     send(folder, thread, resume={"decision": "approve", "always": True})

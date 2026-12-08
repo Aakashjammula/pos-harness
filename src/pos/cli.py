@@ -14,9 +14,62 @@ import webbrowser
 import uvicorn
 
 
+def _password() -> None:
+    """`pos password`: sets the sign-in password (`--clear` removes it)."""
+    import getpass
+    import sys
+
+    from pos import password
+
+    if "--clear" in sys.argv[2:]:
+        password.clear()
+        print("Password removed. Other browsers sign in with the link from `pos link`.")
+        return
+    first = getpass.getpass(f"New pos password (at least {password.MIN_LENGTH} characters): ")
+    if getpass.getpass("Again: ") != first:
+        sys.exit("The passwords don't match; nothing changed.")
+    try:
+        password.set_password(first)
+    except ValueError as e:
+        sys.exit(str(e))
+    print("Password set. Any browser can now sign in at http://127.0.0.1:8000/login")
+
+
+def _link() -> None:
+    """`pos link`: prints the sign-in link for this install."""
+    import sys
+
+    from pos import http_headers
+
+    port = sys.argv[2] if len(sys.argv) > 2 else "8000"
+    print(http_headers.startup_link(port=port))
+
+
+def _autostart() -> None:
+    """`pos autostart`: starts pos at sign-in (`--off` stops that). See autostart.py."""
+    import sys
+
+    from pos import autostart
+
+    autostart.main(sys.argv[2:])
+
+
 def main() -> None:
     """Starts the server and opens a browser at it."""
-    parser = argparse.ArgumentParser(prog="pos", description="Run the pos agent locally.")
+    import sys
+
+    commands = {"password": _password, "link": _link, "autostart": _autostart}
+    if len(sys.argv) > 1 and sys.argv[1] in commands:
+        commands[sys.argv[1]]()
+        return
+    parser = argparse.ArgumentParser(
+        prog="pos",
+        description="Run the pos agent locally.",
+        epilog=(
+            "Also: `pos password` sets a sign-in password for other browsers; `pos link` prints the sign-in link; "
+            "`pos autostart [--off|--print]` starts pos when you sign in, so scheduled tasks run."
+        ),
+    )
     parser.add_argument("--port", type=int, default=8000, help="port to serve on (default: 8000)")
     parser.add_argument(
         "--host",

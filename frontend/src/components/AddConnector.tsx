@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useMemo, useState } from "react";
 import { addServer, checkServer, fetchPresets, startLogin, type CheckResult, type Preset } from "@/lib/mcp";
 

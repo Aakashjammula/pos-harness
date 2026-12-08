@@ -21,7 +21,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _ooxml import die  # noqa: E402
+from _ooxml import die, find_soffice, profile_url, soffice_env  # noqa: E402
 
 SOFFICE_FILTERS = {"docx": "docx:MS Word 2007 XML", "pdf": "pdf", "odt": "odt", "doc": "doc:MS Word 97",
                    "rtf": "rtf", "txt": "txt:Text (encoded):UTF8", "html": "html"}
@@ -29,21 +29,17 @@ PANDOC_OUT = {"md": "gfm", "html": "html", "txt": "plain", "docx": "docx", "odt"
 
 
 def soffice_bin():
-    for name in ("soffice", "libreoffice"):
-        path = shutil.which(name)
-        if path:
-            return path
-    die("LibreOffice (soffice) is not installed")
+    return find_soffice() or die("LibreOffice (soffice) is not installed")
 
 
 def run_soffice(args, timeout=180):
     """Run soffice headless with a fresh temporary user profile. Returns CompletedProcess."""
     profile = tempfile.mkdtemp(prefix="lo-profile-")
-    env = dict(os.environ, SAL_USE_VCLPLUGIN="svp", HOME=os.environ.get("HOME", profile))
-    cmd = [soffice_bin(), "-env:UserInstallation=file://" + profile, "--headless", "--norestore",
+    env = soffice_env(HOME=os.environ.get("HOME", profile))
+    cmd = [soffice_bin(), "-env:UserInstallation=" + profile_url(profile), "--headless", "--norestore",
            "--nologo", "--nodefault", "--nolockcheck"] + list(args)
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        return subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         die("soffice timed out after %ss" % timeout)
     finally:
@@ -73,7 +69,7 @@ def pandoc_convert(src, fmt, outdir):
         die("pandoc is not installed")
     out = os.path.join(outdir, os.path.splitext(os.path.basename(src))[0] + "." + fmt)
     res = subprocess.run(["pandoc", src, "-t", PANDOC_OUT[fmt], "--wrap=none", "-o", out],
-                         capture_output=True, text=True)
+                         capture_output=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         die("pandoc failed: " + res.stderr.strip())
     return out
@@ -103,7 +99,7 @@ def main():
             die("Markdown converts to docx or pdf")
         docx_out = os.path.join(outdir if fmt == "docx" else tempfile.mkdtemp(), stem + ".docx")
         cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "make.py"), src, docx_out]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             die(res.stderr.strip() or res.stdout.strip())
         out = docx_out if fmt == "docx" else soffice_convert(docx_out, "pdf", outdir, a.timeout)

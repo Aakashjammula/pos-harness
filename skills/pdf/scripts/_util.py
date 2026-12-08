@@ -1,7 +1,25 @@
 """Shared helpers for the pdf skill scripts."""
 import json
+import os
 import re
+import shutil
 import sys
+
+
+def find_soffice():
+    """LibreOffice's soffice: on PATH, else where its installers put it
+    (the Windows installer doesn't add it to PATH)."""
+    for name in ("soffice", "libreoffice"):
+        path = shutil.which(name)
+        if path:
+            return path
+    cands = ["/usr/lib/libreoffice/program/soffice", "/opt/libreoffice/program/soffice",
+             "/Applications/LibreOffice.app/Contents/MacOS/soffice"]
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        if os.environ.get(var):
+            # soffice.com is the console build: it waits, and passes output through.
+            cands += [os.path.join(os.environ[var], "LibreOffice", "program", exe) for exe in ("soffice.com", "soffice.exe")]
+    return next((c for c in cands if os.path.isfile(c)), None)
 
 
 def die(msg):

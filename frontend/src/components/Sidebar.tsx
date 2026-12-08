@@ -1,8 +1,6 @@
-"use client";
-
 import { useEffect, useMemo, useState } from "react";
 import type { SessionSummary } from "@/lib/sessions";
-import { BrandMark, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+import { BrandMark, ClockIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
 
 interface SidebarProps {
   sessions: SessionSummary[] | null; // null = still loading / failed
@@ -16,6 +14,12 @@ interface SidebarProps {
   onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
   onOpenFolder: () => void;
   onOpenSettings: () => void;
+  onOpenScheduled: () => void;
+  /** Highlights the Scheduled entry while its page is open. */
+  scheduledOpen?: boolean;
+  /** Narrow screens: the list is a drawer, shown while this is true. */
+  open?: boolean;
+  onClose?: () => void;
 }
 
 /** Everything after the last path separator -- what to call a folder in a
@@ -40,6 +44,10 @@ export function Sidebar({
   onRenameSession,
   onOpenFolder,
   onOpenSettings,
+  onOpenScheduled,
+  scheduledOpen = false,
+  open = false,
+  onClose,
 }: SidebarProps) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // The chat being renamed, and its draft title.
@@ -88,8 +96,27 @@ export function Sidebar({
       return next;
     });
 
+  // On a narrow screen every action that leaves the list closes it too.
+  const close = (fn: () => void) => () => {
+    fn();
+    onClose?.();
+  };
+
   return (
-    <aside className="flex w-[260px] shrink-0 flex-col gap-0.5 overflow-y-auto bg-sidebar-bg p-2 max-[900px]:w-auto max-[900px]:max-h-[220px] max-[900px]:border-b max-[900px]:border-border">
+    <>
+    {open && (
+      <div
+        className="fixed inset-0 z-40 bg-black/40 min-[901px]:hidden"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+    )}
+    <aside
+      className={`flex h-dvh w-[260px] shrink-0 flex-col gap-0.5 overflow-y-auto bg-sidebar-bg p-2 max-[900px]:fixed max-[900px]:inset-y-0 max-[900px]:left-0 max-[900px]:z-50 max-[900px]:w-[min(280px,85vw)] max-[900px]:shadow-2xl max-[900px]:transition-transform max-[900px]:duration-200 ${
+        open ? "" : "max-[900px]:-translate-x-full max-[900px]:shadow-none"
+      }`}
+      aria-label="Chats"
+    >
       <div className="flex items-center gap-2 px-2 pt-2 pb-3.5">
         <BrandMark className="h-5 w-auto shrink-0" />
         <span className="font-mono text-sm font-semibold tracking-tight">pos</span>
@@ -97,7 +124,7 @@ export function Sidebar({
 
       <button
         type="button"
-        onClick={onNewChat}
+        onClick={close(onNewChat)}
         className="mx-2 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"
       >
         + New chat
@@ -105,11 +132,23 @@ export function Sidebar({
 
       <button
         type="button"
-        onClick={onOpenFolder}
+        onClick={close(onOpenFolder)}
         className="mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
       >
         <FolderIcon className="h-4 w-4 shrink-0" />
         Open folder
+      </button>
+
+      <button
+        type="button"
+        onClick={close(onOpenScheduled)}
+        aria-current={scheduledOpen ? "page" : undefined}
+        className={`mx-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+          scheduledOpen ? "bg-surface-sunken text-text" : "text-text-muted"
+        }`}
+      >
+        <ClockIcon className="h-4 w-4 shrink-0" />
+        Scheduled
       </button>
 
       <div className="mt-2 flex flex-col gap-0.5">
@@ -143,7 +182,7 @@ export function Sidebar({
                   {folder && !missing && (
                     <button
                       type="button"
-                      onClick={() => onNewChatInFolder(folder)}
+                      onClick={close(() => onNewChatInFolder(folder))}
                       aria-label={`New chat in ${basename(folder)}`}
                       title={`New chat in ${basename(folder)}`}
                       className="shrink-0 rounded px-1 text-[15px] leading-none text-text-faint hover:text-text"
@@ -179,14 +218,17 @@ export function Sidebar({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => onSelectSession(s)}
+                          onClick={close(() => onSelectSession(s))}
                           onDoubleClick={() => startRename(s)}
                           aria-current={s.id === activeSessionId ? "true" : undefined}
-                          className={`min-w-0 flex-1 truncate py-1.5 text-left text-[13px] ${
-                            s.id === activeSessionId ? "text-text" : "text-text-muted"
-                          }`}
+                          className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] ${
+                            s.id === activeSessionId || s.unread ? "text-text" : "text-text-muted"
+                          } ${s.unread ? "font-medium" : ""}`}
                         >
-                          {s.title || "Untitled chat"}
+                          {/* A scheduled run's chat: a clock, and a dot until it is opened. */}
+                          {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
+                          <span className="truncate">{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
+                          {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
                         </button>
                       )}
                       <button
@@ -220,7 +262,7 @@ export function Sidebar({
       <div className="mt-auto border-t border-border px-2 pt-2">
         <button
           type="button"
-          onClick={onOpenSettings}
+          onClick={close(onOpenSettings)}
           className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
         >
           <GearIcon className="h-4 w-4 shrink-0" />
@@ -228,5 +270,6 @@ export function Sidebar({
         </button>
       </div>
     </aside>
+    </>
   );
 }

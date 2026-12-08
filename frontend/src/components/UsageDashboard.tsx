@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { formatTokens } from "@/lib/format";
 import { clearDeletedUsage, fetchUsage, type UsageSummary } from "@/lib/usage";

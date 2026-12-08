@@ -14,6 +14,7 @@ Usage:
       -- python test.py
 """
 
+import os
 import subprocess
 import socket
 import time
@@ -93,7 +94,10 @@ def main():
         print(f"\nStopping {len(server_processes)} server(s)...")
         for i, process in enumerate(server_processes):
             try:
-                process.terminate()
+                if os.name == "nt":  # the shell's children (the server) too
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+                else:
+                    process.terminate()
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()

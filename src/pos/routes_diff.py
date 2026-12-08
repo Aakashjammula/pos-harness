@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -22,10 +24,49 @@ _SAFE_GIT = ["git", "-c", "core.fsmonitor=false", "-c", "core.pager=cat", "-c", 
 _SAFE_DIFF = ["--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"]
 
 
+# Line-ending settings, the one part of git's system config the diff needs.
+_LINE_ENDINGS = ("core.autocrlf", "core.eol")
+
+
+def _config_get(args: list[str], env: dict[str, str], cwd: str | None = None) -> dict[str, str]:
+    """`git config --get-regexp` for the line-ending keys: only reads."""
+    pattern = "^(" + "|".join(k.replace(".", r"\.") for k in _LINE_ENDINGS) + ")$"
+    try:
+        done = subprocess.run(["git", "config", *args, "--get-regexp", pattern], cwd=cwd, env=env,
+                              capture_output=True, encoding="utf-8", errors="replace", timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    pairs = (line.split(" ", 1) for line in done.stdout.splitlines() if " " in line)
+    return {key.lower(): value for key, value in pairs}
+
+
+@functools.cache
+def _system_line_endings() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return _config_get(["--system"], env)
+
+
+def _line_ending_args(folder: str, env: dict[str, str]) -> list[str]:
+    """The system config's line-ending settings, where nothing else sets them.
+
+    GIT_CONFIG_NOSYSTEM keeps the system config's tools out -- and with them
+    Git for Windows' `core.autocrlf=true`, which lives there. Without it a
+    CRLF file differs from its LF copy in the index on every line, so the
+    panel showed every line of it as changed. Passed with `-c` only when the
+    user's own (global or repo) config doesn't set the key, which would win.
+    """
+    if sys.platform != "win32":
+        return []
+    own = _config_get([], env, cwd=folder)  # NOSYSTEM in env: global and repo only
+    return [arg for key, value in _system_line_endings().items() if key not in own
+            for arg in ("-c", f"{key}={value}")]
+
+
 def _user_git(folder: str, *args: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
-    done = subprocess.run([*_SAFE_GIT, *args], cwd=folder, env=env, capture_output=True, text=True, timeout=20)
+    cmd = [*_SAFE_GIT, *_line_ending_args(folder, env), *args]
+    done = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=20)
     if done.returncode != 0:
         raise snapshots.SnapshotError(done.stderr.strip() or "git failed")
     return done.stdout
@@ -60,7 +101,9 @@ def _untracked(folder: str, path: str) -> bool:
 
 def _safe_path(path: str) -> str:
     parts = Path(path).parts
-    if not path or Path(path).is_absolute() or ".." in parts:
+    # anchor, not is_absolute(): on Windows `/etc/passwd` and `C:x` aren't
+    # absolute (no drive, or no root), yet neither is inside the folder.
+    if not path or Path(path).anchor or ".." in parts:
         raise HTTPException(status_code=400, detail="That path isn't inside the folder.")
     return path
 
