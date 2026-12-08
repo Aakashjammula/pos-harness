@@ -26,8 +26,8 @@ jobs:
             const author = pr.user.login;
             const { owner, repo } = context.repo;
 
-            // The owner, members and collaborators are trusted.
-            if (["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.author_association)) {
+            // The owner, members, collaborators and bots (Dependabot) are trusted.
+            if (pr.user.type === "Bot" || ["OWNER", "MEMBER", "COLLABORATOR"].includes(pr.author_association)) {
               core.info(`${author} is ${pr.author_association}: allowed.`);
               return;
             }

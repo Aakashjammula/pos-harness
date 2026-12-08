@@ -17,16 +17,16 @@ def project(tmp_path: Path) -> Path:
     """A folder to open, with a secret outside it and a few traps inside."""
     root = tmp_path / "project"
     (root / "src").mkdir(parents=True)
-    (root / "src" / "app.py").write_text("print('hi')\n")
-    (root / "README.md").write_text("# hi\n")
-    (root / "index.html").write_text("<h1>hi</h1>")
-    (root / ".env").write_text("SECRET=1\n")
-    (root / "src" / ".env.local").write_text("SECRET=2\n")
+    (root / "src" / "app.py").write_text("print('hi')\n", newline="\n")
+    (root / "README.md").write_text("# hi\n", newline="\n")
+    (root / "index.html").write_text("<h1>hi</h1>", newline="\n")
+    (root / ".env").write_text("SECRET=1\n", newline="\n")
+    (root / "src" / ".env.local").write_text("SECRET=2\n", newline="\n")
     (root / "node_modules").mkdir()
     (root / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
 
     outside = tmp_path / "outside.txt"
-    outside.write_text("not yours\n")
+    outside.write_text("not yours\n", newline="\n")
     os.symlink(outside, root / "escape.txt")
     os.symlink(root / ".env", root / "env-link")
     folders.remember(str(root))  # opened in pos: the file routes serve only those
