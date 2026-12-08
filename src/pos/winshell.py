@@ -209,32 +209,13 @@ def run(command: str, *, cwd: str, env: dict[str, str], timeout: float) -> tuple
     Raises:
         subprocess.TimeoutExpired: After killing the command's process tree.
     """
+    from pos import procs
+
     args = argv(command)
-    proc = subprocess.Popen(  # noqa: S602 -- running the model's command is the point
-        args,
-        shell=isinstance(args, str),
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        kill_tree(proc.pid)
-        try:
-            proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-        raise
-    err = err or ""
+    code, out, err = procs.run(args, cwd=cwd, env=env, timeout=timeout)
     if isinstance(args, list) and "-EncodedCommand" in args:
         err = decode_clixml(err)
-    return proc.returncode, out or "", err
+    return code, out, err
 
 
 def prompt_line(sh: Shell | None = None) -> str:
