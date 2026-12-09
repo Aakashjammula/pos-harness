@@ -40,7 +40,7 @@ interface ScheduledPageProps {
 }
 
 const PERMISSIONS: { value: SchedulePermission; label: string; hint: string }[] = [
-  { value: "read_only", label: "Read only", hint: "Looks, never changes files or runs commands." },
+  { value: "read_only", label: "Read only", hint: "Looks and runs commands (like tests), never changes files." },
   { value: "auto", label: "Auto", hint: "Runs what Auto mode runs; anything it would ask about is refused." },
   { value: "full", label: "Full", hint: "Runs everything, except unsandboxed shell commands." },
 ];
