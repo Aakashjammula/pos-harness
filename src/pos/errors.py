@@ -32,6 +32,15 @@ _RULES: list[tuple[int | None, str | None, str]] = [
         'The chat no longer fits "{model}"\'s context window. In LM Studio, reload the model '
         "with a context length of 32K or more (64K is comfortable), then try again.",
     ),
+    # The model's tool call wasn't valid JSON, even when asked again
+    # (agent.ToolJsonRetryMiddleware) -- usually one too long for the
+    # server's output limit, cut off mid-string.
+    (
+        None,
+        "in json at position",
+        '"{model}" wrote a tool call that wasn\'t valid JSON, usually one too long to finish. '
+        "Ask for smaller steps (e.g. write a big file in parts), or raise the model's output limit, and try again.",
+    ),
     (
         404,
         "deploymentnotfound",

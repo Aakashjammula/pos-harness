@@ -698,6 +698,59 @@ class EmptyReplyMiddleware(AgentMiddleware):
         return await handler(self._nudged(request)) if _is_empty(response) else response
 
 
+# A tool call whose arguments weren't valid JSON -- most often one cut off
+# at the server's output limit mid-file. LM Studio then fails the whole
+# request ("Unterminated string in JSON at position 2090").
+_BAD_TOOL_JSON = re.compile(
+    r"in JSON at position|Unterminated string|invalid JSON|Failed to parse tool call|tool call generation failed",
+    re.I,
+)
+_TOOL_JSON_NUDGE = (
+    "Your last tool call failed: its arguments were not valid JSON (often it was too long and got cut off). "
+    "Send it again with valid JSON, and smaller -- e.g. write a big file in parts (write_file, then edit_file)."
+)
+
+
+def _bad_tool_call(response: Any) -> bool:
+    """A reply whose only tool calls couldn't be parsed (langchain keeps them
+    as invalid_tool_calls, and the turn would end on an empty reply)."""
+    messages = getattr(response, "result", None) or []
+    last = messages[-1] if messages else None
+    return isinstance(last, AIMessage) and bool(last.invalid_tool_calls) and not last.tool_calls
+
+
+class ToolJsonRetryMiddleware(AgentMiddleware):
+    """Asks once more when the model's tool call wasn't valid JSON.
+
+    Small models sometimes write a tool call too long for the server's
+    output limit, and the JSON is cut off mid-string; the server fails the
+    request and the whole turn ended in an error. This repeats the request
+    once, with a short note to resend the call smaller; the note is not
+    saved in the chat.
+    """
+
+    def _nudged(self, request: Any) -> Any:
+        return request.override(messages=[*request.messages, HumanMessage(_TOOL_JSON_NUDGE)])
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        try:
+            response = handler(request)
+        except Exception as e:
+            if not _BAD_TOOL_JSON.search(str(e)):
+                raise
+            return handler(self._nudged(request))
+        return handler(self._nudged(request)) if _bad_tool_call(response) else response
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        try:
+            response = await handler(request)
+        except Exception as e:
+            if not _BAD_TOOL_JSON.search(str(e)):
+                raise
+            return await handler(self._nudged(request))
+        return await handler(self._nudged(request)) if _bad_tool_call(response) else response
+
+
 class FolderMiddleware(AgentMiddleware):
     """Tells the model which folder it works in -- as the last system block.
 
@@ -1373,6 +1426,7 @@ def build_agent(
         )
     # Outside FolderMiddleware, so a retried request still names the folder.
     middleware.append(EmptyReplyMiddleware())
+    middleware.append(ToolJsonRetryMiddleware())
     middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))
     # Last, so the folder -- the only part that varies -- ends the system prompt.
     middleware.append(FolderMiddleware(folder))

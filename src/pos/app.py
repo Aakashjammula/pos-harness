@@ -280,6 +280,7 @@ def _stream_turn(
 
         message = item
         out["round"] = ""
+        text_before = out["text"]
         # When this round's first and last pieces arrived -- thinking, text
         # or tool-call arguments, all of them output tokens. The time between
         # is what tok/s is measured over; the wait before the first piece is
@@ -319,12 +320,20 @@ def _stream_turn(
                 yield _sse("token", {"text": piece})
             elif kind == "reasoning":
                 yield _sse("reasoning", {"text": piece})
+        try:
+            output = message.output
+        except Exception:  # noqa: BLE001 -- see below
+            # A model call that failed and was asked again (a cut-off tool
+            # call, agent.ToolJsonRetryMiddleware): its text isn't part of
+            # the reply. Had the run itself failed, the stream raises next.
+            out["text"], out["round"] = text_before, ""
+            continue
         # Announced from the finished message, whose calls carry their whole
         # arguments. The streamed chunks don't: announcing on the first one,
         # as this used to, sent args of "{" and the UI showed "{" as the path.
-        if first_piece is not None and message.output.id:
-            out.setdefault("timings", {})[message.output.id] = round((last_piece - first_piece) * 1000)
-        for call in message.output.tool_calls:
+        if first_piece is not None and output.id:
+            out.setdefault("timings", {})[output.id] = round((last_piece - first_piece) * 1000)
+        for call in output.tool_calls:
             call_id = call.get("id")
             if call_id and call_id not in seen_calls:
                 seen_calls.add(call_id)

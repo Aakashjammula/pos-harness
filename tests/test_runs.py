@@ -289,3 +289,66 @@ def test_ttft_counts_any_first_token_and_rounds_are_paragraphs(setup, monkeypatc
     assert usage["ttft_ms"] is not None and usage["ttft_ms"] < usage["total_ms"] - 800
     streamed = "".join(_json.loads(c.split("data: ", 1)[1])["text"] for c in chunks if c.startswith("event: token"))
     assert done["text"] == "Looking.\n\nDone." and streamed == done["text"]
+
+
+class CutOffToolCall(BaseChatModel):
+    """Streams a bit, then fails as LM Studio does on a cut-off tool call; fine when asked again."""
+
+    calls: list = []
+
+    @property
+    def _llm_type(self) -> str:
+        return "cut-off"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "CutOffToolCall":
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # pragma: no cover -- streamed
+        raise NotImplementedError
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        from langchain_core.messages import AIMessageChunk
+        from langchain_core.outputs import ChatGenerationChunk
+
+        CutOffToolCall.calls.append(messages)
+        if len(CutOffToolCall.calls) == 1:
+            yield ChatGenerationChunk(message=AIMessageChunk(content="Writing"))
+            raise RuntimeError("Unterminated string in JSON at position 2090 (line 1 column 2091)")
+        yield ChatGenerationChunk(message=AIMessageChunk(content="Done."))
+
+
+def test_a_cut_off_tool_call_is_asked_for_again(setup, monkeypatch):
+    """11: invalid tool-call JSON from the server no longer fails the whole turn."""
+    import json as _json
+
+    CutOffToolCall.calls = []
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: CutOffToolCall())
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t7"))
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(scenario())
+    assert not any(c.startswith("event: error") for c in chunks), chunks[-1]
+    done = _json.loads(next(c for c in chunks if c.startswith("event: done")).split("data: ", 1)[1])
+    assert done["text"].endswith("Done.") and len(CutOffToolCall.calls) == 2
+    assert "not valid JSON" in str(CutOffToolCall.calls[1][-1].content)
+
+
+def test_a_model_failure_still_fails_the_turn(setup, monkeypatch):
+    class Broken(CutOffToolCall):
+        def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+            from langchain_core.messages import AIMessageChunk
+            from langchain_core.outputs import ChatGenerationChunk
+
+            yield ChatGenerationChunk(message=AIMessageChunk(content="Hm"))
+            raise RuntimeError("model server crashed")
+
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: Broken())
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t8"))
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(scenario())
+    assert chunks[-1].startswith("event: error") and "model server crashed" in chunks[-1]

@@ -174,3 +174,62 @@ def agent_trace_rounds(messages):
     from pos import trace
 
     return trace.build_trace(messages, reasoning_effort="", model_spec="lmstudio:x")["usage"]["rounds"]
+
+
+# -- 11: a tool call with invalid JSON is asked for again, once -----------------------
+
+
+def test_invalid_tool_call_json_is_retried_once():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    mw = agent.ToolJsonRetryMiddleware()
+    calls = []
+
+    class Request:
+        def __init__(self, messages):
+            self.messages = messages
+
+        def override(self, messages):
+            return Request(messages)
+
+    def flaky(request):
+        calls.append(request.messages)
+        if len(calls) == 1:
+            raise RuntimeError("Unterminated string in JSON at position 2090 (line 1 column 2091)")
+        return SimpleNamespace(result=[AIMessage("ok")])
+
+    out = mw.wrap_model_call(Request([HumanMessage("write it")]), flaky)
+    assert out.result[0].text == "ok" and len(calls) == 2
+    assert "not valid JSON" in calls[1][-1].content
+
+    # Only once: a second failure is the turn's error, explained.
+    def broken(request):
+        raise RuntimeError("Unterminated string in JSON at position 10")
+
+    import pytest
+
+    from pos import errors
+
+    with pytest.raises(RuntimeError) as e:
+        mw.wrap_model_call(Request([]), broken)
+    assert "valid JSON" in errors.explain(e.value, "lmstudio:x")
+    # Other errors pass straight through.
+    with pytest.raises(ValueError):
+        mw.wrap_model_call(Request([]), lambda r: (_ for _ in ()).throw(ValueError("context size has been exceeded")))
+
+
+def test_unparsable_tool_calls_are_retried():
+    from langchain_core.messages import AIMessage
+
+    mw = agent.ToolJsonRetryMiddleware()
+    bad = AIMessage("", invalid_tool_calls=[{"name": "write_file", "args": '{"content": "abc', "id": "x",
+                                             "error": "bad json", "type": "invalid_tool_call"}])
+    replies = iter([SimpleNamespace(result=[bad]), SimpleNamespace(result=[AIMessage("fixed")])])
+
+    class Request:
+        messages: list = []
+
+        def override(self, messages):
+            return self
+
+    assert mw.wrap_model_call(Request(), lambda r: next(replies)).result[0].text == "fixed"
