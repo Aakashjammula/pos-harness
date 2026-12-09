@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
     total_tokens INTEGER NOT NULL DEFAULT 0,
     cache_read INTEGER NOT NULL DEFAULT 0,
     cache_creation INTEGER NOT NULL DEFAULT 0,
-    cost REAL NOT NULL DEFAULT 0
+    cost REAL NOT NULL DEFAULT 0,
+    -- Turns whose cost was unknown or only partly known: `cost` leaves them
+    -- (or part of them) out, and the usage page says so.
+    unpriced_turns INTEGER NOT NULL DEFAULT 0
 );
 
 -- Tasks that run on their own at set times (schedules.py). Times are UTC
@@ -167,15 +170,17 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
-# Added after the schedule tables first shipped: email and spending limits.
+# Added after their tables first shipped: email and spending limits for
+# schedules, and which deleted turns had no known price.
 _SCHEDULE_EXTRA = {
     "schedules": {"email_result": "INTEGER NOT NULL DEFAULT 0", "token_limit": "INTEGER"},
     "schedule_runs": {"tokens": "INTEGER", "email_status": "TEXT"},
+    "usage_ledger": {"unpriced_turns": "INTEGER NOT NULL DEFAULT 0"},
 }
 
 
 def _add_schedule_limit_columns(conn: sqlite3.Connection) -> None:
-    """Adds the email and spending-limit columns to older databases."""
+    """Adds the columns in _SCHEDULE_EXTRA to older databases."""
     for table, wanted in _SCHEDULE_EXTRA.items():
         have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 -- names are ours
         for name, ddl in wanted.items():
@@ -271,6 +276,14 @@ def _add_columns(conn: sqlite3.Connection, missing: set[str]) -> None:
         conn.execute("UPDATE sessions SET head_turn_id = (SELECT MAX(id) FROM turns WHERE thread_id = sessions.id)")
 
 
+def cost_known(usage: dict) -> bool:
+    """Whether a stored turn's cost is all known. Turns from before this was
+    recorded have no `cost_known` and count as known: there is no telling."""
+    return usage.get("cost_known", True) is not False and not (
+        "cost_known" in usage and usage.get("cost_usd") is None
+    )
+
+
 def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:
     """Rolls a session's usage into the ledger before its turns go.
 
@@ -296,7 +309,7 @@ def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:
         key = ((row["created_at"] or "")[:10], row["model"] or "unknown")
         bucket = buckets.setdefault(
             key,
-            {"turns": 0, "input": 0, "output": 0, "total": 0, "read": 0, "written": 0, "cost": 0.0},
+            {"turns": 0, "input": 0, "output": 0, "total": 0, "read": 0, "written": 0, "cost": 0.0, "unpriced": 0},
         )
         bucket["turns"] += 1
         bucket["input"] += usage.get("input_tokens") or 0
@@ -305,13 +318,17 @@ def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:
         bucket["read"] += usage.get("cache_read") or 0
         bucket["written"] += usage.get("cache_creation") or 0
         bucket["cost"] += usage.get("cost_usd") or 0.0
+        if not cost_known(usage):
+            bucket["unpriced"] += 1
 
     conn.executemany(
         """INSERT INTO usage_ledger
-           (day, model, turns, input_tokens, output_tokens, total_tokens, cache_read, cache_creation, cost)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+           (day, model, turns, input_tokens, output_tokens, total_tokens, cache_read, cache_creation, cost,
+            unpriced_turns)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         [
-            (day, model, b["turns"], b["input"], b["output"], b["total"], b["read"], b["written"], b["cost"])
+            (day, model, b["turns"], b["input"], b["output"], b["total"], b["read"], b["written"], b["cost"],
+             b["unpriced"])
             for (day, model), b in buckets.items()
         ],
     )

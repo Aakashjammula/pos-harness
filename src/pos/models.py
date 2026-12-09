@@ -17,9 +17,13 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from pos import config, db
@@ -29,6 +33,13 @@ logger = logging.getLogger(__name__)
 API_URL = "https://models.dev/api.json"
 CACHE_PATH = db.DB_DIR / "models.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60
+# A copy shipped with pos, for when models.dev can't be reached and nothing
+# is cached yet -- a network that blocks it, or a fresh Docker volume.
+# Without it every model is "unknown": $0 and no context window. Only the
+# providers and fields pos reads; refresh with `python -m pos.models snapshot`.
+SNAPSHOT_PATH = Path(__file__).with_name("models_snapshot.json")
+_SNAPSHOT_PROVIDERS = ("azure", "openai")
+_SNAPSHOT_FIELDS = ("limit", "cost", "reasoning", "reasoning_options", "modalities")
 # How long to wait for models.dev, and how long to leave it alone after it
 # couldn't be reached. Every chat turn looks a model up several times, so
 # without the pause an unreachable models.dev (a firewall, no network)
@@ -128,46 +139,198 @@ def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | 
     return level
 
 
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def _api_url() -> str:
+    """Where to download the catalogue: POS_MODELS_URL, else models.dev."""
+    return _env("POS_MODELS_URL") or API_URL
+
+
+def _host() -> str:
+    url = _api_url()
+    return urllib.parse.urlsplit(url).hostname or url
+
+
+def _offline() -> bool:
+    """POS_MODELS_OFFLINE=1: never download; the cached copy, then the built-in one."""
+    return _env("POS_MODELS_OFFLINE").lower() in ("1", "true", "yes")
+
+
 def _fetch() -> dict[str, Any] | None:
     """Downloads the catalogue, or returns None if it can't be reached."""
     # models.dev answers 403 to urllib's default User-Agent, so send a real
     # one naming this app.
-    request = urllib.request.Request(API_URL, headers={"User-Agent": "pos-harness"})
+    url = _api_url()
+    request = urllib.request.Request(url, headers={"User-Agent": "pos-harness"})
     try:
         with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-            return json.loads(response.read())
+            data = json.loads(response.read())
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
-        logger.warning("could not reach models.dev (%s); using the cached copy", e)
+        logger.warning("could not reach %s (%s)", url, e)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _model_count(data: dict[str, Any]) -> int:
+    """How many models the providers pos reads have, together."""
+    total = 0
+    for provider in _SNAPSHOT_PROVIDERS:
+        entry = data.get(provider)
+        models = entry.get("models") if isinstance(entry, dict) else None
+        total += len(models) if isinstance(models, dict) else 0
+    return total
+
+
+# A download with fewer models than this is not the catalogue -- an error
+# page that happens to be JSON, a proxy's stub, a truncated file...
+MIN_MODELS = 20
+# ...nor one with under this share of the built-in copy's models.
+MIN_SHARE_OF_SNAPSHOT = 0.5
+
+
+def problem_with(data: Any) -> str | None:
+    """Why `data` can't be used as the catalogue, or None when it can.
+
+    A bad download that was kept would price everything at "unknown" for a
+    day; checked first, it is dropped and the last good copy stays in use.
+    """
+    if not isinstance(data, dict):
+        return "not a JSON object"
+    for provider in _SNAPSHOT_PROVIDERS:
+        entry = data.get(provider)
+        if not isinstance(entry, dict) or not isinstance(entry.get("models"), dict):
+            return f"no {provider!r} provider"
+    count = _model_count(data)
+    if count < MIN_MODELS:
+        return f"only {count} models"
+    reference = _model_count(snapshot())
+    if reference and count < reference * MIN_SHARE_OF_SNAPSHOT:
+        return f"only {count} models, the built-in list has {reference}"
+    return None
+
+
+def _iso_day(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%d")
+
+
+# Which copy of the catalogue the last `catalogue()` call answered from (see
+# `source`), and that copy's date.
+_source: dict[str, Any] = {"source": "none", "updated": None, "reason": None}
+# The parsed cache file and its mtime: it is several MB, and every lookup
+# used to parse it again.
+_cache_memo: tuple[float, dict[str, Any] | None] | None = None
+# The last fallback warned about, so it is logged once rather than per lookup.
+_warned: str | None = None
+
+
+def _set_source(source: str, updated: str | None, reason: str | None = None) -> None:
+    global _warned
+    _source.update(source=source, updated=updated, reason=reason)
+    if reason and _warned != f"{source}:{reason}":
+        _warned = f"{source}:{reason}"
+        what = {
+            "cache": f"the copy downloaded on {updated}",
+            "snapshot": f"the built-in price list from {updated}",
+            "none": "nothing: every price is unknown",
+        }[source]
+        logger.warning("model prices: %s; using %s", reason, what)
+
+
+def _read_cache() -> dict[str, Any] | None:
+    """The last good download, or None."""
+    global _cache_memo
+    try:
+        mtime = CACHE_PATH.stat().st_mtime
+    except OSError:
+        return None
+    if _cache_memo is not None and _cache_memo[0] == mtime:
+        return _cache_memo[1]
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if data is not None and problem_with(data):
+        data = None  # written by an older pos, which didn't check
+    _cache_memo = (mtime, data)
+    return data
+
+
+def _cache_day() -> str | None:
+    try:
+        return _iso_day(CACHE_PATH.stat().st_mtime)
+    except OSError:
         return None
 
 
+def _fallback(cached: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+    """The last good download if there is one, else the built-in copy."""
+    if cached:
+        _set_source("cache", _cache_day(), reason)
+        return cached
+    built_in = snapshot()
+    if built_in:
+        _set_source("snapshot", (built_in.get("_meta") or {}).get("generated"), reason)
+        return built_in
+    _set_source("none", None, reason)
+    return {}
+
+
+def _from_file(path: str) -> dict[str, Any] | None:
+    """POS_MODELS_FILE: a catalogue of the user's own, in models.dev's shape."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning("POS_MODELS_FILE %s can't be read (%s)", path, e)
+        return None
+    if not isinstance(data, dict) or not any(isinstance(v, dict) and "models" in v for v in data.values()):
+        logger.warning("POS_MODELS_FILE %s has no providers in models.dev's shape", path)
+        return None
+    _set_source("file", _iso_day(Path(path).stat().st_mtime))
+    return data
+
+
 def catalogue(*, refresh: bool = False) -> dict[str, Any]:
-    """The models.dev catalogue, from disk when it's fresh enough.
+    """The model catalogue: where prices and context windows come from.
+
+    In order: POS_MODELS_FILE when set; else a download from models.dev
+    (or POS_MODELS_URL), kept on disk for a day; else the last good
+    download; else the copy shipped with pos. A download is checked before
+    it replaces the cached one (see `problem_with`); POS_MODELS_OFFLINE=1
+    skips downloading. `source()` says which copy answered.
 
     Args:
         refresh: Ignore the cache's age and fetch again.
 
     Returns:
-        The catalogue, or `{}` when there is neither a usable cache nor a
-        reachable network -- callers treat that as "no metadata".
+        The catalogue, or `{}` when there is none at all -- callers treat
+        that as "no metadata".
     """
-    cached: dict[str, Any] | None = None
-    if CACHE_PATH.is_file():
-        age = time.time() - CACHE_PATH.stat().st_mtime
-        try:
-            cached = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            cached = None
-        if cached and not refresh and age < CACHE_TTL_SECONDS:
-            return cached
+    if path := _env("POS_MODELS_FILE"):
+        data = _from_file(path)
+        if data is not None:
+            return data
+        return _fallback(_read_cache(), f"POS_MODELS_FILE {path} can't be used")
+
+    cached = _read_cache()
+    if cached and not refresh and time.time() - CACHE_PATH.stat().st_mtime < CACHE_TTL_SECONDS:
+        _set_source("download", _cache_day())
+        return cached
+    if _offline():
+        return _fallback(cached, "POS_MODELS_OFFLINE is set")
 
     global _retry_after
     if not refresh and time.monotonic() < _retry_after:
-        return cached or {}
+        return _fallback(cached, _source.get("reason") or f"{_host()} unreachable")
     fresh = _fetch()
     if fresh is None:
         _retry_after = time.monotonic() + RETRY_AFTER_SECONDS
-        return cached or {}
+        return _fallback(cached, f"{_host()} unreachable")
+    if problem := problem_with(fresh):
+        # Not tried again at once either: it is a 7 MB download.
+        _retry_after = time.monotonic() + RETRY_AFTER_SECONDS
+        return _fallback(cached, f"the download from {_host()} was rejected ({problem})")
     _retry_after = 0.0
 
     try:
@@ -175,7 +338,59 @@ def catalogue(*, refresh: bool = False) -> dict[str, Any]:
         CACHE_PATH.write_text(json.dumps(fresh), encoding="utf-8")
     except OSError as e:
         logger.warning("could not cache the model catalogue: %s", e)
+    _set_source("download", _iso_day(time.time()))
     return fresh
+
+
+def source() -> dict[str, Any]:
+    """Where prices come from right now, for the usage page.
+
+    Returns:
+        `source`: "download" (models.dev or POS_MODELS_URL, within the last
+        day), "cache" (an older download), "snapshot" (the list shipped with
+        pos), "file" (POS_MODELS_FILE) or "none"; `updated`, that copy's
+        date (YYYY-MM-DD); `reason`, why it isn't a fresh download, when it
+        isn't; and `summary`, one line saying all of that.
+    """
+    catalogue()
+    src, updated, reason = _source["source"], _source["updated"], _source["reason"]
+    summary = {
+        "download": f"{_host()}, updated {updated}",
+        "cache": f"{_host()}, downloaded {updated}",
+        "snapshot": f"built-in list from {updated or 'an unknown date'}",
+        "file": f"{_env('POS_MODELS_FILE')}, updated {updated}",
+        "none": "none found",
+    }[src]
+    if reason:
+        summary += f" -- {reason}"
+    return {"source": src, "updated": updated, "reason": reason, "summary": summary}
+
+
+_snapshot: dict[str, Any] | None = None
+
+
+def snapshot() -> dict[str, Any]:
+    """The catalogue copy shipped with pos (see SNAPSHOT_PATH); `{}` if missing."""
+    global _snapshot
+    if _snapshot is None:
+        try:
+            _snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            logger.warning("no built-in model catalogue (%s)", e)
+            _snapshot = {}
+    return _snapshot
+
+
+def slim(data: dict[str, Any]) -> dict[str, Any]:
+    """The part of a catalogue pos reads: its providers, and per model the
+    fields `lookup` uses. 7 MB becomes a few hundred KB."""
+    out: dict[str, Any] = {"_meta": {"generated": _iso_day(time.time())}}
+    for provider in _SNAPSHOT_PROVIDERS:
+        models = (data.get(provider) or {}).get("models") or {}
+        out[provider] = {"models": {
+            name: {k: entry[k] for k in _SNAPSHOT_FIELDS if k in entry} for name, entry in sorted(models.items())
+        }}
+    return out
 
 
 def _candidates(name: str):
@@ -200,10 +415,14 @@ def _rates(cost: dict[str, Any] | None) -> Rates | None:
     """Builds a Rates from one of models.dev's cost objects."""
     if not cost:
         return None
+    rate = float(cost.get("input") or 0.0)
+    # No cache price listed means none is known, not that cached tokens are
+    # free: they are billed as ordinary input until a price says otherwise.
+    # (OpenAI, for one, charges nothing extra to write the cache.)
     return Rates(
-        input=float(cost.get("input") or 0.0),
-        cached=float(cost.get("cache_read") or 0.0),
-        cache_write=float(cost.get("cache_write") or 0.0),
+        input=rate,
+        cached=float(cost["cache_read"]) if cost.get("cache_read") is not None else rate,
+        cache_write=float(cost["cache_write"]) if cost.get("cache_write") is not None else rate,
         output=float(cost.get("output") or 0.0),
     )
 
@@ -215,7 +434,8 @@ def lookup(provider: str, name: str) -> ModelInfo:
         provider: "openai", "azure_openai", or any other models.dev
             provider key.
         name: The model name, or on Azure the deployment name -- which only
-            matches if whoever created it used the model's own name.
+            matches if whoever created it used the model's own name, or
+            .env maps it to one (`prod-chat=gpt-5`, see config.catalogue_name).
 
     Returns:
         A ModelInfo. Its fields are None when the model isn't listed; the
@@ -229,7 +449,7 @@ def lookup(provider: str, name: str) -> ModelInfo:
     models = (data.get(key) or {}).get("models") or {}
 
     entry = None
-    for candidate in _candidates(name):
+    for candidate in _candidates(config.catalogue_name(provider, name)):
         if candidate in models:
             entry = models[candidate]
             break
@@ -416,3 +636,20 @@ def lmstudio_info(name: str) -> ModelInfo:
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),
     )
+
+
+if __name__ == "__main__":
+    # `python -m pos.models snapshot`: rewrites the shipped copy from
+    # models.dev, or from the cached download when it can't be reached.
+    import sys
+
+    if sys.argv[1:] != ["snapshot"]:
+        sys.exit("usage: python -m pos.models snapshot")
+    fetched = _fetch()
+    if fetched is not None and (problem := problem_with(fetched)):
+        sys.exit(f"The download looks wrong ({problem}); the snapshot was left alone.")
+    data = fetched or _read_cache()
+    if not data:
+        sys.exit("models.dev can't be reached and nothing is cached.")
+    SNAPSHOT_PATH.write_text(json.dumps(slim(data), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"wrote {SNAPSHOT_PATH} ({SNAPSHOT_PATH.stat().st_size // 1024} KB)")

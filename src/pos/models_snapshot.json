@@ -1,0 +1,4804 @@
+{
+ "_meta": {
+  "generated": "2026-12-09"
+ },
+ "azure": {
+  "models": {
+   "claude-fable-5": {
+    "cost": {
+     "cache_read": 1,
+     "cache_write": 12.5,
+     "input": 10,
+     "output": 50
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "claude-fable-5-1": {
+    "cost": {
+     "cache_read": 0.25,
+     "cache_write": 12.5,
+     "input": 10,
+     "output": 50
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "claude-fable-5-2": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 10,
+     "input": 8,
+     "output": 40
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "claude-haiku-4-5": {
+    "cost": {
+     "cache_read": 0.1,
+     "cache_write": 1.25,
+     "input": 1,
+     "output": 5
+    },
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "min": 1024,
+      "type": "budget_tokens"
+     }
+    ]
+   },
+   "claude-haiku-5-5": {
+    "cost": {
+     "cache_read": 0.01,
+     "cache_write": 0.125,
+     "input": 0.1,
+     "output": 0.5,
+     "tiers": [
+      {
+       "cache_read": 0.05,
+       "cache_write": 0.625,
+       "input": 0.5,
+       "output": 2.5,
+       "tier": {
+        "size": 100000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     },
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "claude-opus-4-5": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "input": 5,
+     "output": 25
+    },
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     },
+     {
+      "min": 1024,
+      "type": "budget_tokens"
+     }
+    ]
+   },
+   "claude-opus-4-6": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "context_over_200k": {
+      "cache_read": 1,
+      "cache_write": 12.5,
+      "input": 10,
+      "output": 37.5
+     },
+     "input": 5,
+     "output": 25,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "cache_write": 12.5,
+       "input": 10,
+       "output": 37.5,
+       "tier": {
+        "size": 200000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "min": 1024,
+      "type": "budget_tokens"
+     }
+    ]
+   },
+   "claude-opus-4-7": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "input": 5,
+     "output": 25
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "claude-opus-4-8": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "context_over_200k": {
+      "cache_read": 1,
+      "cache_write": 12.5,
+      "input": 10,
+      "output": 37.5
+     },
+     "input": 5,
+     "output": 25,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "cache_write": 12.5,
+       "input": 10,
+       "output": 37.5,
+       "tier": {
+        "size": 200000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "claude-opus-5": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "input": 5,
+     "output": 25
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "claude-opus-5-5": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 5,
+     "input": 4,
+     "output": 20
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "claude-sonnet-4-5": {
+    "cost": {
+     "cache_read": 0.3,
+     "cache_write": 3.75,
+     "input": 3,
+     "output": 15
+    },
+    "limit": {
+     "context": 200000,
+     "output": 64000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "min": 1024,
+      "type": "budget_tokens"
+     }
+    ]
+   },
+   "claude-sonnet-4-6": {
+    "cost": {
+     "cache_read": 0.3,
+     "cache_write": 3.75,
+     "input": 3,
+     "output": 15
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "max"
+      ]
+     },
+     {
+      "min": 1024,
+      "type": "budget_tokens"
+     }
+    ]
+   },
+   "claude-sonnet-5": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 2.5,
+     "input": 2,
+     "output": 10
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     },
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "claude-sonnet-5-5": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 2.5,
+     "input": 2,
+     "output": 10
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "codestral-2501": {
+    "cost": {
+     "input": 0.3,
+     "output": 0.9
+    },
+    "limit": {
+     "context": 256000,
+     "output": 256000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "cohere-command-a": {
+    "cost": {
+     "input": 2.5,
+     "output": 10
+    },
+    "limit": {
+     "context": 131072,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "cohere-embed-v-4-0": {
+    "cost": {
+     "input": 0.12,
+     "output": 0
+    },
+    "limit": {
+     "context": 128000,
+     "output": 1536
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "cohere-embed-v3-english": {
+    "cost": {
+     "input": 0.1,
+     "output": 0
+    },
+    "limit": {
+     "context": 512,
+     "output": 1024
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "cohere-embed-v3-multilingual": {
+    "cost": {
+     "input": 0.1,
+     "output": 0
+    },
+    "limit": {
+     "context": 512,
+     "output": 1024
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "deepseek-v3.2": {
+    "cost": {
+     "input": 0.58,
+     "output": 1.68
+    },
+    "limit": {
+     "context": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "deepseek-v3.2-speciale": {
+    "cost": {
+     "input": 0.58,
+     "output": 1.68
+    },
+    "limit": {
+     "context": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "deepseek-v4-flash": {
+    "cost": {
+     "cache_read": 0.028,
+     "input": 0.19,
+     "output": 0.51
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 384000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "deepseek-v4-pro": {
+    "cost": {
+     "cache_read": 0.145,
+     "input": 1.74,
+     "output": 3.48
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 384000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "deepseek-v4.1-flash": {
+    "cost": {
+     "cache_read": 0.006,
+     "input": 0.3,
+     "output": 1.2
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "fw-deepseek-v4.1-flash": {
+    "cost": {
+     "cache_read": 0.008,
+     "input": 0.375,
+     "output": 1.5
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 384000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     },
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "fw-glm-5.3": {
+    "cost": {
+     "cache_read": 0.325,
+     "input": 1.75,
+     "output": 5.5
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "fw-glm-5.3-flash": {
+    "cost": {
+     "cache_read": 0.038,
+     "input": 0.188,
+     "output": 0.625
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "fw-kimi-k3": {
+    "cost": {
+     "cache_read": 0.3,
+     "input": 3,
+     "output": 15
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     },
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "fw-kimi-k3.1-pro": {
+    "cost": {
+     "cache_read": 0.25,
+     "input": 2.5,
+     "output": 12.5
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 1048576
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     },
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "max"
+      ]
+     }
+    ]
+   },
+   "fw-nemotron-3-ultra-nvfp4": {
+    "cost": {
+     "cache_read": 0.13,
+     "input": 0.66,
+     "output": 2.64
+    },
+    "limit": {
+     "context": 262144,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     }
+    ]
+   },
+   "fw-nemotron-lightning-3.5-30b-a3b": {
+    "cost": {
+     "cache_read": 0.01,
+     "input": 0.06,
+     "output": 0.22
+    },
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "toggle"
+     }
+    ]
+   },
+   "gpt-3.5-turbo-0125": {
+    "cost": {
+     "input": 0.5,
+     "output": 1.5
+    },
+    "limit": {
+     "context": 16384,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-3.5-turbo-1106": {
+    "cost": {
+     "input": 1,
+     "output": 2
+    },
+    "limit": {
+     "context": 16384,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-3.5-turbo-instruct": {
+    "cost": {
+     "input": 1.5,
+     "output": 2
+    },
+    "limit": {
+     "context": 4096,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4-turbo": {
+    "cost": {
+     "input": 10,
+     "output": 30
+    },
+    "limit": {
+     "context": 128000,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4-turbo-vision": {
+    "cost": {
+     "input": 10,
+     "output": 30
+    },
+    "limit": {
+     "context": 128000,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4.1": {
+    "cost": {
+     "cache_read": 0.5,
+     "input": 2,
+     "output": 8
+    },
+    "limit": {
+     "context": 1047576,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4.1-mini": {
+    "cost": {
+     "cache_read": 0.1,
+     "input": 0.4,
+     "output": 1.6
+    },
+    "limit": {
+     "context": 1047576,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4.1-nano": {
+    "cost": {
+     "cache_read": 0.025,
+     "input": 0.1,
+     "output": 0.4
+    },
+    "limit": {
+     "context": 1047576,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4o": {
+    "cost": {
+     "cache_read": 1.25,
+     "input": 2.5,
+     "output": 10
+    },
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4o-mini": {
+    "cost": {
+     "cache_read": 0.075,
+     "input": 0.15,
+     "output": 0.6
+    },
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-5": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "minimal",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-codex": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-mini": {
+    "cost": {
+     "cache_read": 0.025,
+     "input": 0.25,
+     "output": 2
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "minimal",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-nano": {
+    "cost": {
+     "cache_read": 0.005,
+     "input": 0.05,
+     "output": 0.4
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "minimal",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-pro": {
+    "cost": {
+     "input": 15,
+     "output": 120
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5.1": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5.1-codex": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5.1-codex-max": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.1-codex-mini": {
+    "cost": {
+     "cache_read": 0.025,
+     "input": 0.25,
+     "output": 2
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5.2": {
+    "cost": {
+     "cache_read": 0.175,
+     "input": 1.75,
+     "output": 14
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.2-codex": {
+    "cost": {
+     "cache_read": 0.175,
+     "input": 1.75,
+     "output": 14
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.3-codex": {
+    "cost": {
+     "cache_read": 0.175,
+     "input": 1.75,
+     "output": 14
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4": {
+    "cost": {
+     "cache_read": 0.25,
+     "context_over_200k": {
+      "cache_read": 0.5,
+      "input": 5,
+      "output": 22.5
+     },
+     "input": 2.5,
+     "output": 15,
+     "tiers": [
+      {
+       "cache_read": 0.5,
+       "input": 5,
+       "output": 22.5,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4-mini": {
+    "cost": {
+     "cache_read": 0.075,
+     "input": 0.75,
+     "output": 4.5
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4-nano": {
+    "cost": {
+     "cache_read": 0.02,
+     "input": 0.2,
+     "output": 1.25
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4-pro": {
+    "cost": {
+     "context_over_200k": {
+      "input": 60,
+      "output": 270
+     },
+     "input": 30,
+     "output": 180,
+     "tiers": [
+      {
+       "input": 60,
+       "output": 270,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.5": {
+    "cost": {
+     "cache_read": 0.5,
+     "context_over_200k": {
+      "cache_read": 1,
+      "input": 10,
+      "output": 45
+     },
+     "input": 5,
+     "output": 30,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "input": 10,
+       "output": 45,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6-luna": {
+    "cost": {
+     "cache_read": 0.02,
+     "cache_write": 0.25,
+     "context_over_200k": {
+      "cache_read": 0.04,
+      "cache_write": 0.5,
+      "input": 0.4,
+      "output": 1.8
+     },
+     "input": 0.2,
+     "output": 1.2,
+     "tiers": [
+      {
+       "cache_read": 0.04,
+       "cache_write": 0.5,
+       "input": 0.4,
+       "output": 1.8,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6-sol": {
+    "cost": {
+     "cache_read": 0.4,
+     "cache_write": 5,
+     "context_over_200k": {
+      "cache_read": 0.8,
+      "cache_write": 10,
+      "input": 8,
+      "output": 30
+     },
+     "input": 4,
+     "output": 20,
+     "tiers": [
+      {
+       "cache_read": 0.8,
+       "cache_write": 10,
+       "input": 8,
+       "output": 30,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6-terra": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.4,
+      "cache_write": 5,
+      "input": 4,
+      "output": 18
+     },
+     "input": 2,
+     "output": 12,
+     "tiers": [
+      {
+       "cache_read": 0.4,
+       "cache_write": 5,
+       "input": 4,
+       "output": 18,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-astra": {
+    "cost": {
+     "cache_read": 1,
+     "cache_write": 12.5,
+     "context_over_200k": {
+      "cache_read": 2,
+      "cache_write": 25,
+      "input": 20,
+      "output": 75
+     },
+     "input": 10,
+     "output": 50,
+     "tiers": [
+      {
+       "cache_read": 2,
+       "cache_write": 25,
+       "input": 20,
+       "output": 75,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-luna": {
+    "cost": {
+     "cache_read": 0.01,
+     "cache_write": 0.125,
+     "context_over_200k": {
+      "cache_read": 0.02,
+      "cache_write": 0.25,
+      "input": 0.2,
+      "output": 0.75
+     },
+     "input": 0.1,
+     "output": 0.5,
+     "tiers": [
+      {
+       "cache_read": 0.02,
+       "cache_write": 0.25,
+       "input": 0.2,
+       "output": 0.75,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-sol": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.4,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.4,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.1-sol": {
+    "cost": {
+     "cache_read": 0.1,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.2,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.1-terra": {
+    "cost": {
+     "cache_read": 0.05,
+     "cache_write": 1.25,
+     "context_over_200k": {
+      "cache_read": 0.1,
+      "cache_write": 2.5,
+      "input": 2,
+      "output": 7.5
+     },
+     "input": 1,
+     "output": 5,
+     "tiers": [
+      {
+       "cache_read": 0.1,
+       "cache_write": 2.5,
+       "input": 2,
+       "output": 7.5,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.2-astra": {
+    "cost": {
+     "cache_read": 0.4,
+     "cache_write": 10,
+     "context_over_200k": {
+      "cache_read": 0.8,
+      "cache_write": 20,
+      "input": 16,
+      "output": 60
+     },
+     "input": 8,
+     "output": 40,
+     "tiers": [
+      {
+       "cache_read": 0.8,
+       "cache_write": 20,
+       "input": 16,
+       "output": 60,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.2-sol": {
+    "cost": {
+     "cache_read": 0.1,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.2,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-chat-latest": {
+    "cost": {
+     "cache_read": 0.5,
+     "input": 5,
+     "output": 30
+    },
+    "limit": {
+     "context": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "medium"
+      ]
+     }
+    ]
+   },
+   "gpt-image-1-mini": {
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-image-1.5": {
+    "cost": {
+     "cache_read": 1.25,
+     "input": 5,
+     "output": 10
+    },
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text",
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-image-2": {
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-image-2.5-flare": {
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-image-2.5-sunburst": {
+    "limit": {
+     "context": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-oss-120b": {
+    "cost": {
+     "input": 0.15,
+     "output": 0.6
+    },
+    "limit": {
+     "context": 131072,
+     "output": 131072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "grok-4-1-fast-non-reasoning": {
+    "cost": {
+     "cache_read": 0.05,
+     "input": 0.2,
+     "output": 0.5
+    },
+    "limit": {
+     "context": 128000,
+     "input": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "grok-4-1-fast-reasoning": {
+    "cost": {
+     "cache_read": 0.05,
+     "input": 0.2,
+     "output": 0.5
+    },
+    "limit": {
+     "context": 128000,
+     "input": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "grok-4-20-non-reasoning": {
+    "cost": {
+     "input": 1.25,
+     "output": 2.5
+    },
+    "limit": {
+     "context": 262000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "grok-4-20-reasoning": {
+    "cost": {
+     "input": 1.25,
+     "output": 2.5
+    },
+    "limit": {
+     "context": 262000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "grok-4.6": {
+    "cost": {
+     "cache_read": 0.5,
+     "context_over_200k": {
+      "cache_read": 1,
+      "input": 4,
+      "output": 12
+     },
+     "input": 2,
+     "output": 6,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "input": 4,
+       "output": 12,
+       "tier": {
+        "size": 200000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 200000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "grok-4.7": {
+    "cost": {
+     "cache_read": 0.5,
+     "context_over_200k": {
+      "cache_read": 1,
+      "input": 4,
+      "output": 12
+     },
+     "input": 2,
+     "output": 6,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "input": 4,
+       "output": 12,
+       "tier": {
+        "size": 200000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 500000,
+     "output": 500000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "kimi-k2.5": {
+    "cost": {
+     "cache_read": 0.1,
+     "input": 0.6,
+     "output": 3
+    },
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "kimi-k2.6": {
+    "cost": {
+     "cache_read": 0.16,
+     "input": 0.95,
+     "output": 4
+    },
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "kimi-k2.7-code": {
+    "cost": {
+     "cache_read": 0.19,
+     "input": 0.95,
+     "output": 4
+    },
+    "limit": {
+     "context": 262144,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "kimi-k3.1-pro": {
+    "cost": {
+     "cache_read": 0.23,
+     "input": 2.3,
+     "output": 11.5
+    },
+    "limit": {
+     "context": 1048576,
+     "output": 262144
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "llama-3.3-70b-instruct": {
+    "cost": {
+     "input": 0.71,
+     "output": 0.71
+    },
+    "limit": {
+     "context": 128000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "llama-4-maverick-17b-128e-instruct-fp8": {
+    "cost": {
+     "input": 0.25,
+     "output": 1
+    },
+    "limit": {
+     "context": 1000000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "llama-4-scout-17b-16e-instruct": {
+    "cost": {
+     "input": 0.2,
+     "output": 0.78
+    },
+    "limit": {
+     "context": 128000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "ministral-3b": {
+    "cost": {
+     "input": 0.04,
+     "output": 0.04
+    },
+    "limit": {
+     "context": 128000,
+     "output": 8192
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "mistral-medium-2505": {
+    "cost": {
+     "input": 0.4,
+     "output": 2
+    },
+    "limit": {
+     "context": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "mistral-small-2503": {
+    "cost": {
+     "input": 0.1,
+     "output": 0.3
+    },
+    "limit": {
+     "context": 128000,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "model-router": {
+    "cost": {
+     "input": 0.14,
+     "output": 0
+    },
+    "limit": {
+     "context": 200000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "phi-4": {
+    "cost": {
+     "input": 0.125,
+     "output": 0.5
+    },
+    "limit": {
+     "context": 16384,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "phi-4-mini": {
+    "cost": {
+     "input": 0.075,
+     "output": 0.3
+    },
+    "limit": {
+     "context": 131072,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "phi-4-mini-reasoning": {
+    "cost": {
+     "input": 0.075,
+     "output": 0.3
+    },
+    "limit": {
+     "context": 128000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "phi-4-multimodal": {
+    "cost": {
+     "input": 0.08,
+     "input_audio": 4,
+     "output": 0.32
+    },
+    "limit": {
+     "context": 131072,
+     "output": 4096
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "audio"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "phi-4-reasoning": {
+    "cost": {
+     "input": 0.125,
+     "output": 0.5
+    },
+    "limit": {
+     "context": 32768,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": []
+   },
+   "text-embedding-3-large": {
+    "cost": {
+     "input": 0.13,
+     "output": 0
+    },
+    "limit": {
+     "context": 8192,
+     "output": 3072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "text-embedding-3-small": {
+    "cost": {
+     "input": 0.02,
+     "output": 0
+    },
+    "limit": {
+     "context": 8192,
+     "output": 1536
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "text-embedding-ada-002": {
+    "cost": {
+     "input": 0.1,
+     "output": 0
+    },
+    "limit": {
+     "context": 8192,
+     "output": 1536
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   }
+  }
+ },
+ "openai": {
+  "models": {
+   "gpt-4.1": {
+    "cost": {
+     "cache_read": 0.5,
+     "input": 2,
+     "output": 8
+    },
+    "limit": {
+     "context": 1047576,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4.1-mini": {
+    "cost": {
+     "cache_read": 0.1,
+     "input": 0.4,
+     "output": 1.6
+    },
+    "limit": {
+     "context": 1047576,
+     "output": 32768
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4o": {
+    "cost": {
+     "cache_read": 1.25,
+     "input": 2.5,
+     "output": 10
+    },
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4o-2024-08-06": {
+    "cost": {
+     "cache_read": 1.25,
+     "input": 2.5,
+     "output": 10
+    },
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4o-2024-11-20": {
+    "cost": {
+     "cache_read": 1.25,
+     "input": 2.5,
+     "output": 10
+    },
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-4o-mini": {
+    "cost": {
+     "cache_read": 0.075,
+     "input": 0.15,
+     "output": 0.6
+    },
+    "limit": {
+     "context": 128000,
+     "output": 16384
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "gpt-5": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "minimal",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-mini": {
+    "cost": {
+     "cache_read": 0.025,
+     "input": 0.25,
+     "output": 2
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "minimal",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-nano": {
+    "cost": {
+     "cache_read": 0.005,
+     "input": 0.05,
+     "output": 0.4
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "minimal",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5-pro": {
+    "cost": {
+     "input": 15,
+     "output": 120
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 272000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5.1": {
+    "cost": {
+     "cache_read": 0.125,
+     "input": 1.25,
+     "output": 10
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "gpt-5.2": {
+    "cost": {
+     "cache_read": 0.175,
+     "input": 1.75,
+     "output": 14
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.2-pro": {
+    "cost": {
+     "input": 21,
+     "output": 168
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.3-codex": {
+    "cost": {
+     "cache_read": 0.175,
+     "input": 1.75,
+     "output": 14
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4": {
+    "cost": {
+     "cache_read": 0.25,
+     "context_over_200k": {
+      "cache_read": 0.5,
+      "input": 5,
+      "output": 22.5
+     },
+     "input": 2.5,
+     "output": 15,
+     "tiers": [
+      {
+       "cache_read": 0.5,
+       "input": 5,
+       "output": 22.5,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4-mini": {
+    "cost": {
+     "cache_read": 0.075,
+     "input": 0.75,
+     "output": 4.5
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4-nano": {
+    "cost": {
+     "cache_read": 0.02,
+     "input": 0.2,
+     "output": 1.25
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.4-pro": {
+    "cost": {
+     "context_over_200k": {
+      "input": 60,
+      "output": 270
+     },
+     "input": 30,
+     "output": 180,
+     "tiers": [
+      {
+       "input": 60,
+       "output": 270,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.5": {
+    "cost": {
+     "cache_read": 0.5,
+     "context_over_200k": {
+      "cache_read": 1,
+      "input": 10,
+      "output": 45
+     },
+     "input": 5,
+     "output": 30,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "input": 10,
+       "output": 45,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.5-pro": {
+    "cost": {
+     "context_over_200k": {
+      "input": 60,
+      "output": 270
+     },
+     "input": 30,
+     "output": 180,
+     "tiers": [
+      {
+       "input": 60,
+       "output": 270,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "medium",
+       "high",
+       "xhigh"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "context_over_200k": {
+      "cache_read": 1,
+      "cache_write": 12.5,
+      "input": 10,
+      "output": 45
+     },
+     "input": 5,
+     "output": 30,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "cache_write": 12.5,
+       "input": 10,
+       "output": 45,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6-luna": {
+    "cost": {
+     "cache_read": 0.02,
+     "cache_write": 0.25,
+     "context_over_200k": {
+      "cache_read": 0.04,
+      "cache_write": 0.5,
+      "input": 0.4,
+      "output": 1.8
+     },
+     "input": 0.2,
+     "output": 1.2,
+     "tiers": [
+      {
+       "cache_read": 0.04,
+       "cache_write": 0.5,
+       "input": 0.4,
+       "output": 1.8,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6-sol": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "context_over_200k": {
+      "cache_read": 1,
+      "cache_write": 12.5,
+      "input": 10,
+      "output": 45
+     },
+     "input": 5,
+     "output": 30,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "cache_write": 12.5,
+       "input": 10,
+       "output": 45,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-5.6-terra": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.4,
+      "cache_write": 5,
+      "input": 4,
+      "output": 18
+     },
+     "input": 2,
+     "output": 12,
+     "tiers": [
+      {
+       "cache_read": 0.4,
+       "cache_write": 5,
+       "input": 4,
+       "output": 18,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-astra": {
+    "cost": {
+     "cache_read": 1,
+     "cache_write": 12.5,
+     "context_over_200k": {
+      "cache_read": 2,
+      "cache_write": 25,
+      "input": 20,
+      "output": 75
+     },
+     "input": 10,
+     "output": 50,
+     "tiers": [
+      {
+       "cache_read": 2,
+       "cache_write": 25,
+       "input": 20,
+       "output": 75,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-astra-healthcare": {
+    "cost": {
+     "cache_read": 1,
+     "context_over_200k": {
+      "cache_read": 2,
+      "input": 20,
+      "output": 75
+     },
+     "input": 10,
+     "output": 50,
+     "tiers": [
+      {
+       "cache_read": 2,
+       "input": 20,
+       "output": 75,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-luna": {
+    "cost": {
+     "cache_read": 0.01,
+     "cache_write": 0.125,
+     "context_over_200k": {
+      "cache_read": 0.02,
+      "cache_write": 0.25,
+      "input": 0.2,
+      "output": 0.75
+     },
+     "input": 0.1,
+     "output": 0.5,
+     "tiers": [
+      {
+       "cache_read": 0.02,
+       "cache_write": 0.25,
+       "input": 0.2,
+       "output": 0.75,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6-sol": {
+    "cost": {
+     "cache_read": 0.2,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.4,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.4,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.1-sol": {
+    "cost": {
+     "cache_read": 0.1,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.2,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.1-sol-healthcare": {
+    "cost": {
+     "cache_read": 0.1,
+     "context_over_200k": {
+      "cache_read": 0.2,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.2,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.1-terra": {
+    "cost": {
+     "cache_read": 0.05,
+     "cache_write": 1.25,
+     "context_over_200k": {
+      "cache_read": 0.1,
+      "cache_write": 2.5,
+      "input": 2,
+      "output": 7.5
+     },
+     "input": 1,
+     "output": 5,
+     "tiers": [
+      {
+       "cache_read": 0.1,
+       "cache_write": 2.5,
+       "input": 2,
+       "output": 7.5,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.2-astra": {
+    "cost": {
+     "cache_read": 0.4,
+     "cache_write": 10,
+     "context_over_200k": {
+      "cache_read": 0.8,
+      "cache_write": 20,
+      "input": 16,
+      "output": 60
+     },
+     "input": 8,
+     "output": 40,
+     "tiers": [
+      {
+       "cache_read": 0.8,
+       "cache_write": 20,
+       "input": 16,
+       "output": 60,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.2-astra-healthcare": {
+    "cost": {
+     "cache_read": 0.4,
+     "cache_write": 10,
+     "context_over_200k": {
+      "cache_read": 0.8,
+      "cache_write": 20,
+      "input": 16,
+      "output": 60
+     },
+     "input": 8,
+     "output": 40,
+     "tiers": [
+      {
+       "cache_read": 0.8,
+       "cache_write": 20,
+       "input": 16,
+       "output": 60,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.2-sol": {
+    "cost": {
+     "cache_read": 0.1,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.2,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-6.2-sol-healthcare": {
+    "cost": {
+     "cache_read": 0.1,
+     "cache_write": 2.5,
+     "context_over_200k": {
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "input": 4,
+      "output": 15
+     },
+     "input": 2,
+     "output": 10,
+     "tiers": [
+      {
+       "cache_read": 0.2,
+       "cache_write": 5,
+       "input": 4,
+       "output": 15,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-daybreak-blue-latest": {
+    "cost": {
+     "cache_read": 0.5,
+     "cache_write": 6.25,
+     "context_over_200k": {
+      "cache_read": 1,
+      "cache_write": 12.5,
+      "input": 10,
+      "output": 45
+     },
+     "input": 5,
+     "output": 30,
+     "tiers": [
+      {
+       "cache_read": 1,
+       "cache_write": 12.5,
+       "input": 10,
+       "output": 45,
+       "tier": {
+        "size": 272000,
+        "type": "context"
+       }
+      }
+     ]
+    },
+    "limit": {
+     "context": 1050000,
+     "input": 922000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-daybreak-red-latest": {
+    "cost": {
+     "cache_read": 1.25,
+     "cache_write": 15.625,
+     "input": 12.5,
+     "output": 75
+    },
+    "limit": {
+     "context": 400000,
+     "input": 272000,
+     "output": 128000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "none",
+       "low",
+       "medium",
+       "high",
+       "xhigh",
+       "max"
+      ]
+     }
+    ]
+   },
+   "gpt-image-2": {
+    "limit": {
+     "context": 0,
+     "input": 0,
+     "output": 0
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "image"
+     ]
+    },
+    "reasoning": false
+   },
+   "o3": {
+    "cost": {
+     "cache_read": 0.5,
+     "input": 2,
+     "output": 8
+    },
+    "limit": {
+     "context": 200000,
+     "output": 100000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "o3-pro": {
+    "cost": {
+     "input": 20,
+     "output": 80
+    },
+    "limit": {
+     "context": 200000,
+     "output": 100000
+    },
+    "modalities": {
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": true,
+    "reasoning_options": [
+     {
+      "type": "effort",
+      "values": [
+       "low",
+       "medium",
+       "high"
+      ]
+     }
+    ]
+   },
+   "text-embedding-3-large": {
+    "cost": {
+     "input": 0.13,
+     "output": 0
+    },
+    "limit": {
+     "context": 8191,
+     "output": 3072
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "text-embedding-3-small": {
+    "cost": {
+     "input": 0.02,
+     "output": 0
+    },
+    "limit": {
+     "context": 8191,
+     "output": 1536
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   },
+   "text-embedding-ada-002": {
+    "cost": {
+     "input": 0.1,
+     "output": 0
+    },
+    "limit": {
+     "context": 8192,
+     "output": 1536
+    },
+    "modalities": {
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ]
+    },
+    "reasoning": false
+   }
+  }
+ }
+}

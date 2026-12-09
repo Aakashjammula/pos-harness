@@ -12,8 +12,9 @@ from pos import models
 @pytest.fixture
 def stale_cache(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """A cached catalogue older than its TTL, and a network that never answers."""
+    monkeypatch.delenv("POS_MODELS_OFFLINE", raising=False)
     path = tmp_path / "models.json"
-    path.write_text(json.dumps({"openai": {"models": {}}}), encoding="utf-8")
+    path.write_text(json.dumps(models.snapshot()), encoding="utf-8")
     old = time.time() - models.CACHE_TTL_SECONDS - 60
     os.utime(path, (old, old))
     monkeypatch.setattr(models, "CACHE_PATH", path)
@@ -30,7 +31,7 @@ def stale_cache(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
 def test_a_failed_fetch_is_not_retried_on_every_lookup(stale_cache):
     for _ in range(4):
-        assert models.catalogue() == {"openai": {"models": {}}}
+        assert models.catalogue() == models.snapshot()
     assert len(stale_cache) == 1
 
 

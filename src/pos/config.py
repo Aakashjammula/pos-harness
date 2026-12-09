@@ -142,7 +142,24 @@ def split_model(spec: str) -> tuple[str, str]:
 # nowhere else, so an unset POS_MODEL would fail with a 404 for a name the
 # user never typed. With an OpenAI key the list can be discovered instead
 # (see app.list_models), and Azure is told to set it.
-MODEL_NAME = os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYMENT") or ""
+def _parse_entry(entry: str) -> tuple[str, str | None]:
+    """One model as written in .env: "spec" or "spec=catalogue model".
+
+    An Azure deployment is named by whoever created it, so `prod-chat`
+    tells the catalogue nothing. `prod-chat=gpt-5` says which model it
+    runs, for its price and context window; the name before `=` is still
+    what is called and shown.
+
+    Returns:
+        The spec, and the model to look it up as (None when not given).
+    """
+    spec, separator, model = entry.partition("=")
+    spec, model = spec.strip(), model.strip()
+    return spec, (model or None) if separator else None
+
+
+_MODEL_ENTRY = _parse_entry(os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYMENT") or "")
+MODEL_NAME = _MODEL_ENTRY[0]
 
 # A model for chat titles, e.g. a small cheap one. Empty (the default) means
 # titles come from the first message with no model call -- a title request on
@@ -169,9 +186,20 @@ ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1") + tuple(
 # Models offered in the UI's picker, each optionally prefixed with its
 # provider ("openai:gpt-5"). Azure cannot list deployments with an API key
 # alone, so they are named here; leave it unset for just the one above.
-MODEL_SPECS = [m.strip() for m in os.environ.get("POS_MODELS", "").split(",") if m.strip()] or (
-    [MODEL_NAME] if MODEL_NAME else []
-)
+_MODEL_ENTRIES = [_parse_entry(m) for m in os.environ.get("POS_MODELS", "").split(",") if m.strip()]
+MODEL_SPECS = [spec for spec, _ in _MODEL_ENTRIES if spec] or ([MODEL_NAME] if MODEL_NAME else [])
+
+# Deployment -> the catalogue model it runs, from the `name=model` entries
+# above, keyed by (provider, name).
+MODEL_ALIASES: dict[tuple[str, str], str] = {
+    split_model(spec): model for spec, model in [_MODEL_ENTRY, *_MODEL_ENTRIES] if spec and model
+}
+
+
+def catalogue_name(provider: str, name: str) -> str:
+    """The name to look `name` up by in the model catalogue: the model a
+    `deployment=model` entry in POS_MODEL/POS_MODELS gives, else itself."""
+    return MODEL_ALIASES.get((provider, name), name)
 
 # Overrides. Everything below is looked up per model (see models.py); these
 # only exist for a deployment the catalogue doesn't know, or a rate that has

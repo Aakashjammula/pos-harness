@@ -111,6 +111,7 @@ def build_trace(
     # so summing a turn's rounds first billed a 5-round turn of small
     # prompts as if it were one huge prompt.
     turn_cost = 0.0
+    unpriced = 0  # rounds whose model has no known price
     # Prices are per provider, so they follow the configured spec, not the
     # model id the reply reported -- the same model costs differently on
     # Azure and on OpenAI.
@@ -139,13 +140,18 @@ def build_trace(
         reasoning_tokens += out_details.get("reasoning") or 0
         round_reported = "cache_read" in details
         cache_reported = cache_reported or round_reported
-        turn_cost += pricing.cost_usd(
+        round_cost = pricing.call_cost(
             spec,
             round_input,
             usage.get("output_tokens") or 0,
             details.get("cache_read") or 0,
             details.get("cache_creation") or 0,
+            reported=msg.response_metadata.get("model_name"),
         )
+        if round_cost is None:
+            unpriced += 1
+        else:
+            turn_cost += round_cost
 
         # How much bigger this round's prompt was than the last one's. On the
         # first round there is nothing to compare against: its input is the
@@ -230,7 +236,10 @@ def build_trace(
             "cache_creation": cache_creation,
             "reasoning_tokens": reasoning_tokens,
             "context_tokens": context_tokens,
-            "cost_usd": turn_cost,
+            # None when no round could be priced; `cost_known` is False when
+            # any couldn't -- the UI says "unknown" or "partial", not $0.
+            "cost_usd": None if ai_messages and unpriced == len(ai_messages) else turn_cost,
+            "cost_known": unpriced == 0,
             "cache_reported": cache_reported,
             # The rounds' generating time, summed: tok/s for the whole turn
             # without the tool runs between rounds. None when no round was timed.

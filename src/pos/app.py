@@ -65,6 +65,7 @@ from pos import files
 from pos import folders
 from pos import http_headers
 from pos import mcp
+from pos import meter as meter_mod
 from pos import models as models_mod
 from pos import pricing
 from pos import prompt
@@ -404,27 +405,31 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
     Args:
         usage: The turn's usage, as built by trace.build_trace.
         title_usage: `usage_metadata` from the title call.
-        spec: The model as configured, for pricing the extra tokens.
+        spec: The title model (POS_TITLE_MODEL), whose rates price the
+            extra tokens -- not the chat's model's.
 
     Returns:
-        A new usage dict. `context_tokens` is left alone -- titling is a
-        separate conversation and does not make this thread any bigger.
+        A new usage dict, with the call under `breakdown["title"]`.
+        `context_tokens` is left alone -- titling is a separate
+        conversation and does not make this thread any bigger.
     """
-    details = title_usage.get("input_token_details") or {}
-    extra_in = title_usage.get("input_tokens") or 0
-    extra_out = title_usage.get("output_tokens") or 0
-    read = details.get("cache_read") or 0
-    written = details.get("cache_creation") or 0
+    call = meter_mod.priced(meter_mod.TITLE, spec, title_usage, title_usage.get("model_name"))
 
     merged = dict(usage)
-    merged["input_tokens"] = usage.get("input_tokens", 0) + extra_in
-    merged["output_tokens"] = usage.get("output_tokens", 0) + extra_out
+    merged["input_tokens"] = (usage.get("input_tokens") or 0) + call.input_tokens
+    merged["output_tokens"] = (usage.get("output_tokens") or 0) + call.output_tokens
     merged["total_tokens"] = merged["input_tokens"] + merged["output_tokens"]
-    merged["cache_read"] = usage.get("cache_read", 0) + read
-    merged["cache_creation"] = usage.get("cache_creation", 0) + written
-    merged["cost_usd"] = usage.get("cost_usd", 0.0) + pricing.cost_usd(
-        spec, extra_in, extra_out, read, written
-    )
+    merged["cache_read"] = (usage.get("cache_read") or 0) + call.cache_read
+    merged["cache_creation"] = (usage.get("cache_creation") or 0) + call.cache_creation
+    turn_known = usage.get("cost_known", True) and usage.get("cost_usd") is not None
+    if call.cost_usd is None:
+        merged["cost_known"] = False
+    else:
+        merged["cost_usd"] = (usage.get("cost_usd") or 0.0) + call.cost_usd
+        merged["cost_known"] = turn_known
+    breakdown = dict(usage.get("breakdown") or {})
+    breakdown[meter_mod.TITLE] = meter_mod.summarize([call])["breakdown"][meter_mod.TITLE]
+    merged["breakdown"] = breakdown
     return merged
 
 
@@ -535,32 +540,53 @@ class Unattended:
     token_limit: int | None = None
     used_tokens: int = 0
     over_limit: bool = False
+    # What those calls cost -- the same calls the chat's turns record (see
+    # meter.py), stopped and failed ones included. `cost_known` is False
+    # once any call had no known price.
+    cost_usd: float = 0.0
+    cost_known: bool = True
+    # Called after each model call, so the run's row is up to date even if
+    # pos stops before the run ends (the daily limit counts it).
+    on_usage: Any = None
 
 
-class _LimitHandler(BaseCallbackHandler):
-    """Counts each model call's tokens for an unattended run, and asks the
-    run to stop once its limit is reached (_StopHandler does the stopping:
-    no new model call or tool starts after that)."""
+def _limit_listener(unattended: Unattended, stop: threading.Event):
+    """Counts each model call for an unattended run, and asks the run to
+    stop once its limit is reached (_StopHandler does the stopping: no new
+    model call or tool starts after that)."""
 
-    def __init__(self, unattended: Unattended, stop: threading.Event) -> None:
-        self.unattended = unattended
-        self.stop = stop
-
-    def on_llm_end(self, response: Any, **_kwargs: Any) -> None:
-        used = 0
-        for generations in getattr(response, "generations", None) or []:
-            for gen in generations:
-                usage = getattr(getattr(gen, "message", None), "usage_metadata", None) or {}
-                used += (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
-        if not used:
-            # Some providers report on the result instead of the message.
-            usage = (getattr(response, "llm_output", None) or {}).get("token_usage") or {}
-            used = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
-        u = self.unattended
-        u.used_tokens += used
+    def on_call(call: meter_mod.Call) -> None:
+        u = unattended
+        u.used_tokens += call.tokens
+        if call.cost_usd is None:
+            u.cost_known = False
+        else:
+            u.cost_usd += call.cost_usd
         if u.token_limit is not None and u.used_tokens >= u.token_limit:
             u.over_limit = True
-            self.stop.set()
+            stop.set()
+        if u.on_usage is not None:
+            u.on_usage(u)
+
+    return on_call
+
+
+def _metered(usage: dict, measured: dict) -> dict:
+    """A turn's usage with the meter's totals in place of the trace's.
+
+    The trace only sees replies that reached the chat; the meter sees every
+    call (compaction, retries, stopped rounds). Its totals win; the trace's
+    rounds, context size and cache flags stay as they are. A meter that saw
+    nothing (no call started) leaves the trace's figures alone.
+    """
+    if not measured.get("calls"):
+        return usage
+    out = dict(usage)
+    for key in ("input_tokens", "output_tokens", "total_tokens", "cache_read", "cache_creation",
+                "reasoning_tokens", "cost_usd", "cost_known", "estimated", "breakdown"):
+        out[key] = measured[key]
+    out["calls"] = measured["calls"]
+    return out
 
 
 def _turn_event(conn: Any, thread_id: str, turn_id: int) -> dict:
@@ -889,14 +915,17 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 snapshot = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
             except snapshots.SnapshotError as e:
                 logger.warning("No snapshot for %s: %s", thread_id, e)
+        # Every model call of the run, priced -- the turn's tokens and cost.
+        meter = meter_mod.UsageMeter(
+            model_spec, on_call=_limit_listener(unattended, stop) if unattended is not None else None
+        )
         try:
             stream = agent.stream_events(
                 agent_input,
                 version="v3",
-                config={**run_cfg, "callbacks": [
-                    _StopHandler(stop),
-                    *([_LimitHandler(unattended, stop)] if unattended is not None else []),
-                ]},
+                # The meter after the stop handler: a call that handler
+                # refuses to start never started (see UsageMeter).
+                config={**run_cfg, "callbacks": [_StopHandler(stop), meter]},
             )
         except Exception as e:  # noqa: BLE001 -- reported as an error event
             yield _sse("error", {"message": errors.explain(e, model_spec)})
@@ -942,6 +971,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
 
         async def save_turn() -> dict:
             await run.worker
+            # A call the run was torn down in the middle of is still billed.
+            meter.finish()
             # A failed run is still stored, as an "error" reply: the branch
             # must move past it to the checkpoints it did write (a tool it
             # ran after an approval), or the next message would start from
@@ -978,6 +1009,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 model_spec=model_spec,
                 timings=out.get("timings"),
             )
+            payload["usage"] = _metered(payload["usage"], meter.summary())
             payload["text"] = out["text"]
             # How long the browser waited for the first word, and for all
             # of it. On a local model the first number shows whether the
@@ -1088,7 +1120,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # sit one call below the provider's on every new chat.
             merged = None
             if title_usage:
-                merged = _add_title_usage(payload["usage"], title_usage, body.model or config.MODEL_NAME)
+                merged = _add_title_usage(payload["usage"], title_usage, config.TITLE_MODEL)
                 conn.execute(
                     "UPDATE turns SET usage_json = ? WHERE id = (SELECT MAX(id) FROM turns WHERE thread_id = ?)",
                     (json.dumps(merged), thread_id),
@@ -1402,8 +1434,9 @@ def recreate_session_folder(session_id: str):
 
 @app.get("/usage")
 def get_usage(range: str = "all"):  # noqa: A002 -- matches the query param's name
-    """Aggregated usage stats for the settings dashboard."""
-    return usage.summary(range)
+    """Aggregated usage stats for the settings dashboard, and where the
+    prices behind its costs came from (models.source)."""
+    return {**usage.summary(range), "prices": models_mod.source()}
 
 
 @app.delete("/usage/deleted")
@@ -1512,6 +1545,9 @@ def list_models():
             "thinking": list(info.thinking),
             "thinking_default": info.thinking_default,
             "known": plan.known,
+            # The catalogue entry it is priced as, when .env maps it
+            # (`prod-chat=gpt-5` in POS_MODELS).
+            "priced_as": config.catalogue_name(provider, name) if provider != "lmstudio" else name,
             "rates": {
                 "short": dataclasses.asdict(plan.short),
                 "long": dataclasses.asdict(plan.long),
@@ -1537,6 +1573,7 @@ def list_models():
         "models": out,
         # None when the app is usable; a sentence naming what to set otherwise.
         "config_error": config.CONFIG_ERROR or missing_model or listing_error,
+        "prices": models_mod.source(),
     }
 
 
