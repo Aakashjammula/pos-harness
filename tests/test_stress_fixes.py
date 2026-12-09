@@ -233,3 +233,9 @@ def test_unparsable_tool_calls_are_retried():
             return self
 
     assert mw.wrap_model_call(Request(), lambda r: next(replies)).result[0].text == "fixed"
+
+
+def test_prompt_says_tmp_is_kept_only_when_sandboxed():
+    assert "kept between commands" in prompt.system_prompt(network=False)
+    unsandboxed = prompt.system_prompt(network=True, sandboxed=False)
+    assert "kept between commands" not in unsandboxed and "There is no `/mnt`, `/tmp`" in unsandboxed
