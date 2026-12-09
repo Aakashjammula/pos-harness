@@ -26,12 +26,12 @@ from langchain.agents.middleware import (
     ClearToolUsesEdit,
     ContextEditingMiddleware,
     HumanInTheLoopMiddleware,
-    SummarizationMiddleware,
 )
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from pydantic import BaseModel, create_model
 
+from pos import compaction
 from pos import config
 from pos import mcp
 from pos import pricing
@@ -213,10 +213,7 @@ TOOL_RESULT_TOKEN_LIMIT = 6000
 # Below this window (a 4B model loaded at 32K, say) everything is tighter.
 SMALL_WINDOW = 64_000
 SMALL_TOOL_RESULT_TOKEN_LIMIT = 2000  # about 8,000 characters
-# Summarize the chat when its messages reach this share of the model's
-# context window, keeping about this much of the most recent history as is.
-SUMMARIZE_AT = 0.65
-SMALL_SUMMARIZE_AT = 0.5
+# Compacting a long chat (thresholds and why): see compaction.py.
 # Before that, old tool results (file reads, pages, command output) are
 # blanked in what is sent -- the model has already used them. At most in
 # rare batches of a fifth of the window, so the cached prefix stays the
@@ -231,12 +228,6 @@ _CLEARED = "[Old tool result cleared to save context. Run the tool again if you 
 # future chats (AGENTS.md), which always ask (guards.is_autorun_path).
 NEEDS_APPROVAL = ("execute", "delete")
 WATCHED_WRITES = ("write_file", "edit_file")
-KEEP_AFTER_SUMMARY = 0.25
-# The summary request goes to the same model, so what it is asked to read
-# must fit its window with room left for the instructions and the summary.
-SUMMARY_INPUT = 0.5
-# Of that, at most this share for the original request.
-SUMMARY_TASK_SHARE = 0.25
 SHELL_OUTPUT_LIMIT = 30_000
 
 
@@ -419,11 +410,6 @@ def _result_token_limit(context_window: int | None) -> int:
     return TOOL_RESULT_TOKEN_LIMIT
 
 
-def _summarize_at(context_window: int) -> float:
-    """A small window is summarized sooner: its fixed prompt is a bigger share."""
-    return SMALL_SUMMARIZE_AT if context_window < SMALL_WINDOW else SUMMARIZE_AT
-
-
 def _shell_limit(context_window: int | None) -> int:
     """Characters of shell output to keep: less on a small window, where one
     `find /` would otherwise crowd out the conversation."""
@@ -481,51 +467,6 @@ class NetworkHintMiddleware(AgentMiddleware):
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         return self._add(request, await handler(request))
-
-
-def _cut(message: Any, tokens: int, *, keep_end: bool) -> Any:
-    """A copy of `message` cut to about `tokens` (4 characters each)."""
-    text = message.text if not isinstance(message.content, str) else message.content
-    chars = max(tokens, 0) * 4
-    if len(text) <= chars:
-        return message
-    cut = "[...earlier part cut...]\n" + text[len(text) - chars :] if keep_end else text[:chars] + "\n[...rest cut...]"
-    return message.model_copy(update={"content": cut})
-
-
-class TaskKeepingSummarization(SummarizationMiddleware):
-    """Summarizes what fits, always starting from the user's request.
-
-    langchain trims the messages to summarize to the last
-    `trim_tokens_to_summarize` tokens and then drops everything before the
-    first human message. An agent task has a single human message -- the
-    request, at the very start -- so once a task outgrows the budget
-    nothing was left, and the summary became "Previous conversation was
-    too long to summarize.": the model lost its task and went in circles.
-    Here the request (or the previous summary, which stands for it) is
-    always kept, followed by as many of the latest messages as fit.
-    """
-
-    def _trim_messages_for_summary(self, messages: list[Any]) -> list[Any]:
-        budget = self.trim_tokens_to_summarize
-        if budget is None or not messages or self.token_counter(messages) <= budget:
-            return messages
-        first = next((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), None)
-        head: list[Any] = []
-        if first is not None:
-            head = [_cut(messages[first], int(budget * SUMMARY_TASK_SHARE), keep_end=False)]
-        left = budget - (self.token_counter(head) if head else 0)
-        tail: list[Any] = []
-        rest = messages[first + 1 :] if first is not None else messages
-        for message in reversed(rest):
-            cost = self.token_counter([message])
-            if cost > left:
-                if not tail:  # one huge message: keep its end
-                    tail.append(_cut(message, left, keep_end=True))
-                break
-            tail.append(message)
-            left -= cost
-        return head + tail[::-1]
 
 
 class EmptyReplyMiddleware(AgentMiddleware):
@@ -1124,6 +1065,9 @@ def build_agent(
     if not allow_browser:
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) != BROWSER_SERVER]
     extra_tools = list(extra_tools or [])
+    # The file tools' view: the folder, plus the chat's own scratch space
+    # (saved long results, the compacted transcript).
+    files_backend = _FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH)
     middleware = [
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
@@ -1135,7 +1079,7 @@ def build_agent(
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
         _FilesystemMiddleware(
-            backend=_FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH),
+            backend=files_backend,
             tool_token_limit_before_evict=_result_token_limit(window),
             custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,
             tools=PLAN_FS_TOOLS if permission_mode == "plan" else None,
@@ -1167,17 +1111,10 @@ def build_agent(
         )
     )
     # Long chats would otherwise grow until the model's window overflows and
-    # every request fails. Near the limit, older messages are replaced by a
-    # summary (one extra model call, and one cache miss, each time).
+    # every request fails. Near the limit, the older part of the chat is
+    # replaced by a note in what is sent (the chat keeps every message).
     if window:
-        middleware.append(
-            TaskKeepingSummarization(
-                model,
-                trigger=("tokens", int(window * _summarize_at(window))),
-                keep=("tokens", int(window * KEEP_AFTER_SUMMARY)),
-                trim_tokens_to_summarize=int(window * SUMMARY_INPUT),
-            )
-        )
+        middleware.append(compaction.CompactionMiddleware(window, backend=files_backend))
         # Old tool results go first, in what is sent only (the chat keeps
         # them): rarely, and in batches, so the cached prefix holds between.
         middleware.append(

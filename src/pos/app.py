@@ -57,6 +57,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from pos import agent as agent_mod
+from pos import compaction
 from pos import config
 from pos import branches
 from pos import db
@@ -273,6 +274,13 @@ def _stream_turn(
             continue
 
         message = item
+        # The assistant's own rounds only. Other nodes' messages (a
+        # middleware's state update, such as a summary it inserted) are
+        # not the assistant talking and must not join the reply.
+        if getattr(message, "node", None) not in (None, "model"):
+            for _ in message:  # drained, so the stream moves on
+                pass
+            continue
         out["round"] = ""
         # When this round's first and last pieces arrived -- thinking, text
         # or tool-call arguments, all of them output tokens. The time between
@@ -980,6 +988,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 model_spec=model_spec,
                 timings=out.get("timings"),
             )
+            # The compaction note requests (compaction.py): model calls that
+            # leave no AIMessage in the thread, so build_trace can't see them.
+            if note_usage := compaction.usage_since(state.values, after.values):
+                payload["usage"] = _add_title_usage(payload["usage"], note_usage, model_spec)
+                payload["usage"]["compaction"] = note_usage
             payload["text"] = out["text"]
             # How long the browser waited for the first word, and for all
             # of it. On a local model the first number shows whether the
