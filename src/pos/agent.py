@@ -12,6 +12,7 @@ import copy
 import hashlib
 import os
 import re
+import shlex
 import threading
 from pathlib import Path
 from typing import Any
@@ -480,6 +481,101 @@ class NetworkHintMiddleware(AgentMiddleware):
             return result
         hint = _network_hint(str(result.content), shell_has_network(), shell_network_limit())
         return result.model_copy(update={"content": f"{result.content}{hint}"}) if hint else result
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._add(request, handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._add(request, await handler(request))
+
+
+# A shell command that failed.
+_SHELL_FAILED = re.compile(r"Exit code: [1-9]|Command failed with exit code [1-9]")
+# The file tools' `/` taken to the shell: `cd /`, `git -C /`, and paths
+# like `/logs/a.txt` that name the open folder's own entries.
+_CD_ROOT = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s+/(?=$|[\s;&|)])")
+_DASH_C_ROOT = re.compile(r"\s-C\s+/(?=$|[\s;&|)])")
+_ABS_TOP = re.compile(r"(?:^|[\s'\"=:(<>])/([A-Za-z0-9_.][A-Za-z0-9_.-]*)")
+_SHELL_PATH_HINT = (
+    "\n\n[pos] In the shell, `/` is the machine's root, not the open folder (only the file tools call "
+    "the folder `/`). Commands already start in the open folder, {root}: use relative paths "
+    "(`ls logs`, `git status`), not `cd /`, `-C /` or `/name`."
+)
+
+
+def _uses_virtual_root(command: str, root: Path) -> bool:
+    """Whether a shell command used the file tools' `/` for the open folder."""
+    if _CD_ROOT.search(command) or _DASH_C_ROOT.search(command):
+        return True
+    for name in _ABS_TOP.findall(command):
+        if name not in (".", "..") and (root / name).exists() and not Path("/" + name).exists():
+            return True
+    return False
+
+
+# read_file's own messages, which assume a model knows what to do next.
+_JQ_SUGGESTION = re.compile(r"execute\(command='jq \. (/[^']*)'\)")
+_JQ_EXAMPLE = re.compile(r"For example, if this is JSON, use execute\(command='jq \. [^']*'\) to pretty-print it with line breaks\.")
+_NOT_FOUND = re.compile(r"^Error: File '(.*)' not found$")
+
+
+def _binary_note(path: str, real: Path) -> str:
+    """What read_file says about a file it can't show as text."""
+    rel = shlex.quote(path.lstrip("/"))
+    try:
+        with real.open("rb") as f:
+            head = f.read(4)
+    except OSError:
+        head = b""
+    if head.startswith(b"\x1f\x8b"):
+        return f"Error: {path} is a gzip-compressed (binary) file. Read it via execute, e.g. `zcat {rel} | head -50`."
+    if head.startswith(b"PK\x03\x04"):
+        return (f"Error: {path} is a zip-based binary file (.xlsx, .docx, .pptx, .zip...), not text. "
+                f"Use the matching skill, or execute (e.g. `unzip -l {rel}`).")
+    return f"Error: {path} is a binary file, not text. Inspect it via execute (e.g. `file {rel}`, `xxd {rel} | head`)."
+
+
+class PathHintMiddleware(AgentMiddleware):
+    """Explains the file tools' `/` where small models trip over it.
+
+    The file tools call the open folder `/`; the shell uses real paths.
+    Models ran `cd /`, `git -C /` and `cat /logs/a.txt` and failed (26
+    such calls in one stress run, 22 failed), so a failed command that did
+    that gets a note with the folder's real path. read_file's own messages
+    are fixed up too: its "too long" note suggested `jq . /file` (a path
+    the shell can't use), and a directory or a binary file got "not found"
+    or a UTF-8 decoding error instead of what to do.
+    """
+
+    def __init__(self, root_dir: str) -> None:
+        super().__init__()
+        self.root = Path(root_dir).resolve()
+
+    def _read_note(self, path: str, content: str) -> str:
+        real = self.root / path.lstrip("/")
+        if path.startswith(_SCRATCH):
+            # Saved in the chat, not on disk: no command can reach it.
+            content = _JQ_EXAMPLE.sub("Read it in parts with read_file's offset and limit.", content)
+        else:
+            content = _JQ_SUGGESTION.sub(lambda m: f"execute(command='jq . {shlex.quote(m[1].lstrip('/'))}')", content)
+        if _NOT_FOUND.match(content.strip()) and path and real.is_dir():
+            return f"Error: {path} is a folder, not a file. List it with ls (path='{path}') or glob."
+        if "codec can't decode" in content and real.is_file():
+            return _binary_note(path, real)
+        return content
+
+    def _add(self, request: Any, result: Any) -> Any:
+        if not isinstance(result, ToolMessage) or not isinstance(result.content, str):
+            return result
+        name, args = request.tool_call.get("name"), request.tool_call.get("args") or {}
+        content = result.content
+        if name == "execute":
+            command = str(args.get("command") or "")
+            if _SHELL_FAILED.search(content) and _uses_virtual_root(command, self.root):
+                content += _SHELL_PATH_HINT.format(root=self.root.as_posix())
+        elif name == "read_file":
+            content = self._read_note(str(args.get("file_path") or ""), content)
+        return result if content == result.content else result.model_copy(update={"content": content})
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         return self._add(request, handler(request))
@@ -1151,6 +1247,7 @@ def build_agent(
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder),
         NetworkHintMiddleware(),
+        PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
         _FilesystemMiddleware(

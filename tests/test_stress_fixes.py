@@ -1,0 +1,83 @@
+"""Fixes from the hard stress runs on small local models (2026-12-08/09)."""
+
+from __future__ import annotations
+
+import gzip
+from types import SimpleNamespace
+
+from langchain_core.messages import ToolMessage
+
+from pos import agent, prompt
+
+
+def _req(tool, **args):
+    return SimpleNamespace(tool_call={"name": tool, "args": args, "id": "c1"})
+
+
+def _out(text):
+    return lambda request: ToolMessage(content=text, tool_call_id="c1")
+
+
+FAILED = "[stderr] cd: /logs: No such file or directory\n\nExit code: 1"
+
+
+# -- 9: the file tools' `/` used in the shell --------------------------------------
+
+
+def test_failed_command_using_the_virtual_root_gets_the_real_path(tmp_path):
+    (tmp_path / "logs").mkdir()
+    mw = agent.PathHintMiddleware(str(tmp_path))
+    for command in ("cd / && ls", "git -C / status", "cat /logs/app.log", "wc -l '/logs/a.txt'"):
+        out = mw.wrap_tool_call(_req("execute", command=command), _out(FAILED)).content
+        assert "[pos]" in out and tmp_path.as_posix() in out, command
+
+
+def test_no_path_hint_on_success_or_real_paths(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "tmp").mkdir()
+    mw = agent.PathHintMiddleware(str(tmp_path))
+    ok = "fine\n[Command succeeded with exit code 0]"
+    assert mw.wrap_tool_call(_req("execute", command="cat /logs/x"), _out(ok)).content == ok
+    # /tmp and /usr exist on the machine: a real path, not the folder's.
+    for command in ("ls /tmp/x", "/usr/bin/false", "python3 -m pytest", "cd logs"):
+        assert "[pos]" not in mw.wrap_tool_call(_req("execute", command=command), _out(FAILED)).content
+
+
+def test_prompt_says_the_shell_has_no_virtual_root():
+    text = prompt.system_prompt(network=False)
+    assert "`cd /`" in text and "git -C /" in text
+
+
+def test_read_file_truncation_suggests_a_path_the_shell_can_use(tmp_path):
+    mw = agent.PathHintMiddleware(str(tmp_path))
+    msg = ("[Output was truncated due to size limits. For example, if this is JSON, use "
+           "execute(command='jq . /big_tasks.json') to pretty-print it with line breaks.]")
+    out = mw.wrap_tool_call(_req("read_file", file_path="/big_tasks.json"), _out(msg)).content
+    assert "jq . big_tasks.json" in out and "jq . /big" not in out
+    scratch = msg.replace("/big_tasks.json", "/.pos/large_tool_results/x")
+    out = mw.wrap_tool_call(_req("read_file", file_path="/.pos/large_tool_results/x"), _out(scratch)).content
+    assert "jq" not in out and "offset and limit" in out
+
+
+# -- 17: read_file on folders and binary files -------------------------------------
+
+
+def test_read_file_on_a_folder_says_so(tmp_path):
+    (tmp_path / "tests").mkdir()
+    mw = agent.PathHintMiddleware(str(tmp_path))
+    out = mw.wrap_tool_call(_req("read_file", file_path="/tests"), _out("Error: File '/tests' not found")).content
+    assert "is a folder" in out and "ls" in out
+    missing = "Error: File '/nope' not found"
+    assert mw.wrap_tool_call(_req("read_file", file_path="/nope"), _out(missing)).content == missing
+
+
+def test_read_file_on_binary_files_says_what_to_use(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "a.log.gz").write_bytes(gzip.compress(b"hello"))
+    (tmp_path / "report.xlsx").write_bytes(b"PK\x03\x04rest")
+    mw = agent.PathHintMiddleware(str(tmp_path))
+    err = "Error: Error reading file '{}': 'utf-8' codec can't decode byte 0x8b in position 1: invalid start byte"
+    out = mw.wrap_tool_call(_req("read_file", file_path="/logs/a.log.gz"), _out(err.format("/logs/a.log.gz"))).content
+    assert "gzip" in out and "zcat logs/a.log.gz" in out
+    out = mw.wrap_tool_call(_req("read_file", file_path="/report.xlsx"), _out(err.format("/report.xlsx"))).content
+    assert "zip-based" in out and "skill" in out
