@@ -520,8 +520,7 @@ class Unattended:
     """How a turn runs with nobody watching: a scheduled task (schedules.py).
 
     Attributes:
-        mode: The permission mode, kept for every resume -- unlike a chat,
-            whose resume falls back to manual (see run_turn).
+        mode: The permission mode, kept for every resume.
         allow_browser: Whether the browser connector's tools are offered.
         decisions: The answers to the approval the last run stopped at, one
             per waiting call, each {"type": "approve"} or {"type": "reject",
