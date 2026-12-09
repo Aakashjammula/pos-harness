@@ -369,9 +369,13 @@ def _is_empty(response: Any) -> bool:
 _NETWORK_ERROR = re.compile(
     r"could not resolve host|temporary failure in name resolution|name or service not known|"
     r"failed to lookup address|network is unreachable|failed to fetch|"
-    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN",
+    r"failed to establish a new connection|getaddrinfo",
     re.I,
 )
+# Node's DNS error codes, as whole upper-case words: case-blind, ENOTFOUND
+# also matched "ModuleNotFoundError" and "FileNotFoundError", so a wrong path
+# was blamed on the network.
+_NETWORK_CODE = re.compile(r"\b(?:ENOTFOUND|EAI_AGAIN)\b")
 # The sandbox proxy refusing a host (local/packages levels). Other failures
 # there -- a refused port on the sandbox's own localhost -- get no hint.
 _PROXY_REFUSAL = re.compile(
@@ -409,7 +413,8 @@ def _network_hint(output: str, network: bool, limited: str = "") -> str:
         return ""
     if limited:
         return _LIMITED_HINT.format(reach=limited) if _PROXY_REFUSAL.search(output or "") else ""
-    return _NETWORK_HINT if _NETWORK_ERROR.search(output or "") else ""
+    output = output or ""
+    return _NETWORK_HINT if _NETWORK_ERROR.search(output) or _NETWORK_CODE.search(output) else ""
 
 
 def _result_token_limit(context_window: int | None) -> int:
