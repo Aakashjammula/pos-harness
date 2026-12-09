@@ -129,3 +129,48 @@ def test_file_tools_tmp_is_the_shells_unless_the_folder_has_one(tmp_path, monkey
     monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(False, "no bwrap"))
     (project / "tmp").rmdir()
     assert agent._tmp_route(str(project), tmp) == {}
+
+
+# -- 12: every round's usage survives a summary mid-turn ------------------------------
+
+
+def test_rounds_summarized_away_mid_turn_stay_in_the_trace():
+    import threading
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from pos import app as app_mod
+
+    def ai(i, calls=True):
+        tool_calls = [{"name": "ls", "args": {}, "id": f"c{i}"}] if calls else []
+        return AIMessage("", id=f"a{i}", tool_calls=tool_calls,
+                         usage_metadata={"input_tokens": 100 * i, "output_tokens": 10, "total_tokens": 100 * i + 10})
+
+    def tool(i):
+        return ToolMessage(content="r", tool_call_id=f"c{i}")
+
+    old = [HumanMessage("earlier", id="h0"), ai(0, calls=False)]
+    states = [
+        old + [HumanMessage("go", id="h1"), ai(1)],
+        old + [HumanMessage("go", id="h1"), ai(1), tool(1), ai(2)],
+        old + [HumanMessage("go", id="h1"), ai(1), tool(1), ai(2), tool(2)],
+        # A summary replaced everything before round 3.
+        [HumanMessage("summary", id="s"), ai(3), tool(3), ai(4, calls=False)],
+    ]
+
+    class Stream:
+        def interleave(self, *names):
+            return iter([("values", {"messages": s}) for s in states])
+
+    out = {"text": "", "round": ""}
+    list(app_mod._stream_turn(Stream(), threading.Event(), set(), out))
+    final = states[-1]
+    messages = app_mod._turn_messages(out["produced"], [m for m in final if m.id not in {"h0", "a0"}], old)
+    rounds = agent_trace_rounds(messages)
+    assert [r["input_tokens"] for r in rounds] == [100, 200, 300, 400]
+
+
+def agent_trace_rounds(messages):
+    from pos import trace
+
+    return trace.build_trace(messages, reasoning_effort="", model_spec="lmstudio:x")["usage"]["rounds"]

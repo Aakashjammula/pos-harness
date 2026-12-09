@@ -261,6 +261,12 @@ def _stream_turn(
             out["stopped"] = "yes"
             return
         if projection == "values":
+            # Every round as it reaches the state, for the trace: a summary
+            # later in the turn drops the early ones from the state.
+            produced = out.setdefault("produced", {})
+            for message in item.get("messages") or []:
+                if isinstance(message, (AIMessage, ToolMessage)) and (key := _message_key(message)):
+                    produced[key] = message
             # The whole state each time, so dedupe by call id.
             for message in item.get("messages") or []:
                 if not isinstance(message, ToolMessage) or message.tool_call_id in seen_results:
@@ -323,6 +329,24 @@ def _stream_turn(
             if call_id and call_id not in seen_calls:
                 seen_calls.add(call_id)
                 yield _sse("activity", {"id": call_id, "tool": call.get("name"), "args": call.get("args") or {}})
+
+
+def _message_key(message: Any) -> tuple[str, str] | None:
+    """A message's identity across state updates (a tool result may have no id)."""
+    if isinstance(message, ToolMessage):
+        return ("tool", message.tool_call_id) if message.tool_call_id else None
+    return ("msg", message.id) if message.id else None
+
+
+def _turn_messages(produced: dict | None, kept: list[Any], prior: list[Any]) -> list[Any]:
+    """This turn's messages for its trace: those still in the state (`kept`,
+    which wins for any message changed since it streamed), after any that a
+    summary took out of it mid-turn -- else their rounds' usage was lost (13
+    rounds stored for ~170 tool calls)."""
+    prior_keys = {_message_key(m) for m in prior}
+    kept_keys = {_message_key(m) for m in kept}
+    lost = [m for key, m in (produced or {}).items() if key not in prior_keys and key not in kept_keys]
+    return lost + kept
 
 
 def _sse(event: str, data: dict) -> str:
@@ -985,7 +1009,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # By id, not position: summarization replaces earlier messages,
             # so the list can be shorter than before this turn.
             payload = trace_mod.build_trace(
-                [m for m in after.values.get("messages", []) if m.id not in prior_ids],
+                _turn_messages(
+                    out.get("produced"),
+                    [m for m in after.values.get("messages", []) if m.id not in prior_ids],
+                    prior_messages,
+                ),
                 reasoning_effort=body.reasoning_effort.lower(),
                 model_spec=model_spec,
                 timings=out.get("timings"),
