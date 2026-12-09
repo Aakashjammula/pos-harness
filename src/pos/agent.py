@@ -163,8 +163,9 @@ _WINDOWS_ENV_ALLOWLIST = (
 
 def sandbox_read_only_dirs() -> list[str]:
     """Folders the agent's shell may read but not change: skills (built-in
-    and yours), the global memory, and pos's Python for skill scripts."""
-    return [str(d) for d in (*skill_dirs(), MEMORY_DIR) if d.is_dir()] + skill_runtime_dirs()
+    and yours) and pos's Python for skill scripts. Not the global memory:
+    it is in the prompt already, and nothing a command runs needs it."""
+    return [str(d) for d in skill_dirs() if d.is_dir()] + skill_runtime_dirs()
 
 
 def skill_runtime_dirs() -> list[str]:

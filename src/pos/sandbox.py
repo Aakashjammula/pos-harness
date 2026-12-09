@@ -7,8 +7,9 @@ Inside the sandbox a command sees:
 
 - the system read-only, and the open folder read-write -- nothing else
   writable;
-- the home folder hidden, except toolchain folders (read-only) so `uv`,
-  `node`, `cargo` and friends still run;
+- the home folder (all of /home) hidden, except toolchain folders
+  (read-only) so `uv`, `node`, `cargo` and friends still run, and pos's
+  skills and Python, read-only, so a skill's scripts run;
 - `.env` files and other secrets in the folder blanked out, the folder's
   git hooks and config read-only, and pos's own data folder hidden;
 - its own process list, so other processes' environments can't be read;
@@ -392,9 +393,11 @@ def bwrap_args(
     if Path("/var/run").is_dir() and not Path("/var/run").is_symlink():
         args += ["--tmpfs", "/var/run"]
     # Hide the home folder (keys, browser profiles, other projects) unless
-    # the open folder *is* home or home is "/".
+    # the open folder *is* home or home is "/". Under /home, all of /home:
+    # other users' folders and whatever else lives there (shared projects,
+    # docker data) are no business of a command either.
     if home not in (Path("/"), root):
-        args += ["--tmpfs", str(home)]
+        args += ["--tmpfs", str(home.parent if home.parent == Path("/home") else home)]
         for sub in _HOME_TOOLCHAINS:
             path = home / sub
             if path.is_dir():

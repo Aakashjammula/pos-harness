@@ -556,3 +556,62 @@ def test_writable_folder_is_writable_but_its_git_hooks_are_not(tmp_path):
     _run(tmp_path, "strict", f"echo x > {w}/made; echo evil > {w}/.git/hooks/pre-commit; true", write=[str(w)])
     assert (w / "made").read_text().strip() == "x"
     assert not (w / ".git" / "hooks" / "pre-commit").exists()
+
+
+# --- what a command can read --------------------------------------------------
+
+
+@pytest.fixture
+def home_project():
+    """A project inside the real home folder, beside a file it must not read.
+
+    In the real home on purpose: under /tmp (tmp_path) the sandbox's own
+    /tmp would hide the neighbour anyway and prove nothing.
+    """
+    import subprocess
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir=Path.home(), prefix=".pos-sandbox-test-") as base:
+        base_path = Path(base)
+        (base_path / "neighbour.txt").write_text("NOT-YOURS\n")
+        project = base_path / "proj"
+        project.mkdir()
+        (project / "test_ok.py").write_text("def test_ok():\n    assert 1 + 1 == 2\n")
+        subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+        yield project
+
+
+@needs_bwrap
+@pytest.mark.parametrize("level", ["strict", "local", "packages", "network"])
+def test_home_outside_the_folder_is_not_readable(home_project, level):
+    neighbour = home_project.parent / "neighbour.txt"
+    backend = SandboxedShellBackend(root_dir=str(home_project), env={"PATH": os.environ["PATH"]}, level=level)
+    out = backend.execute(f"cat {neighbour}").output
+    assert "NOT-YOURS" not in out and "No such file" in out, out
+    # The folder's parents exist only as the way to it.
+    assert backend.execute(f"ls -A {home_project.parent}").output.split() == ["proj"]
+    if Path.home().parent == Path("/home"):
+        assert backend.execute("ls -A /home").output.split() == [Path.home().name]
+    # pos's global memory is in the prompt already; commands don't see it.
+    assert not agent.MEMORY_DIR.is_dir() or "Global agent memory" not in backend.execute(
+        f"cat {agent.MEMORY_DIR}/AGENTS.md").output
+
+
+@needs_bwrap
+def test_python_git_and_pytest_work_in_a_home_folder(home_project):
+    if shutil.which("uv") is None:
+        pytest.skip("needs uv to give the project its own environment")
+    import subprocess
+
+    # The project's own environment, as a user would have it: inside the folder.
+    made = subprocess.run(
+        "uv venv -q .venv && uv pip install -q --offline -p .venv/bin/python pytest",
+        shell=True, cwd=home_project, capture_output=True, text=True)
+    if made.returncode != 0:
+        pytest.skip(f"pytest not in uv's cache: {made.stderr[-200:]}")
+    backend = SandboxedShellBackend(root_dir=str(home_project), env={"PATH": os.environ["PATH"]}, level="strict")
+    out = backend.execute("python3 -c 'print(6 * 7)'; git add -A && git status --short; "
+                          ".venv/bin/python -m pytest -q -p no:cacheprovider 2>&1 | tail -1").output
+    assert "42" in out, out
+    assert "A  test_ok.py" in out, out
+    assert "1 passed" in out, out
