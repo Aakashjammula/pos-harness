@@ -50,3 +50,23 @@ def test_tool_calls_dont_change_the_turn_cost(tiered):
     result = ToolMessage("a.py", tool_call_id="c1")
     payload = trace.build_trace([call, result, round_(552)], reasoning_effort="low", model_spec="openai:x")
     assert payload["usage"]["cost_usd"] == pytest.approx((500 + 552) * 1.0 / 1_000_000)
+
+
+def test_unreported_reasoning_tokens_are_estimated(tiered, monkeypatch):
+    """13: llama.cpp sends the thinking but reasoning_tokens 0; count it instead."""
+    monkeypatch.setattr(trace, "_count_text", lambda text: len(text.split()))
+    thought = AIMessage(
+        content=[{"type": "reasoning", "reasoning": "one two three four"}, {"type": "text", "text": "hi"}],
+        usage_metadata={"input_tokens": 10, "output_tokens": 50, "total_tokens": 60},
+    )
+    reported = AIMessage(
+        content=[{"type": "reasoning", "reasoning": "a b"}],
+        usage_metadata={"input_tokens": 10, "output_tokens": 9, "total_tokens": 19,
+                        "output_token_details": {"reasoning": 7}},
+    )
+    usage = trace.build_trace([thought, reported], reasoning_effort="", model_spec="lmstudio:x")["usage"]
+    assert [r["reasoning_tokens"] for r in usage["rounds"]] == [4, 7]
+    assert [r["reasoning_estimated"] for r in usage["rounds"]] == [True, False]
+    assert usage["reasoning_tokens"] == 11 and usage["reasoning_estimated"] is True
+    plain = trace.build_trace([round_(5)], reasoning_effort="", model_spec="lmstudio:x")["usage"]
+    assert plain["reasoning_tokens"] == 0 and plain["reasoning_estimated"] is False
