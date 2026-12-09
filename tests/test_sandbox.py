@@ -167,7 +167,7 @@ def test_read_only_folders_stay_read_only_inside_the_open_folder(folder):
     assert (memory / "AGENTS.md").read_text() == "be nice\n"
 
 
-def test_the_agent_mounts_global_memory_read_only(monkeypatch, tmp_path):
+def test_the_agent_does_not_mount_global_memory(monkeypatch, tmp_path):
     from langgraph.checkpoint.memory import InMemorySaver
 
     from pos import agent, config
@@ -183,8 +183,7 @@ def test_the_agent_mounts_global_memory_read_only(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "build_model", lambda *a, **k: object())
     with __import__("contextlib").suppress(Exception):
         agent.build_agent(InMemorySaver(), str(tmp_path), "lmstudio:x")
-    if agent.MEMORY_DIR.is_dir():
-        assert str(agent.MEMORY_DIR) in seen["read_only"]
+    assert str(agent.MEMORY_DIR) not in seen["read_only"]
 
 
 def test_skill_libraries_are_importable_in_the_sandbox(tmp_path):

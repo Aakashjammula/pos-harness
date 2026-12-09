@@ -149,10 +149,48 @@ MODEL_NAME = os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYM
 # the chat's own local model would take over its cache.
 TITLE_MODEL = os.environ.get("POS_TITLE_MODEL", "").strip()
 
-# Whether the agent's shell commands may use the network (pip install, curl).
-# Off by default: a command that can reach the internet can also send your
-# files somewhere. See sandbox.py.
-SHELL_NETWORK = os.environ.get("POS_SHELL_NETWORK", "").strip().lower() in ("1", "true", "yes")
+# How tightly the agent's shell commands are sandboxed (sandbox.py):
+#   strict   -- no network (the default);
+#   local    -- only this machine (localhost), through pos's proxy;
+#   packages -- package registries and localhost, through pos's proxy;
+#   network  -- full network;
+#   off      -- no sandbox; every command asks for approval.
+# A command that can reach the internet can also send your files somewhere.
+SANDBOX_LEVELS = ("strict", "local", "packages", "network", "off")
+
+
+def sandbox_level(env: Any = os.environ) -> str:
+    """POS_SANDBOX, or `network` for the older POS_SHELL_NETWORK=1.
+    A value that isn't a level falls back to `strict`, with a warning."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    raw = (env.get("POS_SANDBOX") or "").strip().lower()
+    legacy = (env.get("POS_SHELL_NETWORK") or "").strip().lower() in ("1", "true", "yes")
+    if not raw:
+        return "network" if legacy else "strict"
+    if raw not in SANDBOX_LEVELS:
+        log.warning("POS_SANDBOX=%s is not one of %s; using strict.", raw, ", ".join(SANDBOX_LEVELS))
+        raw = "strict"
+    if legacy and raw != "network":
+        log.warning("POS_SHELL_NETWORK=1 is ignored: POS_SANDBOX=%s decides the shell's network.", raw)
+    return raw
+
+
+def _csv_env(name: str) -> tuple[str, ...]:
+    return tuple(p.strip() for p in os.environ.get(name, "").split(",") if p.strip())
+
+
+SANDBOX_LEVEL = sandbox_level()
+# Whether the agent's shell commands have the full network.
+SHELL_NETWORK = SANDBOX_LEVEL == "network"
+# More hosts the `local` and `packages` levels may reach (`*.example.com` ok).
+SANDBOX_DOMAINS = _csv_env("POS_SANDBOX_DOMAINS")
+# More folders shell commands may write to (e.g. ~/.cache/uv).
+SANDBOX_WRITE = _csv_env("POS_SANDBOX_WRITE")
+# This machine's ports the `local` and `packages` levels may reach (as
+# host.pos.internal). None (unset) means LM Studio's; see sandbox.host_ports.
+SANDBOX_PORTS = os.environ.get("POS_SANDBOX_PORTS")
 
 # Refuse shell commands when they can't be sandboxed (bubblewrap missing or
 # blocked, or not Linux), instead of running them after an approval.

@@ -150,7 +150,7 @@ def test_the_user_may_write_their_own_skills_folder(content):
 def test_shell_commands_can_read_the_skills_folder(tmp_path):
     skills_dir = tmp_path / "home" / "app" / "skills"
     skills_dir.mkdir(parents=True)
-    args = sandbox.bwrap_args(str(tmp_path / "proj"), network=False, read_only=[str(skills_dir)])
+    args = sandbox.bwrap_args(str(tmp_path / "proj"), read_only=[str(skills_dir)])
     i = args.index(str(skills_dir.resolve()))
     assert args[i - 1] == "--ro-bind" and args[i + 1] == str(skills_dir.resolve())
     # After the home folder is hidden, or the hiding would cover it again.
