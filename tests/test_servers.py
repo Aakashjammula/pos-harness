@@ -63,3 +63,25 @@ def test_after_an_action_the_browser_sends_a_short_view():
     assert "call browser_snapshot for the full page" in out
     assert len(out) < browser.BRIEF_TEXT_CHARS + 500
     assert len(asyncio.run(b.snapshot())) > browser.BRIEF_TEXT_CHARS * 2
+
+
+def test_browser_type_picks_an_option_in_a_select():
+    """8: fill() refuses a <select> ("Element is not an <input>"); pick by label, then value."""
+    from pos.servers import browser
+
+    class Select:
+        options = {"Small": "sm", "Large": "lg"}
+        picked = None
+        async def evaluate(self, js): return "SELECT"
+        async def fill(self, *a, **k): raise AssertionError("Element is not an <input>")
+        async def select_option(self, label=None, value=None, timeout=None):
+            hit = self.options.get(label) if label else (value if value in self.options.values() else None)
+            if hit is None:
+                raise TimeoutError("no option")
+            self.picked = hit
+
+    sel = Select()
+    assert asyncio.run(browser.fill_or_select(sel, "Large")) and sel.picked == "lg"
+    assert asyncio.run(browser.fill_or_select(sel, "sm")) and sel.picked == "sm"
+    assert not asyncio.run(browser.fill_or_select(sel, "Huge"))
+    assert "select" in browser._SNAPSHOT_JS and "SELECT: 'combobox'" not in browser._SNAPSHOT_JS
