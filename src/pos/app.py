@@ -293,6 +293,9 @@ def _stream_turn(
             if event.get("event") == "content-block-delta":
                 last_piece = time.monotonic()
                 first_piece = first_piece or last_piece
+                # Time to the first token of any kind -- thinking and tool
+                # calls too, not just answer text (which may never come).
+                out.setdefault("first_token_at", last_piece)
             if (progress := _tool_progress(event, drafts)) is not None:
                 yield _sse("activity_progress", progress)
                 continue
@@ -301,11 +304,12 @@ def _stream_turn(
                 # A round's text after an earlier round's starts its own
                 # paragraph, as the UI shows it live; otherwise the saved
                 # reply glues them ("...`a - b`.Added ...").
+                # Streamed too, so the live text matches the saved one.
                 if piece and not out["round"] and out["text"] and not out["text"].endswith(_PARAGRAPH):
                     out["text"] += _PARAGRAPH
+                    yield _sse("token", {"text": _PARAGRAPH})
                 out["text"] += piece
                 out["round"] += piece
-                out.setdefault("first_token_at", time.monotonic())
                 yield _sse("token", {"text": piece})
             elif kind == "reasoning":
                 yield _sse("reasoning", {"text": piece})
@@ -987,9 +991,10 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 timings=out.get("timings"),
             )
             payload["text"] = out["text"]
-            # How long the browser waited for the first word, and for all
-            # of it. On a local model the first number shows whether the
-            # prompt cache was hit (~0.2 s) or the prompt re-read (seconds).
+            # How long the browser waited for the model's first token (of
+            # thinking, a tool call or text), and for all of it. On a local
+            # model the first number shows whether the prompt cache was hit
+            # (~0.2 s) or the prompt re-read (seconds).
             first = out.get("first_token_at")
             payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
             payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)

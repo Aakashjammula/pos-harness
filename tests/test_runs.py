@@ -236,3 +236,56 @@ def test_a_turn_can_be_undone(setup, monkeypatch, tmp_path):
     r = TestClient(app_mod.app).post("/sessions/t5/restore", json={"snapshot": usage["snapshot"]})
     assert r.status_code == 200
     assert (setup / "a.txt").read_text() == "before\n"
+
+
+class ToolThenText(BaseChatModel):
+    """Round 1: a tool call, at once. Round 2, 1 s later: "Looking." and
+    another call. Round 3: "Done."."""
+
+    @property
+    def _llm_type(self) -> str:
+        return "tool-then-text"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "ToolThenText":
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # pragma: no cover -- streamed
+        raise NotImplementedError
+
+    def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+        from langchain_core.messages import AIMessageChunk, ToolMessage
+        from langchain_core.outputs import ChatGenerationChunk
+
+        def call(n):
+            return AIMessageChunk(content="", tool_call_chunks=[
+                {"name": "ls", "args": '{"path": "/"}', "id": f"call{n}", "index": 0, "type": "tool_call_chunk"}])
+
+        ran = sum(isinstance(m, ToolMessage) for m in messages)
+        if ran == 0:
+            chunks = [call(1)]
+        elif ran == 1:
+            time.sleep(1.0)
+            chunks = [AIMessageChunk(content="Looking."), call(2)]
+        else:
+            chunks = [AIMessageChunk(content="Done.")]
+        for chunk in chunks:
+            yield ChatGenerationChunk(message=chunk)
+
+
+def test_ttft_counts_any_first_token_and_rounds_are_paragraphs(setup, monkeypatch):
+    """15: ttft is the first token of any kind; 16: the stream has the saved text's breaks."""
+    import json as _json
+
+    monkeypatch.setattr(config, "build_model", lambda *a, **k: ToolThenText())
+
+    async def scenario():
+        response = await app_mod.chat_stream(body(setup, "t6"))
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(scenario())
+    done = _json.loads(next(c for c in chunks if c.startswith("event: done")).split("data: ", 1)[1])
+    usage = done["usage"]
+    # The tool call came at once; the text only a second later.
+    assert usage["ttft_ms"] is not None and usage["ttft_ms"] < usage["total_ms"] - 800
+    streamed = "".join(_json.loads(c.split("data: ", 1)[1])["text"] for c in chunks if c.startswith("event: token"))
+    assert done["text"] == "Looking.\n\nDone." and streamed == done["text"]
