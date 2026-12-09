@@ -214,7 +214,11 @@ MODEL_SPECS = [m.strip() for m in os.environ.get("POS_MODELS", "").split(",") if
 # Overrides. Everything below is looked up per model (see models.py); these
 # only exist for a deployment the catalogue doesn't know, or a rate that has
 # changed before the catalogue caught up. Unset means "use the catalogue".
-CONTEXT_WINDOW_OVERRIDE = _int_env("AZURE_OPENAI_CONTEXT_WINDOW", 0) or None
+# POS_CONTEXT_WINDOW: for a model server that doesn't say (one that is
+# neither LM Studio nor llama-server). The Azure name is the older spelling.
+CONTEXT_WINDOW_OVERRIDE = (
+    _int_env("POS_CONTEXT_WINDOW", 0) or _int_env("AZURE_OPENAI_CONTEXT_WINDOW", 0) or None
+)
 LONG_CONTEXT_THRESHOLD_OVERRIDE = _int_env("AZURE_OPENAI_LONG_CONTEXT_THRESHOLD", 0) or None
 
 PRICE_SHORT_OVERRIDE = {

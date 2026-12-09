@@ -354,10 +354,26 @@ def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
 _FREE = Rates(input=0.0, cached=0.0, cache_write=0.0, output=0.0)
 
 
+# Endpoints a server answered 404 for, by (host, path), with when. Other
+# OpenAI-compatible servers (llama.cpp's llama-server) have no LM Studio
+# API, and asking on every turn filled their log with 404s. Forgotten after
+# a while, in case LM Studio is started on that port instead.
+_MISSING: dict[tuple[str, str], float] = {}
+MISSING_TTL_SECONDS = 10 * 60
+
+
 def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+    key = (host, path)
+    if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
+        raise urllib.error.HTTPError(f"{host}{path}", 404, "Not Found (remembered)", {}, None)  # type: ignore[arg-type]
     request = urllib.request.Request(f"{host}{path}", headers=_lmstudio_headers())
-    with urllib.request.urlopen(request, timeout=5) as response:
-        return json.loads(response.read())
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            _MISSING[key] = time.time()
+        raise
 
 
 def lmstudio_info(name: str) -> ModelInfo:
@@ -407,6 +423,12 @@ def lmstudio_info(name: str) -> ModelInfo:
 
     try:
         payload = _lmstudio_get(host, "/api/v0/models")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            logger.warning("Could not ask LM Studio about %s: %s", name, e)
+            return info
+        # Not LM Studio: perhaps llama.cpp's llama-server.
+        return _llama_server_info(host, info)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         logger.warning("Could not ask LM Studio about %s: %s", name, e)
         return info
@@ -417,3 +439,44 @@ def lmstudio_info(name: str) -> ModelInfo:
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),
     )
+
+
+def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
+    """What llama.cpp's llama-server says about the model it serves.
+
+    It speaks the same OpenAI API as LM Studio but has neither of its model
+    lists. `/props` gives the context it was started with (`-c`) and whether
+    a vision projector is loaded; failing that, `/v1/models` has the
+    model's trained context (`meta.n_ctx_train`). Without a window pos
+    never summarizes, never clears old tool results, and a long chat
+    overflows the server.
+    """
+    try:
+        props = _lmstudio_get(host, "/props")
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        props = {}
+    settings = props.get("default_generation_settings") or {}
+    window = settings.get("n_ctx") or props.get("n_ctx")
+    if not window:
+        try:
+            listed = _lmstudio_get(host, "/v1/models").get("data") or []
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            listed = []
+        entry = next((m for m in listed if m.get("id") == info.name), listed[0] if len(listed) == 1 else None)
+        window = ((entry or {}).get("meta") or {}).get("n_ctx_train")
+    if not props and not window:
+        if (host, "/props") not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add((host, "/props"))
+            logger.warning("%s has no LM Studio or llama-server API: %s's context window is unknown "
+                           "(set POS_CONTEXT_WINDOW).", host, info.name)
+        return info
+    template = str(props.get("chat_template") or "")
+    return dataclasses.replace(
+        info,
+        context_window=int(window) if window else None,
+        reasoning=info.reasoning or "<think>" in template or "enable_thinking" in template,
+        vision=bool((props.get("modalities") or {}).get("vision")),
+    )
+
+
+_MISSING_LOGGED: set[tuple[str, str]] = set()

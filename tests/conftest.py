@@ -123,3 +123,13 @@ def _no_personal_skills(tmp_path_factory: pytest.TempPathFactory, monkeypatch: p
     from pos import agent
 
     monkeypatch.setattr(agent, "USER_SKILLS_DIR", tmp_path_factory.mktemp("no-personal-skills") / "skills")
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_endpoints():
+    """models.py remembers endpoints that answered 404; not across tests."""
+    from pos import models
+
+    models._MISSING.clear()
+    yield
+    models._MISSING.clear()

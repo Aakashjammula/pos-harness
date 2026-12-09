@@ -97,6 +97,12 @@ only if you turned on **Require API token** in LM Studio's server settings.
 
 Local models cost $0; pos still shows token counts.
 
+**llama.cpp and other OpenAI-compatible servers** work the same way: point
+`LMSTUDIO_BASE_URL` at them (e.g. `http://localhost:8080/v1` for
+`llama-server`). pos reads the context size from llama-server's `/props`. For
+a server that doesn't report it, set `POS_CONTEXT_WINDOW=<tokens>` -- without
+it pos can't summarize long chats before they overflow the model.
+
 ### OpenAI
 
 ```env
@@ -370,6 +376,7 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | Setting | What it does |
 |---|---|
 | `POS_MODEL`, `POS_MODELS` | Default model, and extra models for the picker |
+| `POS_CONTEXT_WINDOW` | The model's context size, for a server that doesn't report it |
 | `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server; the key only if its server requires one |
 | `OPENAI_API_KEY` | OpenAI |
 | `AZURE_OPENAI_*`, `OPENAI_API_VERSION` | Azure OpenAI (plus optional prices and context window) |
