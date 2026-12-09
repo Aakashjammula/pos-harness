@@ -81,3 +81,31 @@ def test_read_file_on_binary_files_says_what_to_use(tmp_path):
     assert "gzip" in out and "zcat logs/a.log.gz" in out
     out = mw.wrap_tool_call(_req("read_file", file_path="/report.xlsx"), _out(err.format("/report.xlsx"))).content
     assert "zip-based" in out and "skill" in out
+
+
+# -- 18: the file tools can read a skill's folder, by the path the skill tool gives --
+
+
+def test_file_tools_read_skill_folders_read_only(tmp_path, monkeypatch):
+    from deepagents.backends import StateBackend
+
+    skills = tmp_path / "skills"
+    (skills / "xlsx" / "scripts").mkdir(parents=True)
+    (skills / "xlsx" / "SKILL.md").write_text("---\nname: xlsx\n---\nUse scripts/make.py\n")
+    (skills / "xlsx" / "scripts" / "make.py").write_text("print('hi')\n")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(agent, "skill_dirs", lambda: [skills])
+    backend = agent._FolderWithScratch(
+        default=agent.FilesystemBackend(root_dir=project, virtual_mode=True),
+        routes={**agent.skill_routes(), agent._SCRATCH: StateBackend()}, artifacts_root=agent._SCRATCH,
+    )
+    real = (skills / "xlsx" / "scripts" / "make.py").as_posix()
+    read = backend.read(real)
+    assert read.error is None and "print('hi')" in str(read.file_data)
+    assert "make.py" in str(backend.ls((skills / "xlsx" / "scripts").as_posix()))
+    assert "read-only" in (backend.write(f"{skills.as_posix()}/xlsx/new.py", "x").error or "")
+    assert "read-only" in (backend.edit(real, "hi", "bye").error or "")
+    assert (skills / "xlsx" / "scripts" / "make.py").read_text() == "print('hi')\n"
+    # The open folder is unaffected.
+    assert backend.write("/out.txt", "ok").error is None and (project / "out.txt").exists()

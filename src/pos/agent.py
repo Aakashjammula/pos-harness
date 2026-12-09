@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
+from deepagents.backends.protocol import DeleteResult, EditResult, WriteResult
 from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -315,6 +316,38 @@ class _FolderWithScratch(CompositeBackend):
         if path.rstrip("/") == "":
             return await self.default.als(path)
         return await super().als(path)
+
+
+class _ReadOnlyFolder(FilesystemBackend):
+    """A skill's folder for the file tools: readable, never changed.
+
+    The skill tool gives the model its folder's real path (for running its
+    scripts), and the model then reads its files with read_file -- which
+    only knew the open folder, so they were "not found". Each skill folder
+    is a route under its own real path; writes are refused, as in the shell.
+    """
+
+    def _refuse(self, path: str) -> str:
+        return f"Refused: {path} is in a skill folder, which is read-only. Write into the open folder instead."
+
+    def write(self, file_path: str, content: str) -> WriteResult:
+        return WriteResult(error=self._refuse(file_path))
+
+    def edit(self, file_path: str, *_args: Any, **_kwargs: Any) -> EditResult:
+        return EditResult(error=self._refuse(file_path))
+
+    def delete(self, file_path: str) -> DeleteResult:
+        return DeleteResult(error=self._refuse(file_path))
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[Any]:
+        raise PermissionError("skill folders are read-only")
+
+
+def skill_routes() -> dict[str, Any]:
+    """The file tools' read-only routes to the skill folders, by real path."""
+    if winshell.IS_WINDOWS:  # the file tools' paths start with `/`; a drive letter never matches
+        return {}
+    return {f"{d.resolve().as_posix().rstrip('/')}/": _ReadOnlyFolder(root_dir=d, virtual_mode=True) for d in skill_dirs()}
 
 
 class LabeledMemoryMiddleware(MemoryMiddleware):
@@ -1251,7 +1284,9 @@ def build_agent(
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
         _FilesystemMiddleware(
-            backend=_FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH),
+            backend=_FolderWithScratch(
+                default=project, routes={**skill_routes(), _SCRATCH: StateBackend()}, artifacts_root=_SCRATCH
+            ),
             tool_token_limit_before_evict=_result_token_limit(window),
             custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,
             tools=PLAN_FS_TOOLS if permission_mode == "plan" else None,
