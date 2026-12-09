@@ -27,6 +27,7 @@ is logged once.
 from __future__ import annotations
 
 import dataclasses
+import re
 import functools
 import logging
 import os
@@ -353,6 +354,8 @@ def bwrap_args(
     *,
     write: list[str] | None = None,
     proxy_dir: str | None = None,
+    tmp: str | None = None,
+    folder_writable: bool = True,
 ) -> list[str]:
     """The bubblewrap command line that confines a shell command to `folder`.
 
@@ -366,6 +369,11 @@ def bwrap_args(
         write: Further folders commands may write (POS_SANDBOX_WRITE, as
             write_dirs checked them).
         proxy_dir: The proxy's folder, for `local` and `packages`.
+        tmp: The chat's own folder to mount at /tmp, so files there last
+            from one command to the next; None for a fresh, empty /tmp.
+        folder_writable: False mounts the open folder read-only, with no
+            extra writable folders (a read-only scheduled task); /tmp stays
+            writable.
     """
     network = level == "network"
     root = Path(folder).resolve()
@@ -375,7 +383,7 @@ def bwrap_args(
         "--ro-bind", "/", "/",
         "--dev", "/dev",
         "--proc", "/proc",
-        "--tmpfs", "/tmp",
+        *(["--bind", tmp, "/tmp"] if tmp else ["--tmpfs", "/tmp"]),
         # Host sockets live here: Docker, D-Bus, ssh-agent, gpg-agent. Any of
         # them is a way out of the sandbox, network or not.
         "--tmpfs", "/run",
@@ -402,8 +410,9 @@ def bwrap_args(
             path = home / sub
             if path.is_dir():
                 args += ["--ro-bind", str(path), str(path)]
-    args += ["--bind", str(root), str(root)]
-    extra_write = [Path(w) for w in write or []]
+    bind = "--bind" if folder_writable else "--ro-bind"
+    args += [bind, str(root), str(root)]
+    extra_write = [Path(w) for w in write or []] if folder_writable else []
     for path in extra_write:
         args += ["--bind", str(path), str(path)]
     if proxy_dir:
@@ -418,14 +427,15 @@ def bwrap_args(
     if data.is_dir():
         args += ["--tmpfs", str(data)]
         if data == root or data in root.parents:
-            args += ["--bind", str(root), str(root)]
+            args += [bind, str(root), str(root)]
     # Read-only extras after the folder, so they stay read-only even when the
     # folder contains them (working on pos itself).
     for extra in read_only or []:
         path = Path(extra).resolve()
         if path.is_dir():
             args += ["--ro-bind", str(path), str(path)]
-    args += _git_protection(root)
+    if folder_writable:
+        args += _git_protection(root)
     secret_files, secret_dirs = _secrets(root)
     for secret in secret_files:
         args += ["--ro-bind", "/dev/null", str(secret)]
@@ -481,6 +491,8 @@ class SandboxedShellBackend(LocalShellBackend):
         read_only: list[str] | None = None,
         write: list[str] | None = None,
         stop: threading.Event | None = None,
+        tmp_dir: str | None = None,
+        folder_writable: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -490,6 +502,9 @@ class SandboxedShellBackend(LocalShellBackend):
         self.read_only = list(read_only or [])
         # The reply's stop switch: set, it kills the command that is running.
         self.stop = stop
+        # The chat's /tmp (see bwrap_args), and whether commands may change the folder.
+        self.tmp_dir = tmp_dir
+        self.folder_writable = folder_writable
 
     def execute(self, command: str, *, timeout: int | None = None) -> Any:
         if not command or not isinstance(command, str):
@@ -498,7 +513,8 @@ class SandboxedShellBackend(LocalShellBackend):
         if st.ok:
             proxy = proxy_for(self.level) if self.level in PROXIED else None
             args = bwrap_args(str(self.cwd), self.level, self.read_only, write=self.writable,
-                              proxy_dir=str(proxy.dir) if proxy else None)
+                              proxy_dir=str(proxy.dir) if proxy else None, tmp=self._tmp(),
+                              folder_writable=self.folder_writable)
             inner = relay_command(command) if proxy else ["/bin/sh", "-c", command]
             return self._run(shlex.join([*args, *inner]), timeout=timeout)
         if config.REQUIRE_SANDBOX:
@@ -511,6 +527,25 @@ class SandboxedShellBackend(LocalShellBackend):
         # Reached only after the user approved this exact command (the
         # approval card always asks when there is no sandbox).
         return self._run(winshell.argv(command) if winshell.IS_WINDOWS else command, timeout=timeout)
+
+    def _tmp(self) -> str | None:
+        """The chat's /tmp folder, made if need be; None (a fresh tmpfs) if it can't be."""
+        if not self.tmp_dir:
+            return None
+        tmp = Path(self.tmp_dir)
+        try:
+            tmp.mkdir(parents=True, exist_ok=True)
+            # The proxy's folder is mounted at /tmp/.pos-net: never onto
+            # something an earlier command left there.
+            net = tmp / Path(_NET_DIR).name
+            if net.is_symlink() or net.is_file():
+                net.unlink()
+            elif net.is_dir() and any(net.iterdir()):
+                shutil.rmtree(net)
+            os.utime(tmp)  # last used, for prune_tmp
+        except OSError:
+            return None
+        return str(tmp)
 
     def _run(self, args: list[str] | str, *, timeout: int | None = None) -> ExecuteResponse:
         """Runs it and reports in LocalShellBackend's output shape, so
@@ -626,3 +661,44 @@ def _replace_atomically(path: Path, content: str) -> None:
                 os.unlink(tmp)
             except OSError:
                 pass
+
+
+# -- the chats' /tmp ----------------------------------------------------------
+
+TMP_KEEP_DAYS = 7
+
+
+def tmp_root() -> Path:
+    """Where each chat's /tmp folder lives: in pos's data, hidden from commands."""
+    from pos import db
+
+    return Path(db.DB_DIR) / "shell-tmp"
+
+
+def chat_tmp(thread_id: str | None) -> Path | None:
+    """The folder mounted at /tmp for a chat's commands, or None."""
+    if not thread_id:
+        return None
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", thread_id)[:80]
+    return tmp_root() / name
+
+
+def remove_tmp(thread_id: str | None) -> None:
+    """Deletes a chat's /tmp folder (the chat was deleted)."""
+    tmp = chat_tmp(thread_id)
+    if tmp is not None:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def prune_tmp(days: int = TMP_KEEP_DAYS) -> None:
+    """Deletes the /tmp folders no command has used for `days` days."""
+    root = tmp_root()
+    if not root.is_dir():
+        return
+    cutoff = time.time() - days * 86400
+    for tmp in root.iterdir():
+        try:
+            if tmp.is_dir() and not tmp.is_symlink() and tmp.stat().st_mtime < cutoff:
+                shutil.rmtree(tmp, ignore_errors=True)
+        except OSError:
+            continue

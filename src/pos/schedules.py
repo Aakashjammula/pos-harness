@@ -14,8 +14,10 @@ notices within a minute of waking, because each tick reads the wall clock.
 Nobody watches a scheduled run, so nobody can answer an approval. Those are
 answered here (decide), by the schedule's permission:
 
-    read_only   may look, never change: every write, edit, delete, command
-                and outside connector call is refused.
+    read_only   may look, never change: every write, edit, delete and
+                outside connector call is refused. Shell commands run (tests,
+                say), with the folder mounted read-only -- refused when
+                there is no sandbox to do that.
     auto        what Auto mode runs on its own runs; what it would ask about
                 is refused.
     full        everything runs, except shell commands when there is no
@@ -312,7 +314,8 @@ def _prompt(schedule: dict, at: datetime) -> str:
     """The task, with what the model needs to know about running alone."""
     shown = when_mod.local(at, schedule["timezone"])
     rules = {
-        "read_only": "You may read files and search, but not change files or run commands: those will be refused.",
+        "read_only": "You may read files, search and run commands (the folder is read-only to them; /tmp is "
+                     "writable), but not change files: writes, edits and deletes will be refused.",
         "auto": "Risky actions (deleting folders, unsafe commands) will be refused.",
         "full": "",
     }[schedule["permission"]]

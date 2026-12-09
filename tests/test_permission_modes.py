@@ -183,3 +183,15 @@ def test_full_auto_still_asks_before_writing_files_that_run_later(monkeypatch):
     monkeypatch.setattr(agent.sandbox, "status", lambda: _NS(ok=True))
     req = _NS(tool_call={"name": "write_file", "args": {"file_path": "/.git/hooks/pre-commit", "content": "x"}})
     assert agent._must_ask(req, set(), "full", "/tmp") is True
+
+
+def test_read_only_runs_sandboxed_commands_but_asks_for_writes(monkeypatch):
+    """21: read-only schedules run commands (folder mounted read-only), never writes."""
+    from pos import sandbox
+
+    monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(True, ""))
+    assert not agent._must_ask(req("execute", command="pytest -q"), set(), "read_only")
+    assert agent._must_ask(req("write_file", file_path="/a.txt", content="x"), set(), "read_only")
+    assert agent._must_ask(req("delete", path="/a.txt"), set(), "read_only")
+    monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(False, "no bwrap"))
+    assert agent._must_ask(req("execute", command="pytest -q"), set(), "read_only")

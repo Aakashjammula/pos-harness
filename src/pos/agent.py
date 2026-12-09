@@ -343,6 +343,20 @@ class _ReadOnlyFolder(FilesystemBackend):
         raise PermissionError("skill folders are read-only")
 
 
+def _tmp_route(folder: str, tmp: Path | None) -> dict[str, Any]:
+    """The file tools' `/tmp`: the chat's shell /tmp, so a file a command
+    left there can be read -- unless the folder has its own `tmp`, which
+    stays the user's, or commands don't run in the sandbox (and so see the
+    machine's /tmp)."""
+    if tmp is None or not sandbox.status().ok or (Path(folder) / "tmp").exists():
+        return {}
+    try:
+        tmp.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return {}
+    return {"/tmp/": FilesystemBackend(root_dir=tmp, virtual_mode=True)}
+
+
 def skill_routes() -> dict[str, Any]:
     """The file tools' read-only routes to the skill folders, by real path."""
     if winshell.IS_WINDOWS:  # the file tools' paths start with `/`; a drive letter never matches
@@ -844,7 +858,9 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root
     if mode == "read_only":
         # A scheduled run that may only look: every watched call stops, and
         # the scheduler answers it (schedules.decide) -- writes included.
-        return True
+        # Except sandboxed shell commands: they run with the folder mounted
+        # read-only (build_agent), so tests and the like still work.
+        return not (tool == "execute" and sandbox.status().ok)
     if tool == "execute" and not sandbox.status().ok:
         return True
     if tool in (*WATCHED_WRITES, "delete"):
@@ -1243,12 +1259,18 @@ def build_agent(
     # commands on this machine with no isolation -- acceptable only because
     # this is a single-user local app. inherit_env stays False and we pass a
     # curated env instead, so commands get a PATH but not our API keys.
+    chat_tmp = sandbox.chat_tmp(thread_id or cache_key)
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
         max_output_bytes=_shell_limit(window),
         level=config.SANDBOX_LEVEL,
-        write=sandbox.write_dirs(),
+        # A read-only scheduled task may run commands (tests, say), but
+        # not change the folder: it is mounted read-only.
+        write=[] if permission_mode == "read_only" else sandbox.write_dirs(),
+        folder_writable=permission_mode != "read_only",
+        # Its own /tmp, kept between commands (else each starts empty).
+        tmp_dir=str(chat_tmp) if chat_tmp else None,
         # So a skill's scripts can run; the sandbox hides the home folder,
         # and the skills sit inside it. The global memory too: read-only even
         # when the open folder contains it, since every chat reads it.
@@ -1285,7 +1307,9 @@ def build_agent(
         NoImagesMiddleware(vision),
         _FilesystemMiddleware(
             backend=_FolderWithScratch(
-                default=project, routes={**skill_routes(), _SCRATCH: StateBackend()}, artifacts_root=_SCRATCH
+                default=project,
+                routes={**skill_routes(), **_tmp_route(folder, chat_tmp), _SCRATCH: StateBackend()},
+                artifacts_root=_SCRATCH,
             ),
             tool_token_limit_before_evict=_result_token_limit(window),
             custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,

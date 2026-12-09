@@ -109,3 +109,23 @@ def test_file_tools_read_skill_folders_read_only(tmp_path, monkeypatch):
     assert (skills / "xlsx" / "scripts" / "make.py").read_text() == "print('hi')\n"
     # The open folder is unaffected.
     assert backend.write("/out.txt", "ok").error is None and (project / "out.txt").exists()
+
+
+# -- 10: the file tools see the chat's shell /tmp ------------------------------------
+
+
+def test_file_tools_tmp_is_the_shells_unless_the_folder_has_one(tmp_path, monkeypatch):
+    from pos import sandbox
+
+    monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(True, ""))
+    tmp = tmp_path / "chat-tmp"
+    project = tmp_path / "project"
+    project.mkdir()
+    route = agent._tmp_route(str(project), tmp)["/tmp/"]
+    (tmp / "pytest_out.txt").write_text("3 passed")
+    assert "3 passed" in str(route.read("/pytest_out.txt").file_data)
+    (project / "tmp").mkdir()
+    assert agent._tmp_route(str(project), tmp) == {}
+    monkeypatch.setattr(sandbox, "status", lambda: sandbox.SandboxStatus(False, "no bwrap"))
+    (project / "tmp").rmdir()
+    assert agent._tmp_route(str(project), tmp) == {}

@@ -462,6 +462,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     else:
         logger.info("Shell sandbox: %s level, network: %s.", st.level, st.network)
+    # Chats' shell /tmp folders nothing has used for a week.
+    await asyncio.to_thread(sandbox.prune_tmp)
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
         app.state.checkpointer = checkpointer
         # Servers start in the background so a slow or hanging one never
@@ -1285,6 +1287,7 @@ async def delete_session(session_id: str):
             raise HTTPException(status_code=404, detail="session not found")
         await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
         await asyncio.to_thread(snapshots.delete, session_id)
+        await asyncio.to_thread(sandbox.remove_tmp, session_id)
     return {"deleted": session_id}
 
 

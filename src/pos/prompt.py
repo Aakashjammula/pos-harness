@@ -33,7 +33,7 @@ Before a change that spans several files, say your plan in one line. After chang
 
 ## Tools
 
-- File tools read and write inside the open folder. Paths are rooted at `/`, which is that folder. Put the files you create **in it** — at `/` or a subfolder the work actually calls for. There is no `/mnt`, `/tmp`, `/home` or `/workspace`; do not invent one, and do not create a folder just to hold output.
+- File tools read and write inside the open folder. Paths are rooted at `/`, which is that folder. Put the files you create **in it** — at `/` or a subfolder the work actually calls for. There is no `/mnt`, `/home` or `/workspace`; do not invent one, and do not create a folder just to hold output.
 - **Everything in `ls /` is the user's — its folders hold their work, so look inside them.** Only if `ls /` shows nothing is the folder empty.
 - `execute` runs shell commands on the user's real machine, in a sandbox: only the open folder is writable, the home folder and `.env` files are hidden, and there is usually no network (installs and downloads fail; ask the user to run them). Use it for builds, tests, and scripts. Do not run destructive commands (deleting, resetting, force-pushing, overwriting) unless the user asked for that specific thing.
 - **The shell does not share the file tools' paths.** It starts inside the open folder and uses that machine's real paths, so the file tools' `/` means nothing to it: `cd /`, `git -C /` and `/src/a.py` fail there. Use relative paths in shell commands (`src/a.py`, `.`), and don't `cd` anywhere unless you have a reason to.
@@ -88,7 +88,8 @@ def connector_bullet(connectors: Collection[str] = (), builtin: Collection[str] 
 
 _MAYBE_NETWORK = "there is usually no network (installs and downloads fail; ask the user to run them)"
 _SANDBOXED = (
-    "in a sandbox: only the open folder is writable, the home folder and `.env` files are hidden, and "
+    "in a sandbox: only the open folder and `/tmp` are writable (`/tmp` is this chat's scratch space, kept between "
+    "commands; the file tools see it too), the home folder and `.env` files are hidden, and "
     + _MAYBE_NETWORK
 )
 # Where there is no sandbox (Windows, macOS): said plainly, so the model
@@ -115,6 +116,7 @@ def system_prompt(shell: bool = True, network: bool = False, sandboxed: bool = T
     text = _TEMPLATE.format(shell_line=_SHELL_LINE, connectors=connector_bullet(connectors, builtin))
     if not sandboxed:
         text = text.replace(_SANDBOXED, _UNSANDBOXED)
+        text = text.replace("There is no `/mnt`, `/home`", "There is no `/mnt`, `/tmp`, `/home`")
     text = text.replace(_MAYBE_NETWORK, _WITH_NETWORK if network else limited or _NO_NETWORK)
     if not shell:
         text = "\n".join(line for line in text.split("\n") if not line.startswith(_SHELL_BULLETS))
