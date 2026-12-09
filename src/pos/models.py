@@ -29,6 +29,15 @@ logger = logging.getLogger(__name__)
 API_URL = "https://models.dev/api.json"
 CACHE_PATH = db.DB_DIR / "models.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60
+# How long to wait for models.dev, and how long to leave it alone after it
+# couldn't be reached. Every chat turn looks a model up several times, so
+# without the pause an unreachable models.dev (a firewall, no network)
+# cost a full timeout on each lookup -- a minute for a one-word reply.
+FETCH_TIMEOUT_SECONDS = 5
+RETRY_AFTER_SECONDS = 10 * 60
+
+# time.monotonic() before which models.dev is not tried again.
+_retry_after = 0.0
 
 # models.dev keys Azure models under "azure", but init_chat_model wants
 # "azure_openai". Anthropic and the rest are listed under their own names.
@@ -125,7 +134,7 @@ def _fetch() -> dict[str, Any] | None:
     # one naming this app.
     request = urllib.request.Request(API_URL, headers={"User-Agent": "pos-harness"})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
             return json.loads(response.read())
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         logger.warning("could not reach models.dev (%s); using the cached copy", e)
@@ -152,9 +161,14 @@ def catalogue(*, refresh: bool = False) -> dict[str, Any]:
         if cached and not refresh and age < CACHE_TTL_SECONDS:
             return cached
 
+    global _retry_after
+    if not refresh and time.monotonic() < _retry_after:
+        return cached or {}
     fresh = _fetch()
     if fresh is None:
+        _retry_after = time.monotonic() + RETRY_AFTER_SECONDS
         return cached or {}
+    _retry_after = 0.0
 
     try:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
