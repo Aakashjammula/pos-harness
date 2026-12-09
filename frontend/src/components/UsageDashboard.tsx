@@ -114,6 +114,32 @@ function Legend() {
   );
 }
 
+/**
+ * What the cost figure is: pos's estimate from list prices (Azure Cost
+ * Management or OpenAI's usage page is the bill), which list they came
+ * from and how old it is, and what it leaves out or includes.
+ */
+function CostNotes({ data }: { data: UsageSummary }) {
+  const prices = data.prices;
+  const fallback = prices && prices.source !== "download" && prices.source !== "file";
+  return (
+    <div className="grid gap-0.5 text-[11.5px] text-text-faint">
+      <div className={fallback ? "text-danger" : undefined}>
+        Prices: {prices ? prices.summary : "unknown"}. Costs are estimates; your provider's bill is the real figure.
+      </div>
+      {!!data.totals.unpriced && (
+        <div>
+          {data.totals.unpriced} message{data.totals.unpriced === 1 ? "" : "s"} used a model with no known price, left
+          out of the cost.
+        </div>
+      )}
+      {!!data.totals.compaction_cost && (
+        <div>Includes ${data.totals.compaction_cost.toFixed(4)} spent summarizing long chats (compaction).</div>
+      )}
+    </div>
+  );
+}
+
 export function UsageDashboard() {
   const [tab, setTab] = useState<"overview" | "models">("overview");
   const [range, setRange] = useState("all");
@@ -176,13 +202,17 @@ export function UsageDashboard() {
             <Tile label="Total tokens" value={formatTokens(data.totals.total)} />
             <Tile label="Active days" value={String(data.active_days)} />
             <Tile label="Peak hour" value={formatHour(data.peak_hour)} />
-            <Tile label="Total cost" value={`$${data.totals.cost.toFixed(4)}`} />
+            <Tile
+              label="Estimated cost"
+              value={`$${data.totals.cost.toFixed(4)}${data.totals.unpriced ? "+" : ""}`}
+            />
           </div>
           <Heatmap data={data.by_day} />
           <div className="text-[11.5px] text-text-faint">
             {formatTokens(data.totals.cache_read)} tokens served from cache
             {data.favorite_model ? ` · mostly ${data.favorite_model}` : ""}
           </div>
+          <CostNotes data={data} />
           {data.deleted?.turns > 0 && (
             // Deleting a chat removes the conversation, not the record of
             // what it cost -- otherwise this page would drift below the
