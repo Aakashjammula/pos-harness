@@ -753,12 +753,16 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             permission_mode = unattended.mode
         elif body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
             permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
-        elif thread_id and body.edit_of is None and await asyncio.to_thread(_pending_approval, thread_id):
-            # An approval card is waiting. The run resumes by re-checking
-            # whether that call needs asking -- under a mode switched
-            # meanwhile it might not, and the user's answer would be
-            # dropped (a rejected delete would run). Manual always asks.
-            permission_mode = "manual"
+        # An approval card is waiting. The run resumes by re-checking which
+        # of the model's calls need asking -- under a mode switched meanwhile
+        # the answer could differ, and the user's answer would be dropped (a
+        # rejected delete would run). So those calls get the same answer as
+        # before; every later call is checked under the chat's own mode. (It
+        # used to be "manual" for the whole resumed run: after one approval,
+        # every harmless command asked again.)
+        recheck = None
+        if unattended is None and thread_id and body.edit_of is None:
+            recheck = await asyncio.to_thread(_pending_calls, thread_id)
         # "Always allow in this chat", saved so it survives a restart.
         always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
         # Before the agent: its shell commands watch this too, so Stop
@@ -777,6 +781,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 thread_id=thread_id,
                 always_allow=always_allowed,
                 permission_mode=permission_mode,
+                recheck=recheck,
                 vision=model_info.vision,
                 stop=stop,
                 # A chat can set up scheduled tasks (always with a yes); a
@@ -1197,6 +1202,28 @@ def _pending_approval(session_id: str) -> dict | None:
                         "items": [{"tool": a["name"], "args": a["args"]} for a in requests],
                     }
     return None
+
+
+def _pending_calls(session_id: str) -> dict[str, bool] | None:
+    """For a chat paused at an approval: each tool call of the model's
+    message it stopped at, by id, and whether that call was one asked about
+    (matched by name and arguments, in order). None when nothing waits."""
+    pending = _pending_approval(session_id)
+    saved = _head_state(session_id) if pending else None
+    if not saved:
+        return None
+    messages = (saved.checkpoint.get("channel_values") or {}).get("messages") or []
+    last = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+    if last is None or not last.tool_calls:
+        return None
+    asked = [(i["tool"], i["args"]) for i in pending["items"]]
+    calls: dict[str, bool] = {}
+    for call in last.tool_calls:
+        key = (call.get("name"), call.get("args"))
+        calls[call.get("id") or ""] = key in asked
+        if key in asked:
+            asked.remove(key)
+    return calls
 
 
 def _pending_plan(session_id: str) -> dict | None:

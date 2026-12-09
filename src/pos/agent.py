@@ -736,6 +736,15 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root
     return True
 
 
+def _ask_or_recheck(request: Any, recheck: dict[str, bool] | None, *args: Any) -> bool:
+    """_must_ask, except for the calls a resumed approval stopped at: those
+    are asked exactly as before, whatever the mode is now."""
+    call_id = request.tool_call.get("id")
+    if recheck and call_id in recheck:
+        return recheck[call_id]
+    return _must_ask(request, *args)
+
+
 def approval_tools(mcp_read_only: dict[str, bool]) -> list[str]:
     """Every tool the approval middleware watches; `_must_ask` decides per call."""
     return [*NEEDS_APPROVAL, *WATCHED_WRITES, *_mcp_needs_approval(mcp_read_only)]
@@ -1027,6 +1036,7 @@ def build_agent(
     always_allow: set[str] | None = None,
     permission_mode: str = "manual",
     thread_id: str | None = None,
+    recheck: dict[str, bool] | None = None,
     vision: bool = True,
     stop: threading.Event | None = None,
     extra_tools: list | None = None,
@@ -1052,6 +1062,10 @@ def build_agent(
             when that is not given.
         always_allow: Tools the user said to stop asking about in this
             chat. Read on every call, so adding to it takes effect at once.
+        recheck: When resuming at an approval: the tool calls of the
+            message it stopped at, by id, each True if it was asked about.
+            They get the same answer again (so the user's decisions match
+            them); every other call is checked under `permission_mode`.
         stop: The reply's Stop switch; setting it kills the shell command
             that is running.
         extra_tools: More tools for this chat (schedule_task); any named in
@@ -1165,7 +1179,9 @@ def build_agent(
             interrupt_on={
                 tool: {
                     "allowed_decisions": ["approve", "reject"],
-                    "when": lambda req: _must_ask(req, allowed, permission_mode, folder, builtin_servers),
+                    "when": lambda req: _ask_or_recheck(
+                        req, recheck, allowed, permission_mode, folder, builtin_servers
+                    ),
                 }
                 for tool in [*approval_tools(mcp_read_only), *(t.name for t in extra_tools if t.name in ALWAYS_ASK)]
             }
