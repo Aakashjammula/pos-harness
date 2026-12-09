@@ -232,6 +232,11 @@ _CLEARED = "[Old tool result cleared to save context. Run the tool again if you 
 NEEDS_APPROVAL = ("execute", "delete")
 WATCHED_WRITES = ("write_file", "edit_file")
 KEEP_AFTER_SUMMARY = 0.25
+# The summary request goes to the same model, so what it is asked to read
+# must fit its window with room left for the instructions and the summary.
+SUMMARY_INPUT = 0.5
+# Of that, at most this share for the original request.
+SUMMARY_TASK_SHARE = 0.25
 SHELL_OUTPUT_LIMIT = 30_000
 
 
@@ -476,6 +481,51 @@ class NetworkHintMiddleware(AgentMiddleware):
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         return self._add(request, await handler(request))
+
+
+def _cut(message: Any, tokens: int, *, keep_end: bool) -> Any:
+    """A copy of `message` cut to about `tokens` (4 characters each)."""
+    text = message.text if not isinstance(message.content, str) else message.content
+    chars = max(tokens, 0) * 4
+    if len(text) <= chars:
+        return message
+    cut = "[...earlier part cut...]\n" + text[len(text) - chars :] if keep_end else text[:chars] + "\n[...rest cut...]"
+    return message.model_copy(update={"content": cut})
+
+
+class TaskKeepingSummarization(SummarizationMiddleware):
+    """Summarizes what fits, always starting from the user's request.
+
+    langchain trims the messages to summarize to the last
+    `trim_tokens_to_summarize` tokens and then drops everything before the
+    first human message. An agent task has a single human message -- the
+    request, at the very start -- so once a task outgrows the budget
+    nothing was left, and the summary became "Previous conversation was
+    too long to summarize.": the model lost its task and went in circles.
+    Here the request (or the previous summary, which stands for it) is
+    always kept, followed by as many of the latest messages as fit.
+    """
+
+    def _trim_messages_for_summary(self, messages: list[Any]) -> list[Any]:
+        budget = self.trim_tokens_to_summarize
+        if budget is None or not messages or self.token_counter(messages) <= budget:
+            return messages
+        first = next((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), None)
+        head: list[Any] = []
+        if first is not None:
+            head = [_cut(messages[first], int(budget * SUMMARY_TASK_SHARE), keep_end=False)]
+        left = budget - (self.token_counter(head) if head else 0)
+        tail: list[Any] = []
+        rest = messages[first + 1 :] if first is not None else messages
+        for message in reversed(rest):
+            cost = self.token_counter([message])
+            if cost > left:
+                if not tail:  # one huge message: keep its end
+                    tail.append(_cut(message, left, keep_end=True))
+                break
+            tail.append(message)
+            left -= cost
+        return head + tail[::-1]
 
 
 class EmptyReplyMiddleware(AgentMiddleware):
@@ -1121,10 +1171,11 @@ def build_agent(
     # summary (one extra model call, and one cache miss, each time).
     if window:
         middleware.append(
-            SummarizationMiddleware(
+            TaskKeepingSummarization(
                 model,
                 trigger=("tokens", int(window * _summarize_at(window))),
                 keep=("tokens", int(window * KEEP_AFTER_SUMMARY)),
+                trim_tokens_to_summarize=int(window * SUMMARY_INPUT),
             )
         )
         # Old tool results go first, in what is sent only (the chat keeps
