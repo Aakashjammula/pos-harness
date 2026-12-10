@@ -424,11 +424,37 @@ def _finish(run_id: int, status: str, *, error: str | None = None, cost: float |
             tokens: int | None = None, thread_id: str | None = None, read: bool = False, now: datetime) -> None:
     with db.connect() as conn:
         conn.execute(
-            "UPDATE schedule_runs SET status = ?, error = ?, cost = ?, tokens = ?, finished_at = ? WHERE id = ?",
+            # COALESCE: a run that failed outside the turn keeps the usage
+            # _record_usage wrote while it went.
+            "UPDATE schedule_runs SET status = ?, error = ?, cost = COALESCE(?, cost), tokens = COALESCE(?, tokens),"
+            " finished_at = ? WHERE id = ?",
             (status, error, cost, tokens, when_mod.iso(now), run_id),
         )
         if thread_id and read:
             conn.execute("UPDATE sessions SET unread = 0 WHERE id = ?", (thread_id,))
+
+
+def _cost_of(unattended: Any) -> float | None:
+    """A run's cost so far; None when no call of it had a known price."""
+    if not unattended.cost_known and not unattended.cost_usd:
+        return None
+    return round(unattended.cost_usd, 6)
+
+
+def _record_usage(run_id: int, unattended: Any) -> None:
+    """Writes a running run's tokens and cost so far onto its row.
+
+    After every model call: a run cut off by pos stopping keeps what it
+    used, so the daily limit (tokens_today) still counts it.
+    """
+    try:
+        with db.connect() as conn:
+            conn.execute(
+                "UPDATE schedule_runs SET tokens = ?, cost = ? WHERE id = ?",
+                (unattended.used_tokens, _cost_of(unattended), run_id),
+            )
+    except sqlite3.Error as e:
+        logger.warning("Scheduled run %s: could not record its usage so far: %s", run_id, e)
 
 
 def _email(run_id: int, schedule: dict, started: datetime, *, text: str, error: str | None) -> None:
@@ -538,8 +564,8 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
               "reasoning_effort": schedule["reasoning_effort"]}
     body = app_mod.ChatBody(message=_prompt(schedule, started), **common)
     unattended = app_mod.Unattended(mode=schedule["permission"], allow_browser=bool(schedule["allow_browser"]),
-                                    token_limit=limit)
-    cost, text, error = 0.0, "", None
+                                    token_limit=limit, on_usage=lambda u: _record_usage(run_id, u))
+    text, error = "", None
     over = (f"Stopped at the spending limit: {{used:,}} tokens used, the limit is {limit:,}"
             + (" (what was left of today's)" if limit != (schedule["token_limit"] or DEFAULT_TOKEN_LIMIT) else "") + ".")
     for _ in range(MAX_ROUNDS):
@@ -548,7 +574,6 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
             error = events["error"].get("message") or "The run failed."
             break
         done = events.get("done") or {}
-        cost += (done.get("usage") or {}).get("cost_usd") or 0.0
         text = done.get("text") or ""
         if unattended.over_limit and done.get("finish_reason") in ("stopped", "approval"):
             # Cut off by the limit (a run that finished on the very call
@@ -561,8 +586,11 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
         body = app_mod.ChatBody(resume=app_mod.ResumeBody(decision="reject"), **common)
     else:
         error = f"Stopped after {MAX_ROUNDS} refused actions in a row."
+    # Cost and tokens from every model call the run made (meter.py) --
+    # also those of a round that failed, which the old sum of each reply's
+    # cost skipped.
     _finish(
-        run_id, "failed" if error else "done", error=error, cost=round(cost, 6), tokens=unattended.used_tokens,
+        run_id, "failed" if error else "done", error=error, cost=_cost_of(unattended), tokens=unattended.used_tokens,
         thread_id=thread_id, read=not error and text.lstrip().startswith(NOTHING_NEW), now=now(),
     )
     await asyncio.to_thread(_email, run_id, schedule, started, text=text, error=error)
@@ -716,8 +744,18 @@ class Scheduler:
             await asyncio.gather(*list(self._runs), return_exceptions=True)
 
     def _recover_db(self) -> None:
-        """Runs left going by a pos that stopped are interrupted, not retried."""
+        """Runs left going by a pos that stopped are interrupted, not retried.
+
+        Their tokens count towards the daily limit: written as they went
+        (_record_usage), or else summed from the turns their chat saved.
+        """
         with db.connect() as conn:
+            conn.execute(
+                """UPDATE schedule_runs SET tokens = (
+                       SELECT SUM(json_extract(t.usage_json, '$.total_tokens')) FROM turns t
+                       WHERE t.thread_id = schedule_runs.thread_id AND t.role = 'assistant'
+                   ) WHERE status IN ('queued', 'running') AND tokens IS NULL AND thread_id IS NOT NULL"""
+            )
             conn.execute(
                 "UPDATE schedule_runs SET status = 'interrupted', finished_at = ? WHERE status IN ('queued', 'running')",
                 (when_mod.iso(self.now()),),

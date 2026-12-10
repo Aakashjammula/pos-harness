@@ -321,7 +321,7 @@ def test_note_is_not_streamed_or_saved_and_its_usage_is_counted(app_setup):
     assert final[-1].content.endswith("Go on. Do not use regex.")
     # The notes call's tokens are in the turn's usage.
     usage = done["usage"]
-    assert usage["compaction"]["calls"] == 1
+    assert usage["breakdown"]["compaction"]["calls"] == 1
     assert usage["input_tokens"] == 3000 + 9000
     assert usage["output_tokens"] == 5 + 40
     # The earlier transcript is in the chat's scratch space, not the folder.

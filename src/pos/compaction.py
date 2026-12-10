@@ -464,6 +464,13 @@ class _Plan:
         self.ai_total = 0
 
 
+
+def _note_metadata() -> dict:
+    """Tags for the note request: internal (kept out of the reply stream)
+    and "summarization", the tag langchain's own summarizer uses, which the
+    usage meter (meter.py) counts as compaction."""
+    return {**internal_call_metadata(), "lc_source": "summarization"}
+
 class CompactionMiddleware(AgentMiddleware):
     """Replaces the older part of a long chat with a note, in what is sent.
 
@@ -566,7 +573,7 @@ class CompactionMiddleware(AgentMiddleware):
         """Marks model calls made while set as internal, so they stay out
         of the reply stream (langchain's InternalCallTransformer)."""
         config = ensure_config()
-        metadata = {**(config.get("metadata") or {}), **internal_call_metadata()}
+        metadata = {**(config.get("metadata") or {}), **_note_metadata()}
         return var_child_runnable_config.set({**config, "metadata": metadata})
 
     def _notes_from(self, response: Any) -> tuple[str, dict | None]:
@@ -676,7 +683,7 @@ class CompactionMiddleware(AgentMiddleware):
         if not notes:
             try:
                 model, prompt = self._standalone(request, plan.effective)
-                notes, usage = self._notes_from(model.invoke(prompt, config={"metadata": internal_call_metadata()}))
+                notes, usage = self._notes_from(model.invoke(prompt, config={"metadata": _note_metadata()}))
                 usages += [usage] if usage is not None else []
             except Exception:  # noqa: BLE001 -- the deterministic note stands in
                 logger.warning("The fallback summarizer failed", exc_info=True)
@@ -703,7 +710,7 @@ class CompactionMiddleware(AgentMiddleware):
         if not notes:
             try:
                 model, prompt = self._standalone(request, plan.effective)
-                notes, usage = self._notes_from(await model.ainvoke(prompt, config={"metadata": internal_call_metadata()}))
+                notes, usage = self._notes_from(await model.ainvoke(prompt, config={"metadata": _note_metadata()}))
                 usages += [usage] if usage is not None else []
             except Exception:  # noqa: BLE001
                 logger.warning("The fallback summarizer failed", exc_info=True)

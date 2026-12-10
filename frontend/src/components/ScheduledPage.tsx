@@ -376,7 +376,14 @@ function History({
               <div className="flex flex-wrap items-center gap-x-2">
                 <span className="text-text">{formatWhen(r.started_at ?? r.due_at)}</span>
                 <span className={st.tone}>{st.label}</span>
-                {r.cost != null && r.cost > 0 && <span className="text-text-faint">${r.cost.toFixed(4)}</span>}
+                {r.cost != null && r.cost > 0 && (
+                  <span className="text-text-faint" title="Estimated from list prices">
+                    ~${r.cost.toFixed(4)}
+                  </span>
+                )}
+                {r.cost == null && r.tokens != null && r.tokens > 0 && r.status !== "running" && (
+                  <span className="text-text-faint">cost unknown</span>
+                )}
                 {r.tokens != null && r.tokens > 0 && <span className="text-text-faint">{formatTokens(r.tokens)} tokens</span>}
               </div>
               {r.error && <div className="mt-0.5 text-text-faint">{r.error}</div>}

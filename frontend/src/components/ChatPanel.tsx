@@ -28,6 +28,8 @@ interface ChatPanelProps {
   contextUsed?: number;
   contextWindow?: number;
   chatCostUsd?: number;
+  chatCostKnown?: boolean;
+  chatCompactionUsd?: number;
   model: string;
   models: string[]; // what the backend offers; one entry means no picker
   onModelChange: (model: string) => void;
@@ -148,6 +150,8 @@ export function ChatPanel({
   contextUsed,
   contextWindow,
   chatCostUsd,
+  chatCostKnown,
+  chatCompactionUsd,
   model,
   models,
   onModelChange,
@@ -885,7 +889,13 @@ export function ChatPanel({
                 <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
               )}
               <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
-              <ContextMeter used={contextUsed} window={contextWindow} costUsd={chatCostUsd} />
+              <ContextMeter
+                used={contextUsed}
+                window={contextWindow}
+                costUsd={chatCostUsd}
+                costKnown={chatCostKnown}
+                compactionUsd={chatCompactionUsd}
+              />
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where
                   Send was a moment ago can't cut the reply short. */}

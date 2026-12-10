@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { costKnown } from "@/lib/format";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
 import {
@@ -183,6 +184,11 @@ export default function Home() {
   const contextWindow = lastUsage?.context_window ?? undefined;
   // What this chat has cost so far, summed over its replies.
   const chatCostUsd = session.lines.reduce((sum, l) => sum + (l.usage?.cost_usd ?? 0), 0) || undefined;
+  // False when some reply had a call with no known price: the sum leaves it out.
+  const chatCostKnown = session.lines.every((l) => !l.usage || costKnown(l.usage));
+  // What summarizing this chat to fit the window cost, within that sum.
+  const chatCompactionUsd =
+    session.lines.reduce((sum, l) => sum + (l.usage?.breakdown?.compaction?.cost_usd ?? 0), 0) || undefined;
 
   const handleSendText = useCallback(
     (text: string, images?: ImageAttachment[], modelOverride?: string) =>
@@ -376,6 +382,8 @@ export default function Home() {
           contextUsed={contextUsed}
           contextWindow={contextWindow}
           chatCostUsd={chatCostUsd}
+          chatCostKnown={chatCostKnown}
+          chatCompactionUsd={chatCompactionUsd}
           model={model}
           models={models.filter((m) => !m.error).map((m) => m.name)}
           onModelChange={setModel}

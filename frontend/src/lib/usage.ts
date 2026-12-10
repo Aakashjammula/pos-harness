@@ -17,6 +17,18 @@ export interface ModelUsage {
   share: number;
 }
 
+export interface PriceSource {
+  /** "download" (models.dev, or POS_MODELS_URL), "cache" (an older
+   * download), "snapshot" (the list shipped with pos), "file"
+   * (POS_MODELS_FILE) or "none". */
+  source: string;
+  updated: string | null;
+  /** Why it isn't a fresh download, when it isn't. */
+  reason: string | null;
+  /** One line saying all of the above. */
+  summary: string;
+}
+
 export interface UsageSummary {
   range: string;
   sessions: number;
@@ -31,7 +43,13 @@ export interface UsageSummary {
     cost: number;
     cache_read: number;
     cache_creation: number;
+    /** Messages with a call whose price was unknown: `cost` leaves it out. */
+    unpriced?: number;
+    /** The part of `cost` spent summarizing long chats to fit the window. */
+    compaction_cost?: number;
   };
+  /** Where the prices behind `cost` came from. */
+  prices?: PriceSource;
   by_day: DayUsage[];
   by_model: ModelUsage[];
   /** What chats you have since deleted cost. Included in `totals` -- the
