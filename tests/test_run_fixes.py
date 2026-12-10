@@ -73,7 +73,7 @@ def test_shell_output_cap_is_smaller_for_small_windows():
 
 def test_network_hint_middleware_appends_to_failed_install(monkeypatch):
     # A sandbox with no network; unsandboxed (Windows) commands have one.
-    monkeypatch.setattr(agent, "shell_has_network", lambda: False)
+    monkeypatch.setattr(agent, "shell_has_network", lambda level=None: False)
     mw = agent.NetworkHintMiddleware()
     req = _req("execute", command="uv sync")
     out = mw.wrap_tool_call(req, lambda r: ToolMessage(content="error: Failed to fetch: https://pypi.org", tool_call_id="c1"))

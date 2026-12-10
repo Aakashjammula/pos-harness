@@ -432,18 +432,19 @@ _LIMITED_HINT = (
 )
 
 
-def shell_has_network() -> bool:
+def shell_has_network(level: str | None = None) -> bool:
     """Whether the agent's commands can reach the whole network: always when
     they run unsandboxed (Windows, macOS, no bubblewrap, POS_SANDBOX=off),
-    else only at the `network` level."""
-    return config.SHELL_NETWORK or not sandbox.status().ok
+    else only at the `network` level. `level` is the chat's own sandbox
+    level; None means pos's default (POS_SANDBOX)."""
+    return (level or config.SANDBOX_LEVEL) == "network" or not sandbox.status().ok
 
 
-def shell_network_limit() -> str:
+def shell_network_limit(level: str | None = None) -> str:
     """At the `local` and `packages` levels, what commands can reach
     ("only PyPI, ..."); empty otherwise."""
-    st = sandbox.status()
-    return st.network if st.ok and st.level in sandbox.PROXIED else ""
+    level = level or config.SANDBOX_LEVEL
+    return sandbox.network_summary(level) if sandbox.status().ok and level in sandbox.PROXIED else ""
 
 
 def _network_hint(output: str, network: bool, limited: str = "") -> str:
@@ -509,10 +510,14 @@ class NetworkHintMiddleware(AgentMiddleware):
     """Adds _NETWORK_HINT to a shell result that failed on the network, so a
     small model stops hunting for packages it can't download."""
 
+    def __init__(self, level: str | None = None):
+        super().__init__()
+        self.level = level  # the chat's sandbox level; None = POS_SANDBOX
+
     def _add(self, request: Any, result: Any) -> Any:
         if request.tool_call.get("name") != "execute" or not isinstance(result, ToolMessage):
             return result
-        hint = _network_hint(str(result.content), shell_has_network(), shell_network_limit())
+        hint = _network_hint(str(result.content), shell_has_network(self.level), shell_network_limit(self.level))
         return result.model_copy(update={"content": f"{result.content}{hint}"}) if hint else result
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
@@ -1180,6 +1185,7 @@ def build_agent(
     stop: threading.Event | None = None,
     extra_tools: list | None = None,
     allow_browser: bool = True,
+    sandbox_level: str | None = None,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -1211,6 +1217,9 @@ def build_agent(
             ALWAYS_ASK wait for approval.
         allow_browser: False leaves the browser connector's tools out (a
             scheduled task that wasn't allowed to browse).
+        sandbox_level: The chat's sandbox level (strict, local, packages
+            or network); None uses POS_SANDBOX. Applies only where the
+            sandbox works (sandbox.status().ok).
 
     Returns:
         A compiled LangGraph agent, ready to `.stream_events(...)`.
@@ -1254,11 +1263,13 @@ def build_agent(
     # this is a single-user local app. inherit_env stays False and we pass a
     # curated env instead, so commands get a PATH but not our API keys.
     chat_tmp = sandbox.chat_tmp(thread_id or cache_key)
+    # The chat's own sandbox level (picked in the composer), else POS_SANDBOX.
+    level = sandbox_level or config.SANDBOX_LEVEL
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
         max_output_bytes=_shell_limit(window),
-        level=config.SANDBOX_LEVEL,
+        level=level,
         # A read-only scheduled task may run commands (tests, say), but
         # not change the folder: it is mounted read-only.
         write=[] if permission_mode == "read_only" else sandbox.write_dirs(),
@@ -1302,7 +1313,7 @@ def build_agent(
         *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder),
-        NetworkHintMiddleware(),
+        NetworkHintMiddleware(level),
         PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
@@ -1397,8 +1408,8 @@ def build_agent(
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
         system_prompt=system_prompt(
-            shell=permission_mode != "plan", network=shell_has_network(), sandboxed=sandbox.status().ok,
-            limited=sandbox.prompt_note(sandbox.status().level),
+            shell=permission_mode != "plan", network=shell_has_network(level), sandboxed=sandbox.status().ok,
+            limited=sandbox.prompt_note(level if sandbox.status().ok else "off"),
             # The connectors this chat is offered (plan mode: read-only ones).
             connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},
             builtin=builtin_servers,

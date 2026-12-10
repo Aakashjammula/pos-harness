@@ -171,11 +171,13 @@ def connect() -> sqlite3.Connection:
 
 
 # Added after their tables first shipped: email and spending limits for
-# schedules, and which deleted turns had no known price.
+# schedules, which deleted turns had no known price, and a chat's sandbox level.
 _SCHEDULE_EXTRA = {
     "schedules": {"email_result": "INTEGER NOT NULL DEFAULT 0", "token_limit": "INTEGER"},
     "schedule_runs": {"tokens": "INTEGER", "email_status": "TEXT"},
     "usage_ledger": {"unpriced_turns": "INTEGER NOT NULL DEFAULT 0"},
+    # The sandbox level picked for a chat; NULL = pos's default (POS_SANDBOX).
+    "sessions": {"sandbox_level": "TEXT"},
 }
 
 

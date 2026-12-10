@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { stopChat, streamChat, type Approval, type PendingPlan, type Resume } from "@/lib/chatStream";
+import { stopChat, streamChat, type Approval, type PendingPlan, type Resume, type SandboxLevel } from "@/lib/chatStream";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
 import { latencyOf, type TranscriptLine, type Usage } from "@/lib/types";
@@ -23,6 +23,8 @@ interface SendOptions {
   /** Images to send with the message (vision models only). */
   images?: ImageAttachment[];
   permissionMode?: "manual" | "auto" | "full" | "plan";
+  /** The chat's sandbox level; null/undefined keeps the chat's saved one. */
+  sandboxLevel?: SandboxLevel | null;
   /** A new version of this earlier message of yours (Edit or Retry): the
    * transcript drops it and everything after, and the reply starts again. */
   editOf?: number;
@@ -164,6 +166,7 @@ export function useChatSession() {
           ...(options.editOf != null ? { edit_of: options.editOf } : {}),
           ...(images.length ? { images } : {}),
           permission_mode: options.permissionMode ?? "manual",
+          ...(options.sandboxLevel ? { sandbox_level: options.sandboxLevel } : {}),
         },
         {
           onSession: (id) => {

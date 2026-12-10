@@ -138,6 +138,10 @@ class ChatBody(BaseModel):
     # "manual": ask before every action that changes things; "auto": run them
     # and stop only for unsafe-looking ones (agent._looks_unsafe).
     permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
+    # The chat's sandbox level, picked in the composer; None keeps the
+    # chat's saved one, else POS_SANDBOX. `off` is never accepted here:
+    # turning isolation off stays a setting in pos's .env.
+    sandbox_level: Literal["strict", "local", "packages", "network"] | None = None
     # A new version of that earlier message of yours (Edit, or Retry with
     # the same text): the chat goes back to just before it (branches.py).
     edit_of: int | None = None
@@ -734,10 +738,23 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # (see titles.from_message). POS_TITLE_MODEL may refine it later.
             provisional = titles.from_message(text)
             conn.execute(
-                "INSERT INTO sessions (id, folder, title) VALUES (?, ?, ?)",
-                (thread_id, body.folder, provisional),
+                "INSERT INTO sessions (id, folder, title, sandbox_level) VALUES (?, ?, ?, ?)",
+                (thread_id, body.folder, provisional, body.sandbox_level),
             )
             conn.commit()
+        else:
+            # A chat stays in the folder it was made in: its snapshots, undo
+            # and history all point there. A message naming another folder
+            # (one picked after the chat began) is refused, never run there.
+            stored = conn.execute("SELECT folder FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+            if stored is not None and stored["folder"] and not _same_folder(stored["folder"], body.folder):
+                yield _sse("error", {"message": f"This chat belongs to another folder ({stored['folder']}). Start a new chat to work in {body.folder}."})
+                return
+            if stored is not None and body.sandbox_level:
+                conn.execute("UPDATE sessions SET sandbox_level = ? WHERE id = ?", (body.sandbox_level, thread_id))
+                conn.commit()
+        level_row = conn.execute("SELECT sandbox_level FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+        chat_level = body.sandbox_level or (level_row["sandbox_level"] if level_row else None)
         # Where in the chat's tree this run goes: after the branch on show,
         # or -- an edit or retry -- beside the message it replaces.
         head_row = branches.head(conn, thread_id)
@@ -863,6 +880,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                     else None
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
+                sandbox_level=chat_level,
                 # Only a level this model has, in its provider's words; a
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.
@@ -1326,7 +1344,7 @@ def get_session(session_id: str):
     """One session's stored turns, oldest first."""
     conn = db.connect()
     try:
-        session = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        session = conn.execute("SELECT id, sandbox_level FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         turns = []
@@ -1343,7 +1361,8 @@ def get_session(session_id: str):
             turn["usage"] = json.loads(usage_json) if usage_json else None
             turn["tool_calls"] = json.loads(tool_calls_json) if tool_calls_json else None
             turns.append(turn)
-        return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id)}
+        return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id),
+                "sandbox_level": session["sandbox_level"]}
     finally:
         conn.close()
 

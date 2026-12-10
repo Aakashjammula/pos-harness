@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { costKnown } from "@/lib/format";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
@@ -29,7 +29,7 @@ import { FeaturesDialog } from "@/components/FeaturesDialog";
 import { FolderChooser } from "@/components/FolderChooser";
 import { PlanCard } from "@/components/PlanCard";
 import { PlanPanel } from "@/components/PlanPanel";
-import type { ImageAttachment } from "@/lib/chatStream";
+import type { ImageAttachment, SandboxLevel } from "@/lib/chatStream";
 import type { PermissionMode } from "@/components/PermissionPicker";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
@@ -37,7 +37,10 @@ const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slic
 
 export default function Home() {
   const session = useChatSession();
-  const workspace = useWorkspaceFolder();
+  // A folder picked while a chat is open starts a new chat there: a chat
+  // stays in the folder it was made in (its snapshots and undo point there).
+  const onFolderPickedRef = useRef<(path: string, previous: string | null) => void>(undefined);
+  const workspace = useWorkspaceFolder((path, previous) => onFolderPickedRef.current?.(path, previous));
   // The level last picked. Shown only while the selected model has it; any
   // other model gets its own default (see `levels` below).
   const [level, setLevel] = useState("");
@@ -86,10 +89,15 @@ export default function Home() {
   const [configError, setConfigError] = useState<string | null>(null);
   // Shown when the agent's shell commands can't be sandboxed here.
   const [sandboxWarning, setSandboxWarning] = useState<string | null>(null);
+  // pos's own sandbox (POS_SANDBOX), and the level picked for this chat:
+  // null = pos's default. Each chat keeps its own (saved with the chat).
+  const [serverSandbox, setServerSandbox] = useState<{ ok: boolean; level: string }>({ ok: true, level: "strict" });
+  const [chatSandbox, setChatSandbox] = useState<SandboxLevel | null>(null);
 
   useEffect(() => {
     fetchTools()
       .then(({ sandbox }) => {
+        if (sandbox) setServerSandbox({ ok: sandbox.ok, level: sandbox.level ?? "strict" });
         if (sandbox && !sandbox.ok) {
           setSandboxWarning(
             `Shell commands are not sandboxed: ${sandbox.reason}. ` +
@@ -198,8 +206,9 @@ export default function Home() {
         model: modelOverride ?? model,
         images,
         permissionMode,
+        sandboxLevel: chatSandbox,
       }),
-    [session, workspace.folderPath, effectiveLevel, model, permissionMode]
+    [session, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // Edit and Retry: the same message settings, as a new version of that message.
@@ -210,9 +219,10 @@ export default function Home() {
         reasoningEffort: effectiveLevel,
         model,
         permissionMode,
+        sandboxLevel: chatSandbox,
         editOf: turnId,
       }),
-    [session, workspace.folderPath, effectiveLevel, model, permissionMode]
+    [session, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // The ◀ n/N ▶ arrows: the chat (and the folder) as that version left it.
@@ -237,8 +247,9 @@ export default function Home() {
   const handleSelectSession = useCallback(
     async (summary: SessionSummary) => {
       try {
-        const { turns, pending_approval, pending_plan } = await fetchSession(summary.id);
+        const { turns, pending_approval, pending_plan, sandbox_level } = await fetchSession(summary.id);
         workspace.setFolder(summary.folder);
+        setChatSandbox(sandbox_level ?? null);
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setShowScheduled(false);
         if (summary.unread) {
@@ -271,6 +282,7 @@ export default function Home() {
     (folder: string) => {
       workspace.setFolder(folder);
       session.newChat();
+      setChatSandbox(null);
       setOpenedMissing(false);
       setShowScheduled(false);
     },
@@ -296,6 +308,7 @@ export default function Home() {
         // Back to the start: no chat and no folder, as when pos first opens
         // -- the next chat picks its folder again.
         session.newChat();
+        setChatSandbox(null);
         workspace.setFolder(null);
         setOpenedMissing(false);
       }
@@ -309,11 +322,26 @@ export default function Home() {
   // one, so a chat never runs in a folder picked for another.
   const handleNewChat = useCallback(() => {
     session.newChat();
+    setChatSandbox(null);
     setOpenedMissing(false);
     setShowScheduled(false);
     workspace.setFolder(null);
     workspace.openFolder();
   }, [session, workspace]);
+
+  // Picking another folder in an open chat: a new chat in that folder, the
+  // old one left as it was (it stays under its own folder in the sidebar).
+  useEffect(() => {
+    onFolderPickedRef.current = (path, previous) => {
+      const norm = (p: string | null) => (p ?? "").replace(/[/\\]+$/, "");
+      if (session.threadId && norm(path) !== norm(previous)) {
+        session.newChat();
+        setChatSandbox(null);
+        setOpenedMissing(false);
+        setShowScheduled(false);
+      }
+    };
+  });
 
   const handleRecreateFolder = useCallback(async () => {
     const id = session.threadId;
@@ -370,6 +398,9 @@ export default function Home() {
         <ChatPanel
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
+          sandboxLevel={chatSandbox ?? serverSandbox.level}
+          sandboxAvailable={serverSandbox.ok}
+          onSandboxLevelChange={setChatSandbox}
           visionModels={models.filter((m) => !m.error && m.vision).map((m) => m.name)}
           vision={!!selected?.vision}
           lines={session.lines}
@@ -431,6 +462,7 @@ export default function Home() {
                     folder: workspace.folderPath,
                     reasoningEffort: effectiveLevel,
                     permissionMode: mode,
+                    sandboxLevel: chatSandbox,
                     model,
                     resume: answer,
                   });
@@ -444,6 +476,7 @@ export default function Home() {
                     folder: workspace.folderPath,
                     reasoningEffort: effectiveLevel,
                     permissionMode,
+                    sandboxLevel: chatSandbox,
                     model,
                     resume: { decision, always },
                   })
