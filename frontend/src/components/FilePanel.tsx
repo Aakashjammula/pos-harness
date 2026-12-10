@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { fetchFile, previewUrl } from "@/lib/files";
 import { FileTree } from "./FileTree";
+import { Markdown } from "./Markdown";
 
 // CodeMirror is browser-only and the heaviest thing in the UI, so it gets
 // its own bundle, fetched the first time a file is opened.
@@ -28,6 +29,7 @@ interface FilePanelProps {
 type Loaded = { content: string } | { error: string };
 
 const isHtml = (path: string) => /\.html?$/i.test(path);
+const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
 const baseName = (path: string) => path.split("/").pop() || path;
 
 function readWidth(): number {
@@ -41,7 +43,8 @@ function readWidth(): number {
 
 /**
  * The open folder beside the chat: a tree, and the files you open from it
- * as tabs. HTML files can also run, sandboxed, in a preview.
+ * as tabs. HTML files can also run, sandboxed, in a preview; Markdown files
+ * open rendered (diagrams included), with their source one click away.
  *
  * Rendered with `key={folder}`, so switching folders starts it afresh
  * rather than showing one folder's tabs over another's tree.
@@ -121,6 +124,25 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
 
   const current = active ? loaded[active] : undefined;
   const showPreview = active !== null && isHtml(active) && previewing[active] && previewKey !== null;
+  // Markdown opens rendered unless switched to Code.
+  const showMarkdown = active !== null && isMarkdown(active) && (previewing[active] ?? true);
+  const toggle = (path: string, on: boolean) => (
+    <div className="flex overflow-hidden rounded-md border border-border">
+      {(["Code", "Preview"] as const).map((label) => {
+        const selected = (label === "Preview") === on;
+        return (
+          <button
+            key={label}
+            type="button"
+            onClick={() => setPreviewing((p) => ({ ...p, [path]: label === "Preview" }))}
+            className={`px-2 py-0.5 ${selected ? "bg-surface-sunken text-text" : "hover:text-text"}`}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   return (
     <aside
@@ -190,23 +212,10 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
         {active && (
           <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-[11.5px] text-text-faint">
             <span className="min-w-0 flex-1 truncate font-mono">{active}</span>
+            {isMarkdown(active) && toggle(active, showMarkdown)}
             {isHtml(active) && previewKey && (
               <>
-                <div className="flex overflow-hidden rounded-md border border-border">
-                  {(["Code", "Preview"] as const).map((label) => {
-                    const on = (label === "Preview") === !!previewing[active];
-                    return (
-                      <button
-                        key={label}
-                        type="button"
-                        onClick={() => setPreviewing((p) => ({ ...p, [active]: label === "Preview" }))}
-                        className={`px-2 py-0.5 ${on ? "bg-surface-sunken text-text" : "hover:text-text"}`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
+                {toggle(active, !!previewing[active])}
                 <a
                   href={previewUrl(previewKey, active)}
                   target="_blank"
@@ -241,6 +250,10 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
           ) : "error" in current ? (
             <div role="alert" className="p-6 text-center text-[13px] text-text-faint">
               {current.error}
+            </div>
+          ) : showMarkdown ? (
+            <div className="chat-scroll h-full overflow-y-auto px-6 py-5 text-[14px] leading-relaxed">
+              <Markdown>{current.content}</Markdown>
             </div>
           ) : (
             <Suspense fallback={<div className="p-3 text-[12px] text-text-faint">Loading viewer…</div>}>
