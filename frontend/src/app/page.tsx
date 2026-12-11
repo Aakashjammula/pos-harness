@@ -339,6 +339,23 @@ export default function Home() {
     [session, model, isChatMode, workspace.folderPath, effectiveLevel, isRestricted, permissionMode, chatSandbox],
   );
 
+  const selectSeqRef = useRef(0);
+
+  // Code mode: every new chat asks for its folder. Chat mode: starts fresh immediately.
+  const handleNewChat = useCallback(() => {
+    selectSeqRef.current += 1;
+    session.newChat();
+    setChatSandbox(null);
+    setOpenedMissing(false);
+    setShowScheduled(false);
+    setShowProjectsModal(false);
+    setShowTrace(false);
+    if (!isChatMode) {
+      workspace.setFolder(null);
+      workspace.openFolder();
+    }
+  }, [session, workspace, isChatMode]);
+
   const handleSendText = useCallback(
     (
       text: string,
@@ -348,6 +365,10 @@ export default function Home() {
       threadIdOverride?: string,
     ) => {
       const trimmed = text.trim();
+      if (/^\/(clear|new)$/i.test(trimmed) && !images?.length && !attachments?.length) {
+        handleNewChat();
+        return;
+      }
       const slashMatch = /^\/(compact|init|memory|doctor|projects)(?:\s+([\s\S]*))?$/i.exec(trimmed);
       if (slashMatch && !images?.length && !attachments?.length) {
         void handleSlashCommand(slashMatch[1].toLowerCase(), slashMatch[2]);
@@ -367,7 +388,7 @@ export default function Home() {
         projectId: isChatMode ? activeProject?.id ?? null : null,
       });
     },
-    [session, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+    [session, handleNewChat, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // Edit and Retry: the same message settings, as a new version of that message.
@@ -408,19 +429,23 @@ export default function Home() {
   // open, and get stored under that one.
   const handleSelectSession = useCallback(
     async (summary: SessionSummary) => {
+      const seq = ++selectSeqRef.current;
       try {
         const { turns, pending_approval, pending_plan, sandbox_level } = await fetchSession(summary.id);
+        if (selectSeqRef.current !== seq) return;
         setAppMode(summary.folder ? "code" : "chat");
         workspace.setFolder(summary.folder);
         setChatSandbox(sandbox_level ?? null);
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setShowScheduled(false);
         setShowProjectsModal(false);
+        setShowTrace(false);
         if (summary.unread) {
           // Opening a scheduled run's chat is reading it.
           await markSessionRead(summary.id);
-          refreshSessions();
+          if (selectSeqRef.current === seq) refreshSessions();
         }
+        if (selectSeqRef.current !== seq) return;
         setOpenedMissing(Boolean(summary.folder) && !summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
@@ -444,6 +469,7 @@ export default function Home() {
 
   const handleNewChatInFolder = useCallback(
     (folder: string) => {
+      selectSeqRef.current += 1;
       setAppMode("code");
       workspace.setFolder(folder);
       session.newChat();
@@ -451,6 +477,7 @@ export default function Home() {
       setOpenedMissing(false);
       setShowScheduled(false);
       setShowProjectsModal(false);
+      setShowTrace(false);
     },
     [session, workspace, setAppMode]
   );
@@ -487,11 +514,13 @@ export default function Home() {
   const handleAppModeChange = useCallback(
     (next: AppMode) => {
       if (next === appMode) return;
+      selectSeqRef.current += 1;
       setAppMode(next);
       session.newChat();
       setOpenedMissing(false);
       setShowScheduled(false);
       setShowProjectsModal(false);
+      setShowTrace(false);
       if (next === "chat") {
         setShowFiles(false);
         setShowFeatures(false);
@@ -499,19 +528,6 @@ export default function Home() {
     },
     [appMode, setAppMode, session]
   );
-
-  // Code mode: every new chat asks for its folder. Chat mode: starts fresh immediately.
-  const handleNewChat = useCallback(() => {
-    session.newChat();
-    setChatSandbox(null);
-    setOpenedMissing(false);
-    setShowScheduled(false);
-    setShowProjectsModal(false);
-    if (!isChatMode) {
-      workspace.setFolder(null);
-      workspace.openFolder();
-    }
-  }, [session, workspace, isChatMode]);
 
   // Picking another folder in an open chat: a new chat in that folder, the
   // old one left as it was (it stays under its own folder in the sidebar).
@@ -743,7 +759,7 @@ export default function Home() {
           onBack={() => setShowSettings(false)}
         />
       )}
-      {planInPanel && !showTrace && !showSettings && (
+      {planInPanel && !showTrace && !showSettings && !showProjectsModal && !showScheduled && (
         <PlanPanel
           key={planInPanel}
           featureId={planInPanel}
@@ -753,7 +769,7 @@ export default function Home() {
           }}
         />
       )}
-      {!isChatMode && !planInPanel && showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (
+      {!isChatMode && !planInPanel && showFiles && !showTrace && !showSettings && !showProjectsModal && !showScheduled && workspace.folderPath && !readOnly && (
         <FilePanel
           key={workspace.folderPath}
           folder={workspace.folderPath}

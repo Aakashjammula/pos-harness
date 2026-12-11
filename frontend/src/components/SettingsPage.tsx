@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelInfo } from "@/lib/models";
 import {
   fetchSettings,
@@ -160,14 +160,36 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
 
   // Connectors restart after a change; poll a few times so the new state shows
   // (a sign-in finishes whenever the user completes it in the other tab).
-  const reloadSoon = () => {
-    [1500, 5000, 10000, 20000, 40000].forEach((ms) => setTimeout(reload, ms));
-  };
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const scheduleReload = useCallback(
+    (ms: number) => {
+      const id = setTimeout(() => {
+        timersRef.current = timersRef.current.filter((t) => t !== id);
+        reload();
+      }, ms);
+      timersRef.current.push(id);
+    },
+    [reload],
+  );
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach(clearTimeout);
+      timersRef.current = [];
+    };
+  }, []);
+
+  const reloadSoon = useCallback(() => {
+    [1500, 5000, 10000, 20000, 40000].forEach(scheduleReload);
+  }, [scheduleReload]);
   // Saving restarts the connectors; their new state shows a few seconds later.
   const update = async (changes: Partial<UiSettings>) => {
-    setSettings(await saveSettings(changes));
-    setTimeout(reload, 1500);
-    setTimeout(reload, 6000);
+    try {
+      setSettings(await saveSettings(changes));
+      scheduleReload(1500);
+      scheduleReload(6000);
+    } catch {
+      // keep previous settings if save fails
+    }
   };
 
   const shown = NAV.filter((t) => t === "-" || !query || LABELS[t].toLowerCase().includes(query.toLowerCase()));
@@ -193,8 +215,8 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
             ✕
           </button>
         </div>
-        <div className="flex min-h-0 flex-1">
-          <nav className="flex w-[210px] shrink-0 flex-col gap-0.5 border-r border-border p-3">
+        <div className="flex min-h-0 flex-1 max-[680px]:flex-col">
+          <nav className="flex w-[210px] shrink-0 flex-col gap-0.5 border-r border-border p-3 max-[680px]:max-h-[180px] max-[680px]:w-full max-[680px]:overflow-y-auto max-[680px]:border-r-0 max-[680px]:border-b">
             <SearchBox value={query} onChange={setQuery} />
             {shown.map((t, i) =>
               t === "-" ? (
@@ -352,8 +374,12 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
     listTrustedFolders().then(setTrusted).catch(() => setTrusted([]));
   }, []);
   const revoke = async (folder: string) => {
-    await setFolderTrust(folder, false);
-    setTrusted((prev) => prev.filter((f) => f.folder !== folder));
+    try {
+      await setFolderTrust(folder, false);
+      setTrusted((prev) => prev.filter((f) => f.folder !== folder));
+    } catch {
+      // keep folder in list if revoke fails
+    }
   };
   return (
     <>
@@ -700,7 +726,11 @@ function Plugins({
                 <div className="grid min-w-0 flex-1 gap-0.5">
                   <span className="text-[13.5px] font-medium capitalize text-text">{c.name}</span>
                   <span className="truncate text-[12px] text-text-faint">
-                    {custom.has(c.name) ? `Custom connector · ${host(custom.get(c.name)?.url ?? "")}` : "Connector · built in"} ·{" "}
+                    {custom.has(c.name)
+                      ? custom.get(c.name)?.url
+                        ? `Custom connector · ${host(custom.get(c.name)?.url ?? "")}`
+                        : `Local connector · ${custom.get(c.name)?.command ?? ""}`
+                      : "Connector · built in"} ·{" "}
                     {c.status === "running"
                       ? `${c.tools.length} tool${c.tools.length === 1 ? "" : "s"}`
                       : c.status.replace(/^not configured: /, "")}
@@ -798,7 +828,7 @@ function Plugins({
 
 function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: PluginProps & { name: string; onReload: () => void; onRemoved: () => void }) {
   const c = useConnectors(data).find((x) => x.name === name);
-  const info = useServers(data).find((s) => s.name === name && s.url);
+  const info = useServers(data).find((s) => s.name === name && !s.builtin);
   const [note, setNote] = useState<string | null>(null);
   if (!c) return <p className="text-[13px] text-text-faint">{data ? "Not found." : "Loading…"}</p>;
   const signIn = async () => {
@@ -818,7 +848,13 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
         <Initial name={c.name} />
         <div className="grid flex-1 gap-0.5">
           <h2 className="m-0 text-[16px] font-semibold capitalize text-text">{c.name}</h2>
-          <span className="text-[12px] text-text-faint">{info ? `Custom connector · ${info.url}` : "Connector · built in"}</span>
+          <span className="text-[12px] text-text-faint">
+            {info
+              ? info.url
+                ? `Custom connector · ${info.url}`
+                : `Local connector · ${[info.command, ...(info.args ?? [])].filter(Boolean).join(" ")}`
+              : "Connector · built in"}
+          </span>
         </div>
         {statusBadge(c.status)}
       </div>
@@ -859,8 +895,13 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
           <button
             type="button"
             onClick={async () => {
-              await removeServer(name);
-              onRemoved();
+              setNote(null);
+              try {
+                await removeServer(name);
+                onRemoved();
+              } catch (e) {
+                setNote(e instanceof Error ? e.message : "Could not remove connector.");
+              }
             }}
             className="rounded-lg border border-border px-2.5 py-1 text-[12.5px] text-danger hover:bg-surface-sunken"
           >

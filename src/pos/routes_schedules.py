@@ -75,7 +75,7 @@ def create_schedule(body: ScheduleBody):
 @router.patch("/schedules/{schedule_id}")
 def update_schedule(schedule_id: int, body: SchedulePatch):
     try:
-        updated = schedules.update(schedule_id, body.model_dump(exclude_none=True))
+        updated = schedules.update(schedule_id, body.model_dump(exclude_unset=True))
     except schedules.ScheduleError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if updated is None:

@@ -232,6 +232,16 @@ def _file_id(path: Path) -> tuple[tuple[int, int], int]:
         return (-1, -1), 0
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """Connection that commits/rolls back AND closes when used as a context manager."""
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
 def connect() -> sqlite3.Connection:
     """Opens a connection to the app database, creating its tables if new.
 
@@ -241,7 +251,7 @@ def connect() -> sqlite3.Connection:
     """
     DB_DIR.mkdir(parents=True, exist_ok=True)
     path = Path(DB_PATH).resolve()
-    conn = sqlite3.connect(path, timeout=15.0)
+    conn = sqlite3.connect(path, timeout=15.0, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
     fid, size = _file_id(path)

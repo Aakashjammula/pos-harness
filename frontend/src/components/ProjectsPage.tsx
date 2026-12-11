@@ -243,7 +243,7 @@ export function ProjectsPage({
                     type="button"
                     onClick={onOpenSidebar}
                     aria-label="Open sidebar"
-                    className="rounded-lg border border-border p-1.5 text-text-muted hover:text-text md:hidden"
+                    className="rounded-lg border border-border p-1.5 text-text-muted hover:text-text min-[901px]:hidden"
                   >
                     <MenuIcon className="h-4 w-4" />
                   </button>

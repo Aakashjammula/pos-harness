@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import logging
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -344,7 +346,19 @@ def catalogue(*, refresh: bool = False) -> dict[str, Any]:
 
     try:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CACHE_PATH.write_text(json.dumps(fresh), encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(dir=CACHE_PATH.parent, prefix=".models.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(fresh, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, CACHE_PATH)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError as e:
         logger.warning("could not cache the model catalogue: %s", e)
     _set_source("download", _iso_day(time.time()))
@@ -497,7 +511,64 @@ def lookup(provider: str, name: str) -> ModelInfo:
 
 
 OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
+_OPENAI_ERROR_TTL = 60
 _openai_cache: dict[str, tuple[float, list[str], str | None]] = {}
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class _NoCrossOriginAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Strips auth headers on cross-origin redirects and blocks link-local / downgrade redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_new = urllib.parse.urljoin(req.full_url, newurl)
+        old_parts = urllib.parse.urlsplit(req.full_url)
+        new_parts = urllib.parse.urlsplit(resolved_new)
+        old_scheme = old_parts.scheme.lower()
+        new_scheme = new_parts.scheme.lower()
+        new_host = (new_parts.hostname or "").lower()
+
+        if new_scheme not in ("http", "https") or not new_host:
+            raise urllib.error.URLError("Redirect to unsupported URL scheme blocked.")
+
+        if new_host.startswith("169.254."):
+            raise urllib.error.URLError("Redirect to link-local address blocked.")
+        is_loopback = new_host in _LOOPBACK_HOSTS
+        try:
+            ip = ipaddress.ip_address(new_host)
+        except ValueError:
+            ip = None
+        if ip is not None:
+            if ip.is_link_local or (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped and ip.ipv4_mapped.is_link_local):
+                raise urllib.error.URLError("Redirect to link-local address blocked.")
+            if ip.is_loopback:
+                is_loopback = True
+
+        if old_scheme == "https" and new_scheme == "http" and not is_loopback:
+            raise urllib.error.URLError("Redirect scheme downgrade from https to http blocked.")
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_new)
+        if new_req is None:
+            return None
+
+        old_origin = (old_scheme, (old_parts.hostname or "").lower(), old_parts.port or (443 if old_scheme == "https" else 80))
+        new_origin = (new_scheme, new_host, new_parts.port or (443 if new_scheme == "https" else 80))
+        if old_origin != new_origin:
+            for hdrs in (new_req.headers, new_req.unredirected_hdrs):
+                for k in list(hdrs):
+                    if k.lower() in ("authorization", "x-api-key"):
+                        hdrs.pop(k, None)
+        return new_req
+
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+_SAFE_OPENER = urllib.request.build_opener(_NoCrossOriginAuthRedirect())
+
+
+def _safe_urlopen(request: urllib.request.Request, timeout: float):
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return _SAFE_OPENER.open(request, timeout=timeout)
 
 
 def openai_models(api_key: str) -> tuple[list[str], str | None]:
@@ -520,15 +591,17 @@ def openai_models(api_key: str) -> tuple[list[str], str | None]:
     """
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
     cached = _openai_cache.get(key_hash)
-    if cached and time.time() - cached[0] < CACHE_TTL_SECONDS:
-        return cached[1], cached[2]
+    if cached:
+        ttl = _OPENAI_ERROR_TTL if cached[2] is not None else CACHE_TTL_SECONDS
+        if time.time() - cached[0] < ttl:
+            return cached[1], cached[2]
 
     request = urllib.request.Request(
         OPENAI_MODELS_URL,
         headers={"Authorization": f"Bearer {api_key}", "User-Agent": "pos-harness"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with _safe_urlopen(request, timeout=15) as response:
             payload = json.loads(response.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         message = (
@@ -629,11 +702,11 @@ _MISSING: dict[tuple[str, str], float] = {}
 MISSING_TTL_SECONDS = 10 * 60
 
 
-def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+def _local_get(host: str, path: str, headers: dict[str, str]) -> dict[str, Any]:
     key = (host, path)
     if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
         raise urllib.error.HTTPError(f"{host}{path}", 404, "Not Found (remembered)", {}, None)  # type: ignore[arg-type]
-    request = urllib.request.Request(f"{host}{path}", headers=_lmstudio_headers())
+    request = urllib.request.Request(f"{host}{path}", headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
             return json.loads(response.read(_MAX_RESPONSE_BYTES))
@@ -641,6 +714,10 @@ def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
         if e.code == 404:
             _MISSING[key] = time.time()
         raise
+
+
+def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+    return _local_get(host, path, _lmstudio_headers())
 
 
 def lmstudio_info(name: str) -> ModelInfo:
@@ -752,7 +829,7 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
         ids: list[str] = []
         err: str | None = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout or 5.0) as resp:
+            with _safe_urlopen(req, timeout=timeout or 5.0) as resp:
                 payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
             ids = sorted(m["id"] for m in payload.get("data", []) if isinstance(m, dict) and m.get("id"))
         except urllib.error.HTTPError as e:
@@ -774,7 +851,7 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
         ids = []
         err = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout or 5.0) as resp:
+            with _safe_urlopen(req, timeout=timeout or 5.0) as resp:
                 payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
             for m in payload.get("models", []):
                 if not isinstance(m, dict):
@@ -818,7 +895,7 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
 
     req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+        with _safe_urlopen(req, timeout=req_timeout) as resp:
             payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         if e.code == 503:
@@ -846,8 +923,9 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     base_url = entry.resolved_base_url()
     if not base_url:
         return info
+    api_key = entry.resolved_api_key()
     host = base_url.rstrip("/").removesuffix("/v1")
-    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_auth_headers(entry.resolved_api_key()))
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_auth_headers(api_key))
     payload: dict[str, Any] = {}
     try:
         with urllib.request.urlopen(req, timeout=0.6) as resp:
@@ -868,7 +946,7 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
             vision="image" in modalities,
         )
     if not ctx or entry.id == "llamacpp":
-        llama = _llama_server_info(host, info)
+        llama = _llama_server_info(host, info, api_key=api_key)
         info = dataclasses.replace(
             info,
             context_window=llama.context_window or info.context_window,
@@ -880,7 +958,7 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     return info
 
 
-def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
+def _llama_server_info(host: str, info: ModelInfo, api_key: str = "") -> ModelInfo:
     """What llama.cpp's llama-server says about the model it serves.
 
     It speaks the same OpenAI API as LM Studio but has neither of its model
@@ -890,15 +968,16 @@ def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
     never summarizes, never clears old tool results, and a long chat
     overflows the server.
     """
+    headers = _auth_headers(api_key)
     try:
-        props = _lmstudio_get(host, "/props")
+        props = _local_get(host, "/props", headers)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         props = {}
     settings = props.get("default_generation_settings") or {}
     window = settings.get("n_ctx") or props.get("n_ctx")
     if not window:
         try:
-            listed = _lmstudio_get(host, "/v1/models").get("data") or []
+            listed = _local_get(host, "/v1/models", headers).get("data") or []
         except (urllib.error.URLError, TimeoutError, ValueError, OSError):
             listed = []
         entry = next((m for m in listed if m.get("id") == info.name), listed[0] if len(listed) == 1 else None)

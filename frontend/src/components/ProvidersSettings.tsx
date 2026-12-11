@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   deleteProvider,
   listProviderCatalog,
@@ -96,6 +96,7 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
   const [formModels, setFormModels] = useState("");
   const [formWireApi, setFormWireApi] = useState<ProviderWireApi>("chat_completions");
   const [formLocal, setFormLocal] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -160,7 +161,9 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
     setFormLocal(preset.local);
     setFormEnvHint(preset.env_var);
     setError(null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    requestAnimationFrame(() => {
+      formRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
   };
 
   const handleToggle = async (p: ProviderInfo, enabled: boolean) => {
@@ -261,7 +264,7 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
     "w-full rounded-md border border-border bg-surface-sunken px-2.5 py-1.5 text-[13px] text-text placeholder:text-text-faint focus:border-accent focus:outline-none";
 
   const renderForm = (isNew: boolean, existing?: ProviderInfo) => (
-    <form onSubmit={handleSave} className="mt-3 grid gap-3 rounded-lg border border-border bg-surface-sunken/50 p-3.5">
+    <form ref={formRef} onSubmit={handleSave} className="mt-3 grid gap-3 rounded-lg border border-border bg-surface-sunken/50 p-3.5">
       {isNew && (
         <div className="grid grid-cols-2 gap-3">
           <label className="grid gap-1 text-[12px] text-text-muted">
@@ -397,7 +400,7 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
             setEditingId(null);
             setAdding(false);
           }}
-          className="rounded-md border border-border px-3 py-1 text-[12.5px] text-text-muted hover:bg-surface"
+          className="rounded-md border border-border px-3 py-1 text-[12.5px] text-text-muted hover:bg-bg"
         >
           Cancel
         </button>
@@ -583,7 +586,7 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
                     <button
                       type="button"
                       onClick={() => startAddFromCatalog(c)}
-                      className="shrink-0 rounded-md border border-border bg-surface px-2.5 py-1 text-[12px] font-medium text-text hover:border-accent hover:text-accent"
+                      className="shrink-0 rounded-md border border-border bg-bg px-2.5 py-1 text-[12px] font-medium text-text hover:border-accent hover:text-accent"
                     >
                       + Add
                     </button>

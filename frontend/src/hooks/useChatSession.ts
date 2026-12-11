@@ -100,7 +100,7 @@ export function useChatSession() {
     (text: string, options: SendOptions = {}) => {
       const value = text.trim();
       const images = options.images ?? [];
-      if ((!value && !images.length && !options.resume) || abortRef.current) return;
+      if ((!value && !images.length && !options.attachments?.length && !options.resume) || abortRef.current) return;
       setPendingApproval(null);
       setPendingPlan(null);
       // The lines an edit takes off the end, kept until the server accepts
@@ -319,10 +319,12 @@ export function useChatSession() {
           addLine("error", `Connection problem: ${(e as Error).message}`);
         })
         .finally(() => {
-          if (abortRef.current === controller) abortRef.current = null;
-          setReplying(false);
-          setStopping(false);
-          setActivity(null);
+          if (abortRef.current === controller) {
+            abortRef.current = null;
+            setReplying(false);
+            setStopping(false);
+            setActivity(null);
+          }
         });
     },
     [addLine, patchLine, setThreadId]
@@ -331,9 +333,13 @@ export function useChatSession() {
   /** Stops the reply in progress. What it has written so far is kept, in
    * the transcript and in the conversation the model sees next time. */
   const stop = useCallback(() => {
-    const id = threadIdRef.current;
-    if (!abortRef.current || !id) return;
+    if (!abortRef.current) return;
     setStopping(true);
+    const id = threadIdRef.current;
+    if (!id) {
+      abortRef.current.abort();
+      return;
+    }
     stopChat(id).catch(() => {
       // Can't reach the server to ask: drop the connection instead, which
       // the server also treats as a stop.
@@ -348,7 +354,9 @@ export function useChatSession() {
     setLines([]);
     setLineCountLabel("");
     setReplying(false);
+    setStopping(false);
     setActivity(null);
+    setRefusedDraft(null);
     setFolderMissing(false);
     setPendingApproval(null);
     setPendingPlan(null);
@@ -362,6 +370,9 @@ export function useChatSession() {
       abortRef.current?.abort();
       abortRef.current = null;
       setReplying(false);
+      setStopping(false);
+      setActivity(null);
+      setRefusedDraft(null);
       setFolderMissing(false);
       setPendingApproval(pending); // the card comes back after a reload
       setPendingPlan(plan);

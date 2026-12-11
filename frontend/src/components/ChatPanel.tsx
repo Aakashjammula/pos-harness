@@ -250,6 +250,14 @@ export function ChatPanel({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on chat change
     setQueued(null);
+    setAttachments((prev) => {
+      prev.forEach((a) => a.url && URL.revokeObjectURL(a.url));
+      return [];
+    });
+    setAttachError(null);
+    setVisionOffer(null);
+    setLevelChanged(false);
+    setMenu(null);
   }, [chatVersion]);
   // The "/" or "@" popup, its file results, and the highlighted row.
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -259,6 +267,13 @@ export function ChatPanel({
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const attachmentsRef = useRef<Attachment[]>([]);
+  attachmentsRef.current = attachments;
+  useEffect(() => {
+    return () => {
+      attachmentsRef.current.forEach((a) => a.url && URL.revokeObjectURL(a.url));
+    };
+  }, []);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   // Set when images are attached but the model can't see: offers a switch.
@@ -282,10 +297,18 @@ export function ChatPanel({
       image: IMAGE_TYPES.includes(file.type),
       url: IMAGE_TYPES.includes(file.type) ? URL.createObjectURL(file) : null,
     }));
-    setAttachments((prev) => [...prev, ...added].slice(0, 8));
+    setAttachments((prev) => {
+      const combined = [...prev, ...added];
+      combined.slice(8).forEach((a) => a.url && URL.revokeObjectURL(a.url));
+      return combined.slice(0, 8);
+    });
   }
   function removeAttachment(id: string) {
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.url) URL.revokeObjectURL(target.url);
+      return prev.filter((a) => a.id !== id);
+    });
   }
 
   const menuItems: MenuItem[] = useMemo(() => {
@@ -404,7 +427,7 @@ export function ChatPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [locked]);
 
   // Follows the reply as it streams -- but only while you are at the
   // bottom. Scrolled up to read, you stay put and get a "Jump to latest".
@@ -849,7 +872,10 @@ export function ChatPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setAttachments((prev) => prev.filter((a) => !a.image));
+                  setAttachments((prev) => {
+                    prev.filter((a) => a.image).forEach((a) => a.url && URL.revokeObjectURL(a.url));
+                    return prev.filter((a) => !a.image);
+                  });
                   setVisionOffer(null);
                 }}
                 className="rounded-md border border-border px-2.5 py-1 hover:text-text"
@@ -941,6 +967,7 @@ export function ChatPanel({
               onAddFile={mentionFile}
               onUpload={() => fileInputRef.current?.click()}
               disabled={locked}
+              canMentionFiles={!chatMode}
             />
             <div className="flex flex-wrap items-center justify-end gap-1">
               {models.length > 1 ? (
@@ -986,8 +1013,12 @@ export function ChatPanel({
               {levels.length > 0 && (
                 <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
               )}
-              <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
-              <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+              {!chatMode && (
+                <>
+                  <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
+                  <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+                </>
+              )}
               <ContextMeter
                 used={contextUsed}
                 window={contextWindow}

@@ -223,3 +223,57 @@ def test_lmstudio_providers_json_overrides_static_config(isolated_providers, mon
     models_mod.lmstudio_info("spark")
     assert seen and seen[0][0].startswith("http://127.0.0.1:5678/")
     assert seen[0][1] == "Bearer sk-custom-lm"
+
+
+def test_upsert_preserves_existing_protocol_and_wire_api(isolated_providers):
+    openai = providers.upsert({"id": "openai", "enabled": True})
+    assert openai.protocol == "openai"
+    assert openai.wire_api == "responses"
+    assert openai.enabled is True
+
+    lm = providers.upsert({"id": "lmstudio", "enabled": False})
+    assert lm.protocol == "openai_compatible"
+    assert lm.wire_api == "responses"
+    assert lm.enabled is False
+
+
+def test_llama_server_info_does_not_send_lmstudio_api_key(isolated_providers, monkeypatch):
+    models_mod._MISSING.clear()
+    monkeypatch.setenv("LMSTUDIO_API_KEY", "sk-lmstudio-secret")
+    monkeypatch.setattr(config, "LMSTUDIO_API_KEY", "sk-lmstudio-secret")
+
+    seen_headers: list[tuple[str, str | None]] = []
+
+    def fake_urlopen(req, timeout=5):
+        seen_headers.append((req.full_url, req.get_header("Authorization")))
+        if req.full_url.endswith("/props"):
+            return io.BytesIO(json.dumps({"default_generation_settings": {"n_ctx": 16384}}).encode())
+        return io.BytesIO(json.dumps({"data": [{"id": "local-model"}]}).encode())
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", fake_urlopen)
+    info = models_mod.lookup("llamacpp", "local-model")
+    assert info.context_window == 16384
+    assert seen_headers
+    assert all(auth is None for _, auth in seen_headers)
+
+
+def test_no_cross_origin_auth_redirect():
+    handler = models_mod._NoCrossOriginAuthRedirect()
+    req = models_mod.urllib.request.Request(
+        "https://api.example.com/v1/models",
+        headers={"Authorization": "Bearer secret", "x-api-key": "secret-key", "User-Agent": "pos-harness"},
+    )
+    # Cross-origin redirect strips Authorization and x-api-key.
+    redirected = handler.redirect_request(req, None, 302, "Found", {}, "https://other.example.com/v1/models")
+    assert redirected is not None
+    assert redirected.get_header("Authorization") is None
+    assert redirected.get_header("X-api-key") is None
+
+    # Link-local redirect is blocked.
+    with pytest.raises(urllib.error.URLError):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://169.254.169.254/latest/meta-data/")
+
+    # Scheme downgrade (https -> http non-loopback) is blocked.
+    with pytest.raises(urllib.error.URLError):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://api.example.com/v1/models")
+

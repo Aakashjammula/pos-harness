@@ -176,7 +176,13 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
     # None of them may open pos itself: a web page driving pos's UI or API
     # could approve its own tool calls.
     port = os.environ.get("POS_PORT", "8000")
-    b = replace(b, env={**b.env, "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port}"})
+    b = replace(
+        b,
+        env={
+            **b.env,
+            "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port};http://[::1]:{port};http://0.0.0.0:{port}",
+        },
+    )
     if b.name == "playwright":
         if not browser_installed():
             return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)
@@ -284,7 +290,9 @@ def add_server(name: str, url: str, headers: dict[str, str] | None = None, auth:
 
 
 _SAFE_STDIO_COMMANDS = frozenset({"uvx", "npx"})
-_BLOCKED_STDIO_ARG_PREFIXES = ("--index-url", "--extra-index-url", "--default-index", "-i")
+_BLOCKED_STDIO_ARG_PREFIXES = ("--index-url", "--extra-index-url", "--default-index", "--index", "-i")
+_BLOCKED_NPX_ARGS = ("--call",)
+_BLOCKED_UVX_ARGS = ("--from",)
 _DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON")
 _DANGEROUS_ENV_KEYS = frozenset({
     "NODE_OPTIONS",
@@ -354,12 +362,24 @@ def add_stdio_server(
     if os.environ.get("POS_ALLOW_CUSTOM_STDIO") != "1":
         if "/" in cmd or "\\" in cmd:
             raise ValueError("Command must not contain path separators (or set POS_ALLOW_CUSTOM_STDIO=1).")
-        if cmd.lower() not in _SAFE_STDIO_COMMANDS:
+        cmd_lower = cmd.lower()
+        if cmd_lower not in _SAFE_STDIO_COMMANDS:
             allowed = ", ".join(sorted(_SAFE_STDIO_COMMANDS))
             raise ValueError(f"Command '{cmd}' is not allowed. Use one of: {allowed} (or set POS_ALLOW_CUSTOM_STDIO=1).")
         for arg in raw_args:
             stripped = arg.strip()
             if any(stripped.startswith(prefix) for prefix in _BLOCKED_STDIO_ARG_PREFIXES):
+                raise ValueError(f"Argument '{arg}' is not allowed (or set POS_ALLOW_CUSTOM_STDIO=1).")
+            if cmd_lower == "npx" and (
+                stripped == "-c"
+                or stripped.startswith("-c")
+                or (stripped.startswith("-") and not stripped.startswith("--") and "c" in stripped[1:])
+                or any(stripped == flag or stripped.startswith(flag + "=") for flag in _BLOCKED_NPX_ARGS)
+            ):
+                raise ValueError(f"Argument '{arg}' is not allowed (or set POS_ALLOW_CUSTOM_STDIO=1).")
+            if cmd_lower == "uvx" and any(
+                stripped == flag or stripped.startswith(flag + "=") for flag in _BLOCKED_UVX_ARGS
+            ):
                 raise ValueError(f"Argument '{arg}' is not allowed (or set POS_ALLOW_CUSTOM_STDIO=1).")
     clean_env: dict[str, str] = {}
     if env:
@@ -487,6 +507,7 @@ class Registry:
         self._tasks: list[asyncio.Task] = []
         self._tools: list[BaseTool] = []
         self._lock = threading.RLock()
+        self._lifecycle_lock = threading.RLock()
         self._read_only: dict[str, bool] = {}
         self._server_of: dict[str, str] = {}
 
@@ -494,28 +515,43 @@ class Registry:
 
     def start(self, configs: list[ServerConfig]) -> None:
         """Starts every enabled server at once; returns when all are up or have failed."""
-        if self._thread is not None:
-            return
-        self._servers = {c.name: _Server(c, _initial_status(c)) for c in configs}
-        self._loop = asyncio.new_event_loop()
-        self._thread = threading.Thread(target=self._loop.run_forever, name="mcp-loop", daemon=True)
-        self._thread.start()
-        asyncio.run_coroutine_threadsafe(self._start_all(), self._loop).result()
-        self._build_tools()
+        with self._lifecycle_lock:
+            if self._thread is not None:
+                return
+            self._tasks = []
+            self._servers = {c.name: _Server(c, _initial_status(c)) for c in configs}
+            self._loop = asyncio.new_event_loop()
+            self._thread = threading.Thread(target=self._loop.run_forever, name="mcp-loop", daemon=True)
+            self._thread.start()
+            asyncio.run_coroutine_threadsafe(self._start_all(), self._loop).result()
+            self._build_tools()
 
     def stop(self) -> None:
-        loop, thread = self._loop, self._thread
-        if loop is None or thread is None:
-            return
-        try:
-            asyncio.run_coroutine_threadsafe(self._shutdown(), loop).result(timeout=15)
-        except Exception as e:
-            logger.warning("MCP shutdown: %s", e)
-        loop.call_soon_threadsafe(loop.stop)
-        thread.join(timeout=5)
-        loop.close()
-        self._loop = self._thread = None
-        self._tools, self._read_only, self._server_of = [], {}, {}
+        with self._lifecycle_lock:
+            loop, thread = self._loop, self._thread
+            if loop is None or thread is None:
+                return
+            try:
+                try:
+                    asyncio.run_coroutine_threadsafe(self._shutdown(), loop).result(timeout=15)
+                except Exception as e:
+                    logger.warning("MCP shutdown: %s", e)
+                loop.call_soon_threadsafe(loop.stop)
+                thread.join(timeout=5)
+                if not thread.is_alive():
+                    loop.close()
+            finally:
+                self._loop = self._thread = None
+                self._stop = None
+                self._tasks = []
+                with self._lock:
+                    self._tools, self._read_only, self._server_of = [], {}, {}
+
+    def restart(self, configs: list[ServerConfig]) -> None:
+        """Stops and restarts all servers under the lifecycle lock."""
+        with self._lifecycle_lock:
+            self.stop()
+            self.start(configs)
 
     async def _start_all(self) -> None:
         self._stop = asyncio.Event()

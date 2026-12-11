@@ -104,13 +104,20 @@ def doctor(folder: str | None = None, model: str | None = None) -> dict[str, Any
 def get_memory(folder: str | None = None) -> dict[str, Any]:
     """Reads global and (if opened) project AGENTS.md memory files."""
     global_file = agent.MEMORY_DIR / "AGENTS.md"
+    if global_file.is_symlink():
+        raise HTTPException(status_code=403, detail="Memory file cannot be a symlink.")
     global_content = global_file.read_text(encoding="utf-8") if global_file.is_file() else ""
 
     project_allowed = bool(folder and folders.folder_exists(folder) and folders.is_opened(folder))
     project_path: str | None = None
     project_content = ""
     if project_allowed and folder:
-        project_file = Path(folder).resolve() / "AGENTS.md"
+        base = Path(folder).resolve()
+        project_file = base / "AGENTS.md"
+        if project_file.is_symlink():
+            raise HTTPException(status_code=403, detail="Project AGENTS.md cannot be a symlink.")
+        if not project_file.resolve().is_relative_to(base):
+            raise HTTPException(status_code=403, detail="Project AGENTS.md must be inside the opened folder.")
         project_path = str(project_file)
         if project_file.is_file():
             project_content = project_file.read_text(encoding="utf-8")
@@ -130,10 +137,17 @@ def save_memory(body: MemorySaveBody) -> dict[str, Any]:
     if body.scope == "global":
         target = agent.MEMORY_DIR / "AGENTS.md"
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            raise HTTPException(status_code=403, detail="Memory file cannot be a symlink.")
     else:
         if not body.folder or not folders.folder_exists(body.folder) or not folders.is_opened(body.folder):
             raise HTTPException(status_code=403, detail="Folder is not opened in pos.")
-        target = Path(body.folder).resolve() / "AGENTS.md"
+        base = Path(body.folder).resolve()
+        target = base / "AGENTS.md"
+        if target.is_symlink():
+            raise HTTPException(status_code=403, detail="Project AGENTS.md cannot be a symlink.")
+        if not target.resolve().is_relative_to(base):
+            raise HTTPException(status_code=403, detail="Project AGENTS.md must be inside the opened folder.")
 
     encoded = body.content.encode("utf-8")
     target.write_text(body.content, encoding="utf-8")

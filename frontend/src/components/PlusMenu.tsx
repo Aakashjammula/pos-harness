@@ -6,11 +6,12 @@ interface PlusMenuProps {
   /** Opens the file chooser: images for the model, documents into uploads/. */
   onUpload: () => void;
   disabled?: boolean;
+  canMentionFiles?: boolean;
 }
 
 /** The composer's "+" button: a menu of things to add to the message, not a
  * direct action -- room for more than just files (tools now, more later). */
-export function PlusMenu({ onAddFile, onUpload, disabled }: PlusMenuProps) {
+export function PlusMenu({ onAddFile, onUpload, disabled, canMentionFiles = true }: PlusMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -45,17 +46,19 @@ export function PlusMenu({ onAddFile, onUpload, disabled }: PlusMenuProps) {
           >
             Upload or add files <span className="text-[11.5px] text-text-faint">Ctrl+U</span>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onAddFile();
-              setOpen(false);
-            }}
-            className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
-          >
-            Mention a file (@)
-          </button>
+          {canMentionFiles && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onAddFile();
+                setOpen(false);
+              }}
+              className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
+            >
+              Mention a file (@)
+            </button>
+          )}
         </div>
       )}
     </div>

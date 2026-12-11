@@ -19,6 +19,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -27,6 +28,16 @@ PROTOCOLS = ("openai_compatible", "openai", "azure_openai", "anthropic", "google
 WIRE_APIS = ("responses", "chat_completions")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+_LOCK = threading.RLock()
+
+
+def _clear_pricing_cache() -> None:
+    try:
+        from pos import pricing
+
+        pricing._catalogue_plan.cache_clear()
+    except Exception:
+        pass
 
 
 @dataclasses.dataclass
@@ -328,25 +339,26 @@ def _read_saved() -> list[dict[str, Any]]:
 
 
 def _write_saved(items: list[ProviderConfig]) -> None:
-    path = providers_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"providers": [p.to_storage_dict() for p in items]}
-    text = json.dumps(payload, indent=2) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".providers.", suffix=".tmp")
-    try:
-        if os.name != "nt" and hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
+    with _LOCK:
+        path = providers_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"providers": [p.to_storage_dict() for p in items]}
+        text = json.dumps(payload, indent=2) + "\n"
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".providers.", suffix=".tmp")
         try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+            if os.name != "nt" and hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def load_all() -> list[ProviderConfig]:
@@ -419,75 +431,87 @@ def upsert(data: dict[str, Any]) -> ProviderConfig:
     pid = str(data.get("id") or "").strip().lower()
     if not _ID_RE.match(pid):
         raise ValueError("Provider id must be lowercase letters, digits, '-' or '_' (max 32 chars).")
-    protocol = str(data.get("protocol") or "openai_compatible").strip()
-    if protocol not in PROTOCOLS:
-        raise ValueError(f"Protocol must be one of: {', '.join(PROTOCOLS)}.")
-    wire_api = str(data.get("wire_api") or ("responses" if protocol != "openai_compatible" else "chat_completions")).strip()
-    if wire_api not in WIRE_APIS:
-        raise ValueError(f"wire_api must be one of: {', '.join(WIRE_APIS)}.")
 
-    all_items = load_all()
-    existing = next((p for p in all_items if p.id == pid), None)
+    with _LOCK:
+        all_items = load_all()
+        existing = next((p for p in all_items if p.id == pid), None)
 
-    base_url = str(data.get("base_url") if "base_url" in data else (existing.base_url if existing else "")).strip()
-    allow_empty = existing is not None and "base_url" not in data and existing.base_url == ""
-    validate_base_url(base_url, protocol=protocol, allow_empty=allow_empty)
+        default_protocol = existing.protocol if existing else "openai_compatible"
+        protocol = str(data.get("protocol") or default_protocol).strip()
+        if protocol not in PROTOCOLS:
+            raise ValueError(f"Protocol must be one of: {', '.join(PROTOCOLS)}.")
 
-    # Preserve existing api_key when caller omits it or passes None (e.g. UI edit without retyping key),
-    # unless base_url's host changed so secrets are never silently sent to a new host.
-    if "api_key" in data and data["api_key"] is not None:
-        api_key = str(data["api_key"]).strip()
-    elif existing:
-        old_resolved = existing.resolved_base_url()
-        old_host = (urlsplit(old_resolved).hostname or "").lower() if old_resolved else ""
-        new_resolved = _ipv4_loopback(resolve_value(base_url))
-        new_host = (urlsplit(new_resolved).hostname or "").lower() if new_resolved else ""
-        api_key = "" if (existing.api_key and old_host != new_host) else existing.api_key
-    else:
-        api_key = ""
+        default_wire_api = (
+            existing.wire_api
+            if existing
+            else ("responses" if protocol != "openai_compatible" else "chat_completions")
+        )
+        wire_api = str(data.get("wire_api") or default_wire_api).strip()
+        if wire_api not in WIRE_APIS:
+            raise ValueError(f"wire_api must be one of: {', '.join(WIRE_APIS)}.")
 
-    raw_models = data.get("models")
-    if isinstance(raw_models, list):
-        model_list = [str(m).strip() for m in raw_models if str(m).strip()]
-    elif isinstance(raw_models, str):
-        model_list = [m.strip() for m in raw_models.split(",") if m.strip()]
-    else:
-        model_list = list(existing.models) if existing else []
+        base_url = str(data.get("base_url") if "base_url" in data else (existing.base_url if existing else "")).strip()
+        allow_empty = existing is not None and "base_url" not in data and existing.base_url == ""
+        validate_base_url(base_url, protocol=protocol, allow_empty=allow_empty)
 
-    updated = ProviderConfig(
-        id=pid,
-        name=str(data.get("name") or (existing.name if existing else pid)).strip(),
-        protocol=protocol,
-        base_url=base_url,
-        api_key=api_key,
-        api_version=str(
-            data.get("api_version") if "api_version" in data else (existing.api_version if existing else "")
-        ).strip(),
-        models=model_list,
-        wire_api=wire_api,
-        enabled=bool(data.get("enabled")) if "enabled" in data else (existing.enabled if existing else True),
-        local=bool(data.get("local")) if "local" in data else (existing.local if existing else False),
-        builtin=existing.builtin if existing else False,
-    )
+        # Preserve existing api_key when caller omits it or passes None (e.g. UI edit without retyping key),
+        # unless base_url's host changed so secrets are never silently sent to a new host.
+        if "api_key" in data and data["api_key"] is not None:
+            api_key = str(data["api_key"]).strip()
+        elif existing:
+            old_resolved = existing.resolved_base_url()
+            old_host = (urlsplit(old_resolved).hostname or "").lower() if old_resolved else ""
+            new_resolved = _ipv4_loopback(resolve_value(base_url))
+            new_host = (urlsplit(new_resolved).hostname or "").lower() if new_resolved else ""
+            api_key = "" if (existing.api_key and old_host != new_host) else existing.api_key
+        else:
+            api_key = ""
 
-    if existing:
-        all_items = [updated if p.id == pid else p for p in all_items]
-    else:
-        all_items.append(updated)
-    _write_saved(all_items)
-    return updated
+        raw_models = data.get("models")
+        if isinstance(raw_models, list):
+            model_list = [str(m).strip() for m in raw_models if str(m).strip()]
+        elif isinstance(raw_models, str):
+            model_list = [m.strip() for m in raw_models.split(",") if m.strip()]
+        else:
+            model_list = list(existing.models) if existing else []
+
+        updated = ProviderConfig(
+            id=pid,
+            name=str(data.get("name") or (existing.name if existing else pid)).strip(),
+            protocol=protocol,
+            base_url=base_url,
+            api_key=api_key,
+            api_version=str(
+                data.get("api_version") if "api_version" in data else (existing.api_version if existing else "")
+            ).strip(),
+            models=model_list,
+            wire_api=wire_api,
+            enabled=bool(data.get("enabled")) if "enabled" in data else (existing.enabled if existing else True),
+            local=bool(data.get("local")) if "local" in data else (existing.local if existing else False),
+            builtin=existing.builtin if existing else False,
+        )
+
+        if existing:
+            all_items = [updated if p.id == pid else p for p in all_items]
+        else:
+            all_items.append(updated)
+        _write_saved(all_items)
+        _clear_pricing_cache()
+        return updated
 
 
 def delete(provider_id: str) -> bool:
     """Deletes a custom provider. Built-in providers cannot be deleted (disable them instead)."""
-    all_items = load_all()
-    target = next((p for p in all_items if p.id == provider_id), None)
-    if target is None:
-        return False
-    if target.builtin:
-        raise ValueError("Built-in providers cannot be removed; switch them off instead.")
-    _write_saved([p for p in all_items if p.id != provider_id])
-    return True
+    with _LOCK:
+        all_items = load_all()
+        target = next((p for p in all_items if p.id == provider_id), None)
+        if target is None:
+            return False
+        if target.builtin:
+            raise ValueError("Built-in providers cannot be removed; switch them off instead.")
+        _write_saved([p for p in all_items if p.id != provider_id])
+        _clear_pricing_cache()
+        return True
 
 
 # OpenCode-inspired one-click provider catalog (native + OpenAI-compatible + local servers).

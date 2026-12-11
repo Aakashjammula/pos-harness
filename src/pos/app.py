@@ -532,8 +532,10 @@ def _start_mcp() -> None:
 
 def _restart_mcp() -> None:
     """Restarts the connectors so a changed setting takes effect."""
-    mcp.registry.stop()
-    _start_mcp()
+    try:
+        mcp.registry.restart(mcp.load_configs())
+    except Exception:
+        logger.exception("MCP connectors failed to restart")
 
 
 @asynccontextmanager
@@ -584,8 +586,8 @@ app = FastAPI(lifespan=lifespan)
 # no Node, nothing to build, one port.
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-http_headers.add_security_headers(app)
 http_headers.add_host_guard(app, STATIC_DIR)
+http_headers.add_security_headers(app)
 app.include_router(routes_files.router)
 app.include_router(routes_mcp.router)
 app.include_router(routes_features.router)
@@ -1541,7 +1543,8 @@ async def delete_session(session_id: str):
     # A reply still running would save its turn after the delete and leave
     # an orphan behind: stop it and let it finish saving first.
     # Under the chat's lock, so a request about to start can't recreate it.
-    async with _LOCKS.setdefault(session_id, asyncio.Lock()):
+    lock = _LOCKS.setdefault(session_id, asyncio.Lock())
+    async with lock:
         run = _RUNS.get(session_id)
         if run is not None:
             await _wait_for_run(run)
@@ -1552,6 +1555,8 @@ async def delete_session(session_id: str):
         await asyncio.to_thread(folders.delete_chat_scratch_dir, session_id)
         await asyncio.to_thread(folders.delete_thread_uploads, session_id)
         await asyncio.to_thread(sandbox.remove_tmp, session_id)
+    if _LOCKS.get(session_id) is lock and not lock.locked():
+        _LOCKS.pop(session_id, None)
     return {"deleted": session_id}
 
 
@@ -1932,7 +1937,9 @@ async def put_settings(body: SettingsBody):
     changes = body.model_dump(exclude_none=True)
     saved = mcp.save_settings(changes)
     if changes.keys() & {"browser_visible", "browser_keep_logins", "disabled"}:  # only these change the connectors
-        asyncio.create_task(asyncio.to_thread(_restart_mcp))
+        task = asyncio.create_task(asyncio.to_thread(_restart_mcp))
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
     return saved
 
 
