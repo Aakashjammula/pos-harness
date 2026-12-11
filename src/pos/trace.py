@@ -243,6 +243,8 @@ def build_trace(
                 # True when the round made several calls, so this number is a
                 # share of a real delta rather than the delta itself.
                 "cost_estimated": len(msg.tool_calls) > 1,
+                # The tool reported a failure: counted on the usage page.
+                "error": getattr(result_msg, "status", None) == "error",
             })
 
     return {

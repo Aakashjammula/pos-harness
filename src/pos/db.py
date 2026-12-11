@@ -99,12 +99,10 @@ CREATE TABLE IF NOT EXISTS session_permissions (
     PRIMARY KEY (thread_id, tool)
 );
 
--- What a deleted chat cost, without the chat.
---
--- Deleting a conversation should remove the conversation, not the record of
--- what was spent on it: the provider still billed for it, so a usage page
--- that forgets is simply wrong. One row per day and model, holding counts
--- only -- no messages, no tool results, nothing readable.
+-- What a deleted chat cost, from before session_stats: one row per day and
+-- model, counts only. No longer written (session_stats now outlives the
+-- chat, with far more in it); kept, and still counted on the usage page,
+-- for the chats deleted before it. Nothing here says which chats they were.
 CREATE TABLE IF NOT EXISTS usage_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day TEXT NOT NULL,
@@ -123,8 +121,7 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
 
 -- Model calls that belong to a chat but to none of its replies: today a
 -- /compact the user asked for (routes_commands.py). Shaped like a turn's
--- usage_json, read by usage.summary beside the turns and rolled into the
--- ledger with them when the chat is deleted.
+-- usage_json, counted into the chat's session_stats row beside its turns.
 --
 -- Its own table rather than folded into the last reply's usage (as the
 -- title call is): that would change the numbers shown under a reply that
@@ -140,6 +137,46 @@ CREATE TABLE IF NOT EXISTS chat_usage (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_usage_thread ON chat_usage (thread_id);
+
+-- One row per chat, counts only (stats.py): what the usage page reads.
+-- Recomputed from the chat's turns and chat_usage rows whenever they change,
+-- and never deleted -- deleting the chat sets deleted_at and leaves the
+-- counts, so the page treats active and deleted chats alike. Nothing
+-- readable: no messages, titles, folders or tool arguments.
+CREATE TABLE IF NOT EXISTS session_stats (
+    session_id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,                 -- 'chat' (no folder) or 'code'
+    scheduled INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_active_at TEXT,
+    deleted_at TEXT,                    -- NULL while the chat exists
+    model TEXT,                         -- the one that answered most
+    user_messages INTEGER NOT NULL DEFAULT 0,
+    replies INTEGER NOT NULL DEFAULT 0, -- assistant turns answering a message
+    resumes INTEGER NOT NULL DEFAULT 0, -- ...and carrying on after an approval or plan answer
+    edits INTEGER NOT NULL DEFAULT 0,   -- edited or retried messages (branch forks)
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    tool_errors INTEGER NOT NULL DEFAULT 0,
+    stops INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0, -- approvals answered no
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read INTEGER NOT NULL DEFAULT 0,
+    cache_creation INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    unpriced INTEGER NOT NULL DEFAULT 0, -- replies/calls whose cost was unknown or only partly known
+    gen_ms INTEGER NOT NULL DEFAULT 0,  -- time spent generating, timed rounds only...
+    gen_output_tokens INTEGER NOT NULL DEFAULT 0, -- ...and their output: tokens per second
+    models_json TEXT NOT NULL DEFAULT '{}',     -- per model: tokens, cost, replies, gen
+    tools_json TEXT NOT NULL DEFAULT '{}',      -- per tool name: calls
+    finish_json TEXT NOT NULL DEFAULT '{}',     -- per finish reason: replies
+    cost_kinds_json TEXT NOT NULL DEFAULT '{}', -- per meter kind (chat, compaction, explore, title...): cost
+    activity_json TEXT NOT NULL DEFAULT '{}',   -- all of the above per UTC quarter-hour
+    updated_at TEXT
+);
 
 -- Tasks that run on their own at set times (schedules.py). Times are UTC
 -- ISO text, so comparing the text compares the times.
@@ -218,6 +255,7 @@ def connect() -> sqlite3.Connection:
                 _add_schedule_columns(conn)
                 _add_schedule_limit_columns(conn)
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_thread_parent ON turns (thread_id, parent_id)")
+                _backfill_session_stats(conn)
                 conn.commit()
                 new_fid, new_size = _file_id(path)
                 if new_size > 0:
@@ -235,6 +273,17 @@ _SCHEDULE_EXTRA = {
     # The sandbox level picked for a chat; NULL = pos's default (POS_SANDBOX).
     "sessions": {"sandbox_level": "TEXT"},
 }
+
+
+def _backfill_session_stats(conn: sqlite3.Connection) -> None:
+    """Gives every session from before session_stats its row, from its
+    turns. Chats deleted before then stay as usage_ledger rows: what
+    they were (which chats, which hour, which tools) was never kept, and
+    none is made up here."""
+    from pos import stats  # stats imports this module
+
+    if stats.backfill(conn):
+        conn.commit()
 
 
 def _add_schedule_limit_columns(conn: sqlite3.Connection) -> None:
@@ -352,78 +401,23 @@ def record_chat_usage(thread_id: str, kind: str, model: str | None, usage: dict)
         model: The model id, as turns store it.
         usage: Shaped like a turn's usage_json (meter.summarize's output).
     """
+    from pos import stats  # stats imports this module
+
     with connect() as conn:
         conn.execute(
             "INSERT INTO chat_usage (thread_id, kind, model, usage_json) VALUES (?, ?, ?, ?)",
             (thread_id, kind, model, json.dumps(usage)),
         )
-
-
-def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:
-    """Rolls a session's usage into the ledger before its turns go.
-
-    Grouped by day and model, so a long chat becomes a handful of rows
-    rather than one per message, and nothing readable survives. Its
-    chat_usage rows (a /compact) go in too, adding tokens and cost but no
-    turns: they weren't messages.
-
-    Args:
-        conn: An open connection, inside the caller's transaction.
-        session_id: The session about to be deleted.
-    """
-    rows = [
-        (row, True) for row in conn.execute(
-            """SELECT model, usage_json, created_at FROM turns
-               WHERE thread_id = ? AND role = 'assistant' AND usage_json IS NOT NULL""",
-            (session_id,),
-        ).fetchall()
-    ] + [
-        (row, False) for row in conn.execute(
-            "SELECT model, usage_json, created_at FROM chat_usage WHERE thread_id = ?", (session_id,)
-        ).fetchall()
-    ]
-
-    buckets: dict[tuple[str, str], dict[str, float]] = {}
-    for row, is_turn in rows:
-        try:
-            usage = json.loads(row["usage_json"])
-        except (TypeError, ValueError):
-            continue
-        key = ((row["created_at"] or "")[:10], row["model"] or "unknown")
-        bucket = buckets.setdefault(
-            key,
-            {"turns": 0, "input": 0, "output": 0, "total": 0, "read": 0, "written": 0, "cost": 0.0, "unpriced": 0},
-        )
-        bucket["turns"] += 1 if is_turn else 0
-        bucket["input"] += usage.get("input_tokens") or 0
-        bucket["output"] += usage.get("output_tokens") or 0
-        bucket["total"] += usage.get("total_tokens") or 0
-        bucket["read"] += usage.get("cache_read") or 0
-        bucket["written"] += usage.get("cache_creation") or 0
-        bucket["cost"] += usage.get("cost_usd") or 0.0
-        if not cost_known(usage):
-            bucket["unpriced"] += 1
-
-    conn.executemany(
-        """INSERT INTO usage_ledger
-           (day, model, turns, input_tokens, output_tokens, total_tokens, cache_read, cache_creation, cost,
-            unpriced_turns)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-        [
-            (day, model, b["turns"], b["input"], b["output"], b["total"], b["read"], b["written"], b["cost"],
-             b["unpriced"])
-            for (day, model), b in buckets.items()
-        ],
-    )
+        stats.refresh(conn, thread_id)
 
 
 def delete_session(session_id: str) -> bool:
     """Removes a session and its stored turns, keeping what it cost.
 
-    The conversation goes; the spend stays, as ledger rows (see
-    `_ledger_session`). The LangGraph checkpoint for the same thread is
-    deleted separately, by the caller, since it belongs to the checkpointer
-    rather than to us.
+    The conversation goes; its session_stats row stays, recomputed one last
+    time from the turns about to go and marked deleted. The LangGraph
+    checkpoint for the same thread is deleted separately, by the caller,
+    since it belongs to the checkpointer rather than to us.
 
     Args:
         session_id: The session (and thread) id to remove.
@@ -431,28 +425,34 @@ def delete_session(session_id: str) -> bool:
     Returns:
         True if a session row was actually deleted.
     """
+    from pos import stats  # stats imports this module
+
     with connect() as conn:
-        _ledger_session(conn, session_id)
+        stats.refresh(conn, session_id)
+        conn.execute(
+            "UPDATE session_stats SET deleted_at = datetime('now') WHERE session_id = ? AND deleted_at IS NULL",
+            (session_id,),
+        )
         conn.execute("DELETE FROM turns WHERE thread_id = ?", (session_id,))
-        # Already in the ledger: left here, it would be counted twice.
         conn.execute("DELETE FROM chat_usage WHERE thread_id = ?", (session_id,))
         conn.execute("DELETE FROM session_permissions WHERE thread_id = ?", (session_id,))
         cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
 
 
-def clear_ledger() -> int:
-    """Empties the deleted-chat ledger.
+def forget_deleted_usage() -> int:
+    """Forgets what deleted chats cost: their session_stats rows and the
+    older ledger.
 
-    Totals only ever grow otherwise, with no way to start again. Surviving
-    chats are untouched -- this clears only the record of deleted ones.
+    Totals otherwise only ever grow, with no way to start again. Chats that
+    still exist are untouched.
 
     Returns:
-        How many ledger rows were removed.
+        How many rows were removed (stats rows and ledger rows).
     """
     with connect() as conn:
-        cursor = conn.execute("DELETE FROM usage_ledger")
-        return cursor.rowcount
+        stats_rows = conn.execute("DELETE FROM session_stats WHERE deleted_at IS NOT NULL").rowcount
+        return stats_rows + conn.execute("DELETE FROM usage_ledger").rowcount
 
 
 def allowed_tools(thread_id: str) -> set[str]:

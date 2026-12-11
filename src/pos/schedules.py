@@ -59,6 +59,7 @@ from pos import config
 from pos import db
 from pos import folders
 from pos import mail
+from pos import stats
 from pos import when as when_mod
 
 logger = logging.getLogger(__name__)
@@ -559,6 +560,7 @@ async def _execute(run_id: int, now: Callable[[], datetime]) -> None:
             (thread_id, schedule["folder"], _title(schedule, started), schedule["id"]),
         )
         conn.execute("UPDATE schedule_runs SET thread_id = ? WHERE id = ?", (thread_id, run_id))
+        stats.refresh(conn, thread_id)
 
     common = {"thread_id": thread_id, "folder": schedule["folder"], "model": schedule["model"],
               "reasoning_effort": schedule["reasoning_effort"]}

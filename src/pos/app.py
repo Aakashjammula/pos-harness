@@ -41,6 +41,7 @@ import logging
 import mimetypes
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -85,6 +86,7 @@ from pos import routes_search
 from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
+from pos import stats
 from pos import features, snapshots
 from pos import titles
 from pos import trace as trace_mod
@@ -499,6 +501,9 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
         conversation and does not make this thread any bigger.
     """
     call = meter_mod.priced(meter_mod.TITLE, spec, title_usage, title_usage.get("model_name"))
+    # Which model it ran on, so the usage page counts it there and not
+    # under the chat's model (stats._title_model).
+    title_model = title_usage.get("model_name") or (config.split_model(spec)[1] if spec else None)
 
     merged = dict(usage)
     merged["input_tokens"] = (usage.get("input_tokens") or 0) + call.input_tokens
@@ -513,7 +518,7 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
         merged["cost_usd"] = (usage.get("cost_usd") or 0.0) + call.cost_usd
         merged["cost_known"] = turn_known
     breakdown = dict(usage.get("breakdown") or {})
-    breakdown[meter_mod.TITLE] = meter_mod.summarize([call])["breakdown"][meter_mod.TITLE]
+    breakdown[meter_mod.TITLE] = {**meter_mod.summarize([call])["breakdown"][meter_mod.TITLE], "model": title_model}
     merged["breakdown"] = breakdown
     return merged
 
@@ -792,6 +797,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 "INSERT INTO sessions (id, folder, title, sandbox_level) VALUES (?, ?, ?, ?)",
                 (thread_id, None if is_chat_mode else body.folder, provisional, body.sandbox_level),
             )
+            stats.refresh(conn, thread_id)
             conn.commit()
         elif stored is not None:
             if (stored["folder"] is None) != is_chat_mode:
@@ -1037,6 +1043,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             waiting = None  # an edit starts afresh; what the old branch waited on stays there
         plan_waiting = _plan_waiting(waiting)
         pending = [] if plan_waiting or not waiting else waiting["action_requests"]
+        # Whether this run answers an approval card with no (a Reject, or a
+        # new message sent instead): kept with the reply, for the usage page.
+        rejected = False
         if body.resume is not None and body.resume.plan and not plan_waiting:
             yield _sse("error", {"message": "No plan in this chat is waiting for an answer."})
             return
@@ -1078,10 +1087,12 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             decisions = [{"type": body.resume.decision}] * len(pending)
             if unattended is not None and unattended.decisions is not None:
                 decisions = unattended.decisions
+            rejected = any(d.get("type") == "reject" for d in decisions)
             agent_input: Any = Command(resume={"decisions": decisions})
         elif pending:
             # A new message while an approval waits: decline what was
             # waiting, passing the message on as the user's reason.
+            rejected = True
             agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
         else:
             agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
@@ -1211,6 +1222,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
             payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
             payload["usage"]["snapshot"] = snapshot
+            if rejected:
+                payload["usage"]["rejected_approval"] = True
             if stopped:
                 payload["finish_reason"] = "stopped"
             # A failed run's reply is just "error": whatever card the state
@@ -1235,7 +1248,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             save = db.connect()
             try:
                 end = (getattr(after, "config", None) or {}).get("configurable", {}).get("checkpoint_id")
-                branches.add(
+                reply_turn["id"] = branches.add(
                     save,
                     thread_id,
                     "assistant",
@@ -1257,6 +1270,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                             "UPDATE turns SET base_checkpoint = ? WHERE id = ?",
                             (first[-1].config["configurable"]["checkpoint_id"], user_turn_id),
                         )
+                stats.refresh(save, thread_id)
                 save.commit()
             finally:
                 save.close()
@@ -1264,6 +1278,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             return {"error": error} if error else payload
 
         started = time.monotonic()
+        # The reply's turn id, once saved: the title's usage goes on exactly
+        # that turn, whatever was written to the chat since.
+        reply_turn: dict[str, int] = {}
         run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
         run.finished = loop.create_task(finish())
         _BACKGROUND.add(run.finished)
@@ -1310,19 +1327,30 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # Titling is a real billed request. It runs after `done`, so
             # its tokens are folded into the turn that triggered it and
             # sent along for the UI to add -- otherwise the app's totals
-            # sit one call below the provider's on every new chat.
+            # sit one call below the provider's on every new chat. By that
+            # turn's id: the chat's lock is released by now, and the newest
+            # turn may already be the next message's.
             merged = None
-            if title_usage:
+            if title_usage and reply_turn.get("id") is not None:
                 merged = _add_title_usage(payload["usage"], title_usage, config.TITLE_MODEL)
                 conn.execute(
-                    "UPDATE turns SET usage_json = ? WHERE id = (SELECT MAX(id) FROM turns WHERE thread_id = ?)",
-                    (json.dumps(merged), thread_id),
+                    "UPDATE turns SET usage_json = ? WHERE id = ? AND thread_id = ?",
+                    (json.dumps(merged), reply_turn["id"], thread_id),
                 )
+                stats.refresh(conn, thread_id)
                 conn.commit()
             if title or merged:
                 yield _sse("title", {"title": title, "usage": merged})
     finally:
         if conn is not None:
+            # A message refused before its reply ran is a turn too; the
+            # reply's own save refreshed already, and refreshing is
+            # idempotent. Never raises over the turn's real outcome.
+            try:
+                stats.refresh(conn, thread_id)
+                conn.commit()
+            except sqlite3.Error:
+                logger.exception("Usage stats not updated for %s", thread_id)
             conn.close()
         if locked:  # an early return before the run was registered
             lock.release()
@@ -1798,12 +1826,13 @@ def get_usage(range: str = "all", tz: str | None = None):  # noqa: A002 -- match
 
 @app.delete("/usage/deleted")
 def clear_deleted_usage():
-    """Forgets what deleted chats cost.
+    """Forgets what deleted chats used: their session_stats rows and the
+    older usage ledger.
 
-    Without this the deleted-chat total only ever grows, with no way to
-    start counting again. Surviving chats are untouched.
+    Without this the deleted-chat totals only ever grow, with no way to
+    start counting again. Chats that still exist are untouched.
     """
-    return {"cleared": db.clear_ledger()}
+    return {"cleared": db.forget_deleted_usage()}
 
 
 class SettingsBody(BaseModel):

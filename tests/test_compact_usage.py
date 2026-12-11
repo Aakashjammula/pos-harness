@@ -1,5 +1,5 @@
 """/compact asks the model for its notes, and what that costs is counted:
-on the usage page, once, and in the ledger once the chat is deleted. Also
+on the usage page, once, and still once the chat is deleted. Also
 local models are never priced."""
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ def test_a_failed_or_slow_model_falls_back_to_automatic_notes(compact, monkeypat
     assert notes.startswith("Focus: pagination") and "Automatic notes" in notes
 
 
-def test_compact_usage_is_counted_once_and_moves_to_the_ledger(compact):
+def test_compact_usage_is_counted_once_and_survives_deletion(compact):
     client, _, _ = compact
     client.post("/commands/compact", json={"thread_id": "t", "focus": "x"})
     cost = (1000 * 1.0 + 100 * 10.0) / 1e6
@@ -135,18 +135,19 @@ def test_compact_usage_is_counted_once_and_moves_to_the_ledger(compact):
 
     before = usage_mod.summary()
     assert before["totals"]["cost"] == pytest.approx(cost)
-    assert before["totals"]["compaction_cost"] == pytest.approx(cost)
+    assert before["totals"]["cost_by_kind"]["compaction"] == pytest.approx(cost)
     assert before["totals"]["input"] == 1000 and before["totals"]["output"] == 100
     assert before["messages"] == 0  # a /compact is not a message
     assert before["by_model"][0]["model"] == "notes-model"
 
     assert db.delete_session("t")
     after = usage_mod.summary()
-    # The same money, now from the ledger: neither lost nor counted twice.
+    # The same money, now from the deleted chat's stats: neither lost nor counted twice.
     for key in ("cost", "input", "output", "total"):
         assert after["totals"][key] == pytest.approx(before["totals"][key]), key
-    assert after["messages"] == 0 and after["sessions"] == 0
-    assert after["deleted"]["cost"] == pytest.approx(cost) and after["deleted"]["turns"] == 0
+    assert after["messages"] == 0 and after["sessions"]["deleted"] == 1 and after["sessions"]["active"] == 0
+    assert after["totals"]["cost_by_kind"]["compaction"] == pytest.approx(cost)
+    assert after["legacy"] is None
     with db.connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM chat_usage").fetchone()[0] == 0
 

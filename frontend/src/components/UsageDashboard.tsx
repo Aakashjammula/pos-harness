@@ -16,14 +16,20 @@ const RANGES = [
   { key: "7d", label: "7d" },
 ];
 
-function Tile({ label, value }: { label: string; value: string }) {
+function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div className="rounded-lg border border-border bg-surface-sunken px-3 py-2.5">
       <div className="text-[11.5px] text-text-faint">{label}</div>
       <div className="mt-0.5 truncate text-[15px] font-semibold text-text">{value}</div>
+      {sub && <div className="mt-0.5 truncate text-[11px] text-text-faint">{sub}</div>}
     </div>
   );
 }
+
+const usd = (v: number) => `$${v.toFixed(4)}`;
+
+/** "3 errors", "1 error"; the plural is the only grammar this page needs. */
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function formatHour(hour: number | null): string {
   if (hour === null) return "—";
@@ -33,7 +39,8 @@ function formatHour(hour: number | null): string {
 }
 
 /** Day squares, shaded by that day's token volume -- one hue, light to dark,
- * which is the rule for magnitude. */
+ * which is the rule for magnitude. Every day of the range is a square, so an
+ * idle day shows as a gap rather than vanishing. */
 function Heatmap({ data }: { data: UsageSummary["by_day"] }) {
   if (data.length === 0) return null;
   const max = Math.max(...data.map((d) => d.input + d.output), 1);
@@ -60,9 +67,12 @@ function Heatmap({ data }: { data: UsageSummary["by_day"] }) {
 }
 
 /** Stacked bars per day: input below, output above, with a 2px surface gap
- * between the two segments so they never read as one block. */
+ * between the two segments so they never read as one block. Idle days keep
+ * their (empty) slot, so the time axis stays even. */
 function DayBars({ data }: { data: UsageSummary["by_day"] }) {
-  if (data.length === 0) return <div className="text-[12.5px] text-text-faint">No usage yet.</div>;
+  if (!data.some((d) => d.input || d.output)) {
+    return <div className="text-[12.5px] text-text-faint">No usage in this range.</div>;
+  }
   const max = Math.max(...data.map((d) => d.input + d.output), 1);
 
   return (
@@ -117,28 +127,51 @@ function Legend() {
 /**
  * What the cost figure is: pos's estimate from list prices (Azure Cost
  * Management or OpenAI's usage page is the bill), which list they came
- * from and how old it is, and what it leaves out or includes.
+ * from and how old it is, what it was spent on, and what it leaves out.
  */
 function CostNotes({ data }: { data: UsageSummary }) {
   const prices = data.prices;
   const fallback = prices && prices.source !== "download" && prices.source !== "file";
+  const kinds = data.totals.cost_by_kind;
+  const parts = (
+    [
+      ["Chat", kinds.chat],
+      ["Compaction", kinds.compaction],
+      ["Explore subagent", kinds.explore],
+      ["Titles", kinds.title],
+      ["Other", kinds.other],
+    ] as const
+  ).filter(([, v]) => v > 0);
   return (
     <div className="grid gap-0.5 text-[11.5px] text-text-faint">
+      {parts.length > 0 && <div>Cost: {parts.map(([k, v]) => `${k} ${usd(v)}`).join(" · ")}</div>}
+      {!!data.totals.unpriced && (
+        <div>
+          Cost unknown or only partly known for {count(data.totals.unpriced, "reply")}; the total leaves that part
+          out.
+        </div>
+      )}
       <div className={fallback ? "text-danger" : undefined}>
         Prices: {prices ? prices.summary : "unknown"}. Costs are estimates; your provider's bill is the real figure.
       </div>
-      {!!data.totals.unpriced && (
-        <div>
-          {data.totals.unpriced} message{data.totals.unpriced === 1 ? "" : "s"} used a model with no known price, left
-          out of the cost.
-        </div>
-      )}
-      {!!data.totals.compaction_cost && (
-        <div>Includes ${data.totals.compaction_cost.toFixed(4)} spent summarizing long chats (compaction).</div>
-      )}
-      {!!data.totals.explore_cost && (
-        <div>Includes ${data.totals.explore_cost.toFixed(4)} spent by the explore subagent searching codebases.</div>
-      )}
+    </div>
+  );
+}
+
+/** Tools, and how replies ended when they didn't just finish. */
+function Activity({ data }: { data: UsageSummary }) {
+  const { tools, outcomes } = data;
+  return (
+    <div className="grid gap-0.5 text-[11.5px] text-text-faint">
+      <div>
+        {count(tools.calls, "tool call")}
+        {tools.errors > 0 && ` (${count(tools.errors, "error")})`}
+        {tools.top.length > 0 && ` · ${tools.top.map((t) => `${t.name} ${t.calls}`).join(", ")}`}
+      </div>
+      <div>
+        Stopped {outcomes.stopped} · Errors {outcomes.errors} · Rejected approvals {outcomes.rejected}
+        {data.edits > 0 && ` · Edited or retried ${data.edits}`}
+      </div>
     </div>
   );
 }
@@ -148,10 +181,17 @@ export function UsageDashboard() {
   const [range, setRange] = useState("all");
   const [data, setData] = useState<UsageSummary | null>(null);
   const [error, setError] = useState(false);
+  // Bumped to fetch again (after Forget); every fetch goes through the one
+  // effect, so a late answer for an old range never replaces a newer one.
+  const [refresh, setRefresh] = useState(0);
+  const [forgetError, setForgetError] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    // Cleared, not kept: the old range's numbers under the new range's
+    // label would read as the new range's.
     // eslint-disable-next-line react-hooks/set-state-in-effect -- refetches when the range changes
+    setData(null);
     setError(false);
     fetchUsage(range)
       .then((d) => !cancelled && setData(d))
@@ -159,10 +199,18 @@ export function UsageDashboard() {
     return () => {
       cancelled = true;
     };
-  }, [range]);
+  }, [range, refresh]);
 
-  if (error) return <div className="text-[12.5px] text-text-faint">Couldn&apos;t reach the backend.</div>;
-  if (!data) return <div className="text-[12.5px] text-text-faint">Loading…</div>;
+  async function forget() {
+    if (!window.confirm("Forget what deleted chats used? Their counts are removed from every range. Chats you still have are kept.")) return;
+    setForgetError(false);
+    try {
+      await clearDeletedUsage();
+      setRefresh((n) => n + 1);
+    } catch {
+      setForgetError(true);
+    }
+  }
 
   return (
     <div className="grid gap-3">
@@ -197,44 +245,60 @@ export function UsageDashboard() {
         </div>
       </div>
 
-      {tab === "overview" ? (
+      {error ? (
+        <div className="text-[12.5px] text-text-faint">Couldn&apos;t reach the backend.</div>
+      ) : !data ? (
+        <div className="text-[12.5px] text-text-faint">Loading…</div>
+      ) : tab === "overview" ? (
         <>
           <div className="grid grid-cols-3 gap-2 max-[560px]:grid-cols-2">
-            <Tile label="Sessions" value={String(data.sessions)} />
-            <Tile label="Messages" value={String(data.messages)} />
-            <Tile label="Total tokens" value={formatTokens(data.totals.total)} />
-            <Tile label="Active days" value={String(data.active_days)} />
-            <Tile label="Peak hour" value={formatHour(data.peak_hour)} />
+            <Tile
+              label="Sessions"
+              value={String(data.sessions.total)}
+              sub={`${data.sessions.chat} chat · ${data.sessions.code} code · ${data.sessions.deleted} deleted`}
+            />
+            <Tile label="Messages" value={String(data.messages)} sub={count(data.replies, "reply")} />
+            <Tile
+              label="Total tokens"
+              value={formatTokens(data.totals.total)}
+              sub={`${formatTokens(data.totals.cache_read)} from cache`}
+            />
             <Tile
               label="Estimated cost"
-              value={`$${data.totals.cost.toFixed(4)}${data.totals.unpriced ? "+" : ""}`}
+              value={`${usd(data.totals.cost)}${data.totals.unpriced ? "+" : ""}`}
+              sub={data.favorite_model ? `mostly ${data.favorite_model}` : undefined}
             />
+            <Tile
+              label="Speed"
+              value={data.tokens_per_sec == null ? "—" : `${data.tokens_per_sec} tok/s`}
+              sub="output over generating time"
+            />
+            <Tile label="Peak hour" value={formatHour(data.peak_hour)} sub={`${data.active_days} active days`} />
           </div>
           <Heatmap data={data.by_day} />
-          <div className="text-[11.5px] text-text-faint">
-            {formatTokens(data.totals.cache_read)} tokens served from cache
-            {data.favorite_model ? ` · mostly ${data.favorite_model}` : ""}
-          </div>
+          <Activity data={data} />
           <CostNotes data={data} />
-          {data.deleted?.turns > 0 && (
-            // Deleting a chat removes the conversation, not the record of
-            // what it cost -- otherwise this page would drift below the
-            // provider's bill by however much has been deleted.
+          {data.legacy && (
+            // Chats deleted before pos kept per-chat stats: counted in
+            // every total above, with nothing else about them known.
+            <div className="text-[11.5px] text-text-faint">
+              Older deleted chats: {count(data.legacy.messages, "message")},{" "}
+              {formatTokens(data.legacy.input + data.legacy.output)} tokens, {usd(data.legacy.cost)}. Details unknown.
+            </div>
+          )}
+          {(data.sessions.deleted > 0 || data.legacy) && (
             <div className="flex items-baseline justify-between gap-3 text-[11.5px] text-text-faint">
               <span>
-                Includes {formatTokens(data.deleted.input + data.deleted.output)} tokens (
-                ${data.deleted.cost.toFixed(4)}) from {data.deleted.turns} message
-                {data.deleted.turns === 1 ? "" : "s"} in deleted chats
+                {forgetError
+                  ? "Couldn't forget deleted chats' usage. Try again."
+                  : "Deleted chats are still counted: the provider billed for them."}
               </span>
               <button
                 type="button"
-                onClick={async () => {
-                  await clearDeletedUsage();
-                  setData(await fetchUsage(range));
-                }}
+                onClick={forget}
                 className="shrink-0 underline underline-offset-2 hover:text-text-muted"
               >
-                Forget
+                Forget deleted
               </button>
             </div>
           )}
@@ -248,7 +312,8 @@ export function UsageDashboard() {
               <div key={m.model} className="flex items-baseline justify-between gap-3 text-[12.5px]">
                 <span className="truncate text-text">{m.model}</span>
                 <span className="shrink-0 font-mono text-[11.5px] text-text-faint">
-                  {formatTokens(m.input)} in · {formatTokens(m.output)} out
+                  {formatTokens(m.input)} in · {formatTokens(m.output)} out · {usd(m.cost)}
+                  {m.tokens_per_sec != null && ` · ${m.tokens_per_sec} tok/s`}
                 </span>
                 <span className="w-[46px] shrink-0 text-right font-medium text-text">
                   {(m.share * 100).toFixed(1)}%
