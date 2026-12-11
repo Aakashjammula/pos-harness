@@ -57,7 +57,16 @@ def _in_range(conn, since: datetime | None) -> tuple[dict, dict[str, dict], Coun
     total: dict = {}
     per_bucket: dict[str, dict] = {}
     sessions: Counter = Counter()
-    for row in conn.execute("SELECT mode, scheduled, deleted_at, activity_json FROM session_stats").fetchall():
+    if since is not None:
+        cutoff = since.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+        rows = conn.execute(
+            "SELECT mode, scheduled, deleted_at, activity_json FROM session_stats "
+            "WHERE last_active_at >= ? OR last_active_at IS NULL",
+            (cutoff,),
+        )
+    else:
+        rows = conn.execute("SELECT mode, scheduled, deleted_at, activity_json FROM session_stats")
+    for row in rows:
         try:
             buckets = json.loads(row["activity_json"] or "{}")
         except ValueError:

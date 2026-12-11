@@ -121,7 +121,7 @@ def _now() -> datetime:
 # -- storage -------------------------------------------------------------
 
 
-def _out(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
+def _out(row: sqlite3.Row, last_run: sqlite3.Row | None) -> dict:
     """A schedule as the API shows it."""
     item = dict(row)
     for key in ("allow_browser", "catch_up", "enabled", "email_result"):
@@ -131,23 +131,31 @@ def _out(row: sqlite3.Row, conn: sqlite3.Connection) -> dict:
         item["when_text"] = when_mod.describe(when_mod.parse(item["when_spec"]))
     except when_mod.WhenError:
         item["when_text"] = item["when_spec"]
-    last = conn.execute(
-        "SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 1", (item["id"],)
-    ).fetchone()
-    item["last_run"] = dict(last) if last else None
+    item["last_run"] = dict(last_run) if last_run else None
     return item
 
 
 def list_all() -> list[dict]:
     with db.connect() as conn:
         rows = conn.execute("SELECT * FROM schedules ORDER BY created_at DESC, id DESC").fetchall()
-        return [_out(r, conn) for r in rows]
+        if not rows:
+            return []
+        last_rows = conn.execute(
+            "SELECT * FROM schedule_runs WHERE id IN (SELECT MAX(id) FROM schedule_runs GROUP BY schedule_id)"
+        ).fetchall()
+        last_by_schedule = {r["schedule_id"]: r for r in last_rows}
+        return [_out(r, last_by_schedule.get(r["id"])) for r in rows]
 
 
 def get(schedule_id: int) -> dict | None:
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
-        return _out(row, conn) if row else None
+        if not row:
+            return None
+        last = conn.execute(
+            "SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY id DESC LIMIT 1", (schedule_id,)
+        ).fetchone()
+        return _out(row, last)
 
 
 def runs(schedule_id: int, limit: int = 30) -> list[dict]:

@@ -211,22 +211,48 @@ class DbTokenStorage(TokenStorage):
         _set(self.name, "meta", meta.model_dump_json(exclude_none=True), self.url)
 
 
+async def _safe_discovery_url(url: str) -> bool:
+    """Whether `url` is an http(s) URL pointing to a non-private address."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    return not await _is_private(parts.hostname)
+
+
 async def discover_auth_server(server_url: str) -> OAuthMetadata | None:
     """The authorization server's settings for an MCP server, from the
     well-known addresses (RFC 9728 protected resource, then RFC 8414)."""
+    if not await _safe_discovery_url(server_url):
+        return None
     parts = urlsplit(server_url)
     origin = f"{parts.scheme}://{parts.netloc}"
+
+    async def guard(request: httpx.Request) -> None:
+        if request.url.scheme not in ("http", "https") or not request.url.host:
+            raise _Blocked(str(request.url))
+        if await _is_private(request.url.host):
+            raise _Blocked(str(request.url))
+
     issuers: list[str] = []
-    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=10,
+        follow_redirects=False,
+        event_hooks={"request": [guard]},
+    ) as client:
         for prm in (f"{origin}/.well-known/oauth-protected-resource{parts.path}", f"{origin}/.well-known/oauth-protected-resource"):
             try:
                 r = await client.get(prm)
                 if r.status_code == 200:
                     issuers = [str(s).rstrip("/") for s in r.json().get("authorization_servers") or []]
                     break
-            except (httpx.HTTPError, ValueError):
+            except (_Blocked, httpx.HTTPError, ValueError):
                 continue
         for issuer in issuers or [origin]:
+            if not await _safe_discovery_url(issuer):
+                continue
             ip = urlsplit(issuer)
             base, path = f"{ip.scheme}://{ip.netloc}", ip.path
             for url in (f"{base}/.well-known/oauth-authorization-server{path}", f"{base}/.well-known/openid-configuration{path}"):
@@ -234,7 +260,7 @@ async def discover_auth_server(server_url: str) -> OAuthMetadata | None:
                     r = await client.get(url)
                     if r.status_code == 200:
                         return OAuthMetadata.model_validate(r.json())
-                except (httpx.HTTPError, ValueError):
+                except (_Blocked, httpx.HTTPError, ValueError):
                     continue
     return None
 

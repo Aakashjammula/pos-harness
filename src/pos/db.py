@@ -77,6 +77,8 @@ CREATE TABLE IF NOT EXISTS turns (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_folder_created ON sessions (folder, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_turns_thread_id ON turns (thread_id);
 CREATE INDEX IF NOT EXISTS idx_turns_role_created ON turns (role, created_at);
 
@@ -118,6 +120,8 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
     -- (or part of them) out, and the usage page says so.
     unpriced_turns INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_usage_ledger_day ON usage_ledger (day);
 
 -- Model calls that belong to a chat but to none of its replies: today a
 -- /compact the user asked for (routes_commands.py). Shaped like a turn's
@@ -178,6 +182,9 @@ CREATE TABLE IF NOT EXISTS session_stats (
     updated_at TEXT
 );
 
+CREATE INDEX IF NOT EXISTS idx_session_stats_last_active ON session_stats (last_active_at);
+CREATE INDEX IF NOT EXISTS idx_session_stats_deleted ON session_stats (deleted_at) WHERE deleted_at IS NOT NULL;
+
 -- Tasks that run on their own at set times (schedules.py). Times are UTC
 -- ISO text, so comparing the text compares the times.
 CREATE TABLE IF NOT EXISTS schedules (
@@ -200,6 +207,8 @@ CREATE TABLE IF NOT EXISTS schedules (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_schedules_enabled_next ON schedules (enabled, next_run_at);
+
 -- One row per time a schedule came due, whatever happened: run, skipped
 -- because the last one was still going, missed while pos was closed...
 CREATE TABLE IF NOT EXISTS schedule_runs (
@@ -217,6 +226,8 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs (schedule_id);
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_started ON schedule_runs (started_at);
+CREATE INDEX IF NOT EXISTS idx_schedule_runs_status ON schedule_runs (status);
 """
 
 
@@ -253,7 +264,8 @@ def connect() -> sqlite3.Connection:
     path = Path(DB_PATH).resolve()
     conn = sqlite3.connect(path, timeout=15.0, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute("PRAGMA synchronous=NORMAL")
     fid, size = _file_id(path)
     if _INITIALIZED.get(path) != fid or size == 0:
         with _INIT_LOCK:
@@ -446,6 +458,10 @@ def delete_session(session_id: str) -> bool:
         conn.execute("DELETE FROM turns WHERE thread_id = ?", (session_id,))
         conn.execute("DELETE FROM chat_usage WHERE thread_id = ?", (session_id,))
         conn.execute("DELETE FROM session_permissions WHERE thread_id = ?", (session_id,))
+        try:
+            conn.execute("DELETE FROM project_sessions WHERE session_id = ?", (session_id,))
+        except sqlite3.OperationalError:
+            pass
         cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
 

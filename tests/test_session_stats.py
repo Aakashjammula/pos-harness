@@ -397,3 +397,57 @@ def test_by_day_stays_chronological_with_positive_tz_and_legacy_row():
     days = [d["day"] for d in s["by_day"]]
     assert days == sorted(days)
     assert days[0] == "2026-12-04"
+
+
+def test_metered_preserves_trace_reasoning_tokens_when_meter_reports_zero():
+    from pos import app as app_mod
+
+    trace_usage = {"input_tokens": 100, "output_tokens": 50, "reasoning_tokens": 42, "rounds": 1}
+    measured = {
+        "calls": 1,
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "total_tokens": 150,
+        "cache_read": 0,
+        "cache_creation": 0,
+        "reasoning_tokens": 0,
+        "cost_usd": 0.0,
+        "cost_known": True,
+        "estimated": False,
+        "breakdown": {},
+    }
+    merged = app_mod._metered(trace_usage, measured)
+    assert merged["reasoning_tokens"] == 42
+
+    measured_nonzero = {**measured, "reasoning_tokens": 99}
+    assert app_mod._metered(trace_usage, measured_nonzero)["reasoning_tokens"] == 99
+
+
+def test_db_indexes_pragmas_and_project_sessions_cleanup():
+    with db.connect() as conn:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == 15000
+        # PRAGMA synchronous=NORMAL is 1 in SQLite.
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1
+        indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        for expected in (
+            "idx_sessions_created",
+            "idx_sessions_folder_created",
+            "idx_session_stats_last_active",
+            "idx_session_stats_deleted",
+            "idx_usage_ledger_day",
+            "idx_schedules_enabled_next",
+            "idx_schedule_runs_started",
+            "idx_schedule_runs_status",
+        ):
+            assert expected in indexes, expected
+
+        # Verify delete_session cleans up project_sessions rows when table exists.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS project_sessions (session_id TEXT PRIMARY KEY, project_id TEXT NOT NULL)"
+        )
+        conn.execute("INSERT INTO sessions (id, title) VALUES ('ps-1', 'proj chat')")
+        conn.execute("INSERT INTO project_sessions (session_id, project_id) VALUES ('ps-1', 'proj-1')")
+
+    assert db.delete_session("ps-1") is True
+    with db.connect() as conn:
+        assert conn.execute("SELECT 1 FROM project_sessions WHERE session_id = 'ps-1'").fetchone() is None

@@ -125,12 +125,11 @@ def _plan(spec: str, reported: str | None = None) -> Plan:
     short: models.Rates | None = info.short
     long_rates: models.Rates | None = info.long if info.long_threshold else None
     threshold = info.long_threshold
-    window = info.context_window
+    window = config.CONTEXT_WINDOW_OVERRIDE or info.context_window
     if provider == _OVERRIDDEN_PROVIDER:
         short = _apply(short, config.PRICE_SHORT_OVERRIDE)
         long_rates = _apply(long_rates or short, config.PRICE_LONG_OVERRIDE)
         threshold = config.LONG_CONTEXT_THRESHOLD_OVERRIDE or threshold
-        window = config.CONTEXT_WINDOW_OVERRIDE or window
 
     return Plan(
         short=short or _UNKNOWN,

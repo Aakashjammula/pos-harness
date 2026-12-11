@@ -677,3 +677,66 @@ def test_snapshots_exclude_contains_all_secret_patterns():
         "providers.json", "*.p12", "*.pfx", "id_ecdsa*", "id_dsa*",
     ):
         assert pattern in snapshots._EXCLUDE.splitlines()
+
+
+def test_head_root_does_not_auto_claim_token(monkeypatch):
+    from pos import password
+
+    password.clear()
+    monkeypatch.setitem(http_headers._state, "claimed", False)
+    stranger = TestClient(app_mod.app)
+    stranger.cookies.clear()
+
+    r_head = stranger.head("/")
+    assert r_head.status_code == 401
+    assert "set-cookie" not in r_head.headers
+    assert http_headers._state["claimed"] is False
+
+    r_get = stranger.get("/")
+    assert r_get.status_code == 200
+    assert "set-cookie" in r_get.headers
+    assert http_headers._state["claimed"] is True
+
+
+def test_folder_chooser_rejects_db_dir_and_hidden_dirs(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    data = root / "pos-data"
+    data.mkdir()
+    ssh = root / ".ssh"
+    ssh.mkdir()
+    nested_git = root / "proj" / ".git"
+    nested_git.mkdir(parents=True)
+    ok_proj = root / "proj"
+
+    monkeypatch.setattr(config, "DEFAULT_ROOT_DIR", str(root))
+    monkeypatch.setattr(db, "DB_DIR", data)
+
+    client = TestClient(app_mod.app)
+    assert client.post("/fs/choose", json={"path": str(data)}).status_code == 403
+    assert client.post("/fs/choose", json={"path": str(ssh)}).status_code == 403
+    assert client.post("/fs/choose", json={"path": str(nested_git)}).status_code == 403
+    assert client.get("/fs/folders", params={"path": str(data)}).status_code == 403
+    assert client.get("/fs/folders", params={"path": str(ssh)}).status_code == 403
+
+    listed = client.get("/fs/folders").json()["folders"]
+    names = [f["name"] for f in listed]
+    assert "proj" in names
+    assert "pos-data" not in names
+    assert ".ssh" not in names
+
+    assert client.post("/fs/choose", json={"path": str(ok_proj)}).status_code == 200
+
+
+def test_discover_auth_server_blocks_private_and_non_http_urls():
+    import asyncio
+    from pos import mcp_auth
+
+    for bad in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://127.0.0.1:8000/mcp",
+        "http://localhost:8000/mcp",
+        "file:///etc/passwd",
+        "ftp://example.com/mcp",
+    ):
+        assert asyncio.run(mcp_auth.discover_auth_server(bad)) is None

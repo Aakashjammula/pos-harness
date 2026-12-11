@@ -63,6 +63,9 @@ _PROVIDER_ALIASES = {
     "dashscope": "alibaba",
     "zhipu": "zhipuai",
     "github_models": "github-models",
+    "together": "togetherai",
+    "fireworks": "fireworks-ai",
+    "moonshot": "moonshotai",
 }
 
 
@@ -737,13 +740,13 @@ _MISSING: dict[tuple[str, str], float] = {}
 MISSING_TTL_SECONDS = 10 * 60
 
 
-def _local_get(host: str, path: str, headers: dict[str, str]) -> dict[str, Any]:
+def _local_get(host: str, path: str, headers: dict[str, str], timeout: float = 1.5) -> dict[str, Any]:
     key = (host, path)
     if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
         raise urllib.error.HTTPError(f"{host}{path}", 404, "Not Found (remembered)", {}, None)  # type: ignore[arg-type]
     request = urllib.request.Request(f"{host}{path}", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         if e.code == 404:
@@ -818,6 +821,7 @@ def lmstudio_info(name: str) -> ModelInfo:
     return dataclasses.replace(
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),
+        vision=(entry.get("type") == "vlm"),
     )
 
 
@@ -948,11 +952,56 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
     return ids, None, "online"
 
 
+def _ollama_show_info(host: str, info: ModelInfo, headers: dict[str, str]) -> ModelInfo:
+    """Probes Ollama's `POST /api/show` for context length, vision, and thinking support."""
+    key = (host, "/api/show")
+    if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
+        return info
+    body = json.dumps({"name": info.name}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{host}/api/show",
+        data=body,
+        headers={**headers, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=0.8) as resp:
+            data = json.loads(resp.read(_MAX_RESPONSE_BYTES))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            _MISSING[key] = time.time()
+        return info
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return info
+    if not isinstance(data, dict):
+        return info
+
+    model_info = data.get("model_info") if isinstance(data.get("model_info"), dict) else {}
+    ctx = None
+    for k, v in model_info.items():
+        if (k == "context_length" or k.endswith(".context_length")) and isinstance(v, (int, float)) and v > 0:
+            ctx = int(v)
+            break
+
+    caps = {str(c).lower() for c in (data.get("capabilities") or []) if isinstance(c, str)}
+    has_vision = "vision" in caps
+    has_thinking = "thinking" in caps
+
+    return dataclasses.replace(
+        info,
+        context_window=ctx or info.context_window,
+        vision=info.vision or has_vision,
+        reasoning=info.reasoning or has_thinking,
+        thinking=("off", "on") if has_thinking and not info.thinking else info.thinking,
+        thinking_default="on" if has_thinking and not info.thinking_default else info.thinking_default,
+    )
+
+
 def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     """Reads context length and vision support from a local OpenAI-compatible `/v1/models` response.
 
-    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`, and `/props`)
-    as well as generic local servers that expose `context_length` / `max_context_length`.
+    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`, and `/props`),
+    Ollama (`/api/show`), and generic local servers that expose `context_length` / `max_context_length`.
     """
     info = ModelInfo(name=name, short=_FREE, long=_FREE)
     base_url = entry.resolved_base_url()
@@ -960,7 +1009,8 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
         return info
     api_key = entry.resolved_api_key()
     host = base_url.rstrip("/").removesuffix("/v1")
-    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_auth_headers(api_key))
+    headers = _auth_headers(api_key)
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
     payload: dict[str, Any] = {}
     try:
         with urllib.request.urlopen(req, timeout=0.6) as resp:
@@ -968,7 +1018,8 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         payload = {}
 
-    item = next((m for m in payload.get("data", []) if isinstance(m, dict) and m.get("id") == name), None)
+    listed = [m for m in payload.get("data", []) if isinstance(m, dict)]
+    item = next((m for m in listed if m.get("id") == name), None)
     ctx = None
     if item is not None:
         meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
@@ -980,8 +1031,10 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
             context_window=int(ctx) if ctx else None,
             vision="image" in modalities,
         )
+    if entry.id == "ollama":
+        return _ollama_show_info(host, info, headers)
     if not ctx or entry.id == "llamacpp":
-        llama = _llama_server_info(host, info, api_key=api_key)
+        llama = _llama_server_info(host, info, api_key=api_key, listed=listed)
         info = dataclasses.replace(
             info,
             context_window=llama.context_window or info.context_window,
@@ -990,10 +1043,17 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
             thinking=llama.thinking or info.thinking,
             thinking_default=llama.thinking_default or info.thinking_default,
         )
+        if not info.context_window and (host, "/props") in _MISSING:
+            info = _ollama_show_info(host, info, headers)
     return info
 
 
-def _llama_server_info(host: str, info: ModelInfo, api_key: str = "") -> ModelInfo:
+def _llama_server_info(
+    host: str,
+    info: ModelInfo,
+    api_key: str = "",
+    listed: list[dict[str, Any]] | None = None,
+) -> ModelInfo:
     """What llama.cpp's llama-server says about the model it serves.
 
     It speaks the same OpenAI API as LM Studio but has neither of its model
@@ -1011,10 +1071,11 @@ def _llama_server_info(host: str, info: ModelInfo, api_key: str = "") -> ModelIn
     settings = props.get("default_generation_settings") or {}
     window = settings.get("n_ctx") or props.get("n_ctx")
     if not window:
-        try:
-            listed = _local_get(host, "/v1/models", headers).get("data") or []
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-            listed = []
+        if listed is None:
+            try:
+                listed = _local_get(host, "/v1/models", headers).get("data") or []
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+                listed = []
         entry = next((m for m in listed if m.get("id") == info.name), listed[0] if len(listed) == 1 else None)
         window = ((entry or {}).get("meta") or {}).get("n_ctx_train")
     if not props and not window:

@@ -96,6 +96,9 @@ def usage_of(response: Any) -> tuple[dict | None, str | None]:
             "output_tokens": raw.get("completion_tokens") or 0,
             "input_token_details": {"cache_read": (raw.get("prompt_tokens_details") or {}).get("cached_tokens") or 0},
         }
+        reasoning_tokens = (raw.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        if reasoning_tokens is not None:
+            usage["output_token_details"] = {"reasoning": reasoning_tokens}
     return usage, model
 
 

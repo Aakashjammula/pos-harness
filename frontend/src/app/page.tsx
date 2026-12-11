@@ -93,6 +93,7 @@ export default function Home() {
   const [folderTrust, setFolderTrustState] = useState<{ folder: string; trusted: boolean; risks: string[] } | null>(null);
   const [trustDismissedFor, setTrustDismissedFor] = useState<string | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
+  const [trustVersion, setTrustVersion] = useState(0);
 
   useEffect(() => {
     const path = workspace.folderPath;
@@ -111,7 +112,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [isChatMode, workspace.folderPath]);
+  }, [isChatMode, workspace.folderPath, trustVersion]);
 
   const isRestricted = !isChatMode && !!workspace.folderPath && folderTrust?.folder === workspace.folderPath && !folderTrust.trusted;
   const showTrustBanner = isRestricted && trustDismissedFor !== workspace.folderPath;
@@ -141,6 +142,7 @@ export default function Home() {
     if (m !== "full") localStorage.setItem("pos.permissionMode", m);
   };
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const [showScheduled, setShowScheduled] = useState(false);
   // The chat list on a narrow screen, where it is a drawer.
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -291,6 +293,45 @@ export default function Home() {
         setShowDoctorModal(true);
         return;
       }
+      if (command === "settings") {
+        setShowSettings(true);
+        return;
+      }
+      if (command === "trace") {
+        setShowTrace(true);
+        return;
+      }
+      if (command === "files") {
+        if (isChatMode || !workspace.folderPath) {
+          session.addNotice("Open a project folder in Code mode to toggle files.");
+          return;
+        }
+        setShowFiles((v) => !v);
+        return;
+      }
+      if (command === "model") {
+        const usable = models.filter((m) => !m.error);
+        const target = arg?.trim();
+        if (target) {
+          const match = usable.find((m) => m.name.toLowerCase() === target.toLowerCase());
+          if (match) {
+            setModel(match.name);
+            session.addNotice(`Switched model to ${match.name}.`);
+          } else {
+            session.addNotice(`Unknown model "${target}". Available: ${usable.map((m) => m.name).join(", ") || "none"}.`);
+          }
+        } else {
+          session.addNotice(`Current model: ${model || "none"}. Available: ${usable.map((m) => m.name).join(", ") || "none"}.`);
+        }
+        return;
+      }
+      if (command === "help") {
+        const cmds = isChatMode
+          ? "/compact, /memory, /doctor, /projects, /new, /clear, /upload, /model, /trace, /settings, /help"
+          : "/compact, /init, /memory, /doctor, /new, /clear, /upload, /files, /model, /trace, /settings, /help";
+        session.addNotice(`Commands: ${cmds}.`);
+        return;
+      }
       if (command === "projects") {
         if (!isChatMode) setAppMode("chat");
         setShowScheduled(false);
@@ -336,7 +377,7 @@ export default function Home() {
         );
       }
     },
-    [session, model, isChatMode, workspace.folderPath, effectiveLevel, isRestricted, permissionMode, chatSandbox],
+    [session, models, model, isChatMode, setAppMode, workspace.folderPath, effectiveLevel, isRestricted, permissionMode, chatSandbox],
   );
 
   const selectSeqRef = useRef(0);
@@ -369,7 +410,7 @@ export default function Home() {
         handleNewChat();
         return;
       }
-      const slashMatch = /^\/(compact|init|memory|doctor|projects)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+      const slashMatch = /^\/(compact|init|memory|doctor|projects|model|trace|settings|help|files)(?:\s+([\s\S]*))?$/i.exec(trimmed);
       if (slashMatch && !images?.length && !attachments?.length) {
         void handleSlashCommand(slashMatch[1].toLowerCase(), slashMatch[2]);
         return;
@@ -678,6 +719,7 @@ export default function Home() {
           onSlashCommand={handleSlashCommand}
           activeProjectName={isChatMode ? activeProject?.name ?? null : null}
           onOpenProjects={isChatMode ? () => setShowProjectsModal(true) : undefined}
+          settingsVersion={settingsVersion}
           notice={
             session.pendingPlan && !session.replying && !readOnly ? (
               <PlanCard
@@ -756,7 +798,14 @@ export default function Home() {
           level={effectiveLevel}
           onLevelChange={setLevel}
           onProvidersChanged={refreshModels}
-          onBack={() => setShowSettings(false)}
+          onTrustChanged={() => {
+            setTrustDismissedFor(null);
+            setTrustVersion((v) => v + 1);
+          }}
+          onBack={() => {
+            setShowSettings(false);
+            setSettingsVersion((v) => v + 1);
+          }}
         />
       )}
       {planInPanel && !showTrace && !showSettings && !showProjectsModal && !showScheduled && (

@@ -23,6 +23,17 @@ _SYSTEM = (
 
 _title_model = None  # built lazily -- see generate()
 
+# Providers that accept `reasoning_effort="none"` (or translate it in config.build_model).
+# Arbitrary openai_compatible gateways can reject `reasoning_effort` with HTTP 400.
+_REASONING_EFFORT_PROVIDERS = frozenset({
+    "openai",
+    "azure_openai",
+    "lmstudio",
+    "llamacpp",
+    "anthropic",
+    "google_genai",
+})
+
 # Phrases from the instructions above. A small model sometimes answers with
 # the instructions themselves ("Title for this conversation: 3-8 words,
 # sentence case...") -- seen repeatedly with a 4B model on LM Studio.
@@ -98,17 +109,19 @@ def generate(user_text: str, bot_text: str) -> tuple[str | None, dict | None]:
     if _title_model is None:
         # The configured provider, not a hardcoded one: POS_MODEL may name
         # openai (or lmstudio), and this call has to go wherever the chat went.
-        _title_model = config.build_model(
-            config.TITLE_MODEL,
-            max_tokens=30,
+        provider, _ = config.split_model(config.TITLE_MODEL)
+        kwargs: dict = {
+            "max_tokens": 30,
+            "use_responses_api": True,
+            "output_version": "responses/v1",
+        }
+        if provider in _REASONING_EFFORT_PROVIDERS:
             # No thinking: a title needs none, and reasoning tokens come out
             # of max_tokens before any visible text does -- with effort left
             # on, a 30-token budget was spent entirely on reasoning and the
             # title came back empty.
-            reasoning_effort="none",
-            use_responses_api=True,
-            output_version="responses/v1",
-        )
+            kwargs["reasoning_effort"] = "none"
+        _title_model = config.build_model(config.TITLE_MODEL, **kwargs)
 
     # A title needs the gist, not the whole exchange.
     exchange = f"<conversation>\nUser: {user_text[:500]}\nAssistant: {bot_text[:800]}\n</conversation>"
@@ -123,4 +136,8 @@ def generate(user_text: str, bot_text: str) -> tuple[str | None, dict | None]:
     except Exception:  # noqa: BLE001 -- a failed title is not worth failing the chat over
         return None, None
 
-    return clean(response.text), (response.usage_metadata or None)
+    usage = dict(response.usage_metadata) if response.usage_metadata else None
+    model_name = (getattr(response, "response_metadata", None) or {}).get("model_name")
+    if usage is not None and model_name:
+        usage["model_name"] = model_name
+    return clean(response.text), usage

@@ -116,7 +116,16 @@ def _resolves_to_secret(root: str | None, path: str) -> bool:
     return is_secret_path(str(real))
 
 
-def _in_data_dir(root: str | None, path: str) -> bool:
+_READ_ONLY_TOOLS = frozenset({"read_file", "ls", "glob", "grep"})
+
+
+def _in_data_dir(
+    root: str | None,
+    path: str,
+    *,
+    read_only: bool = False,
+    thread_id: str | None = None,
+) -> bool:
     """Whether `path` lands in pos's own data folder (chats, connector config).
 
     Only possible when the open folder contains it -- the default root is the
@@ -129,22 +138,42 @@ def _in_data_dir(root: str | None, path: str) -> bool:
         return False
     try:
         root_real = Path(root).resolve()
-        real = (root_real / path.strip().lstrip("/")).resolve()
+        candidates = [(root_real / path.strip().lstrip("/")).resolve()]
+        raw_path = Path(path.strip())
+        if raw_path.is_absolute():
+            abs_real = raw_path.resolve()
+            if abs_real not in candidates:
+                candidates.append(abs_real)
         data = Path(db.DB_DIR).resolve()
     except (OSError, RuntimeError):
         return False
-    if not (real == data or data in real.parents):
-        return False
-    # Chat-mode scratch folders live under DB_DIR/chats/<id>: allow the agent
-    # to work inside its own scratch folder while keeping the rest of DB_DIR
-    # (mcp.json, checkpoint.db, api-token, other chats) off limits.
     chats_dir = (data / "chats").resolve()
-    if root_real.parent == chats_dir and (real == root_real or root_real in real.parents):
-        return False
-    return True
+    uploads_dir = (data / "uploads").resolve()
+    allowed_uploads: Path | None = None
+    if read_only:
+        if thread_id:
+            from pos import folders
+
+            allowed_uploads = folders._thread_uploads_path(thread_id).resolve()
+        else:
+            allowed_uploads = uploads_dir
+    for real in candidates:
+        if not (real == data or data in real.parents):
+            continue
+        # Chat-mode scratch folders live under DB_DIR/chats/<id>: allow the agent
+        # to work inside its own scratch folder while keeping the rest of DB_DIR
+        # (mcp.json, checkpoint.db, api-token, other chats) off limits.
+        if root_real.parent == chats_dir and (real == root_real or root_real in real.parents):
+            continue
+        # Per-thread uploaded attachments live under DB_DIR/uploads/<thread_id>:
+        # allow read-only tools to read them while keeping writes/deletes blocked.
+        if allowed_uploads is not None and (real == allowed_uploads or allowed_uploads in real.parents):
+            continue
+        return True
+    return False
 
 
-def _check(request: Any, root: str | None = None) -> ToolMessage | None:
+def _check(request: Any, root: str | None = None, thread_id: str | None = None) -> ToolMessage | None:
     call = request.tool_call
     name = call.get("name")
     args = call.get("args") or {}
@@ -155,7 +184,7 @@ def _check(request: Any, root: str | None = None) -> ToolMessage | None:
     # can lead to .env.
     if is_secret_path(path) or _resolves_to_secret(root, path):
         return _refusal(request, f"Refused: {path} holds secrets (keys, passwords) and is off limits to tools.")
-    if _in_data_dir(root, path):
+    if _in_data_dir(root, path, read_only=name in _READ_ONLY_TOOLS, thread_id=thread_id):
         return _refusal(request, f"Refused: {path} is pos's own data (chats, connector settings) and is off limits.")
     normalized = "/" + path.strip().strip("/")
     if name == "delete" and normalized in ("/", "/."):
@@ -163,7 +192,7 @@ def _check(request: Any, root: str | None = None) -> ToolMessage | None:
     return None
 
 
-def _filter_grep(result: Any, root: str | None = None) -> Any:
+def _filter_grep(result: Any, root: str | None = None, thread_id: str | None = None) -> Any:
     """Drops grep output that comes from secret files.
 
     Two shapes: `path:line: text` on one line, or (content mode) a
@@ -180,7 +209,11 @@ def _filter_grep(result: Any, root: str | None = None) -> Any:
                 kept.append(line)
             continue
         source = line.split(":", 1)[0]
-        hiding = is_secret_path(source) or _resolves_to_secret(root, source) or _in_data_dir(root, source)
+        hiding = (
+            is_secret_path(source)
+            or _resolves_to_secret(root, source)
+            or _in_data_dir(root, source, read_only=True, thread_id=thread_id)
+        )
         if not hiding:
             kept.append(line)
     return result.model_copy(update={"content": "\n".join(kept)})
@@ -191,22 +224,24 @@ class GuardMiddleware(AgentMiddleware):
 
     Args:
         root: The open folder, to see where a path really leads (symlinks).
+        thread_id: Optional chat thread id, to allow read-only access to its uploads.
     """
 
-    def __init__(self, root: str | None = None) -> None:
+    def __init__(self, root: str | None = None, thread_id: str | None = None) -> None:
         super().__init__()
         self.root = root
+        self.thread_id = thread_id
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
-        refused = _check(request, self.root)
+        refused = _check(request, self.root, self.thread_id)
         if refused is not None:
             return refused
         result = handler(request)
-        return _filter_grep(result, self.root) if request.tool_call.get("name") == "grep" else result
+        return _filter_grep(result, self.root, self.thread_id) if request.tool_call.get("name") == "grep" else result
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        refused = _check(request, self.root)
+        refused = _check(request, self.root, self.thread_id)
         if refused is not None:
             return refused
         result = await handler(request)
-        return _filter_grep(result, self.root) if request.tool_call.get("name") == "grep" else result
+        return _filter_grep(result, self.root, self.thread_id) if request.tool_call.get("name") == "grep" else result

@@ -332,16 +332,21 @@ class _FolderWithScratch(CompositeBackend):
 
 
 class _ReadOnlyFolder(FilesystemBackend):
-    """A skill's folder for the file tools: readable, never changed.
+    """A read-only folder for the file tools (skills, thread uploads): readable, never changed.
 
     The skill tool gives the model its folder's real path (for running its
     scripts), and the model then reads its files with read_file -- which
     only knew the open folder, so they were "not found". Each skill folder
-    is a route under its own real path; writes are refused, as in the shell.
+    (and per-thread uploads folder) is a route under its own real path;
+    writes are refused, as in the shell.
     """
 
+    def __init__(self, *args: Any, label: str = "a skill folder", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._label = label
+
     def _refuse(self, path: str) -> str:
-        return f"Refused: {path} is in a skill folder, which is read-only. Write into the open folder instead."
+        return f"Refused: {path} is in {self._label}, which is read-only. Write into the open folder instead."
 
     def write(self, file_path: str, content: str) -> WriteResult:
         return WriteResult(error=self._refuse(file_path))
@@ -1336,12 +1341,17 @@ def build_agent(
     # this is a single-user local app. inherit_env stays False and we pass a
     # curated env instead, so commands get a PATH but not our API keys.
     ro_dirs = sandbox_read_only_dirs()
+    uploads_route: dict[str, Any] = {}
     if thread_id:
         from pos import folders
 
         uploads = folders._thread_uploads_path(thread_id)
         if uploads.is_dir():
-            ro_dirs.append(str(uploads.resolve()))
+            uploads_resolved = uploads.resolve()
+            ro_dirs.append(str(uploads_resolved))
+            uploads_backend = _ReadOnlyFolder(root_dir=uploads_resolved, virtual_mode=True, label="an uploads folder")
+            for prefix in (uploads_resolved.as_posix().rstrip("/"), uploads.as_posix().rstrip("/")):
+                uploads_route[f"{prefix}/"] = uploads_backend
 
     chat_tmp = sandbox.chat_tmp(thread_id or cache_key)
     # The chat's own sandbox level (picked in the composer), else POS_SANDBOX.
@@ -1385,7 +1395,7 @@ def build_agent(
     tmp_route = _tmp_route(folder, chat_tmp)
     files_backend = _FolderWithScratch(
         default=project,
-        routes={**skill_routes(), **tmp_route, _SCRATCH: StateBackend()},
+        routes={**skill_routes(), **uploads_route, **tmp_route, _SCRATCH: StateBackend()},
         # Long tool results go where a command can read them too -- the
         # chat's sandbox /tmp, the same files for the shell and the file
         # tools -- so the model can process one with python or jq instead
@@ -1399,7 +1409,7 @@ def build_agent(
         # Plan mode's gate and private design docs, on the rewritten tool paths.
         *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),
         # After path rewriting, so it judges the tool paths the backend will use.
-        GuardMiddleware(folder),
+        GuardMiddleware(folder, thread_id=thread_id),
         NetworkHintMiddleware(level),
         PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.

@@ -98,8 +98,9 @@ export function ProjectsPage({
       setInstructions(full.instructions);
       setFiles(full.files ?? []);
       setProjects((prev) => prev.map((p) => (p.id === full.id ? full : p)));
-    } catch {
-      // keep summary fields
+    } catch (e) {
+      if (openReqRef.current !== reqId) return;
+      setError(e instanceof Error ? e.message : "Could not load project details.");
     }
   };
 
@@ -169,12 +170,15 @@ export function ProjectsPage({
     const targetId = selectedId;
     setBusy(true);
     setError(null);
+    let currentFile = "";
     try {
       for (const file of Array.from(fileList)) {
+        currentFile = file.name;
         await uploadProjectFile(targetId, file);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Upload failed.");
+      const msg = e instanceof Error ? e.message : "Upload failed.";
+      setError(currentFile ? `Failed to upload ${currentFile}: ${msg}` : msg);
     } finally {
       try {
         const full = await getProject(targetId);
@@ -408,7 +412,10 @@ export function ProjectsPage({
                 <span className="text-[12.5px] font-medium text-text-muted">Project name</span>
                 <input
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setSavedMsg(null);
+                  }}
                   placeholder="e.g., Product Strategy, Research Notes"
                   className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-[14px] text-text outline-none placeholder:text-text-faint focus:border-accent"
                 />
@@ -419,7 +426,10 @@ export function ProjectsPage({
                 <textarea
                   rows={5}
                   value={instructions}
-                  onChange={(e) => setInstructions(e.target.value)}
+                  onChange={(e) => {
+                    setInstructions(e.target.value);
+                    setSavedMsg(null);
+                  }}
                   placeholder="Describe tone, formatting rules, background context, or goals for chats in this project…"
                   className="w-full resize-y rounded-lg border border-border bg-bg px-3 py-2 text-[13.5px] leading-relaxed text-text outline-none placeholder:text-text-faint focus:border-accent"
                 />

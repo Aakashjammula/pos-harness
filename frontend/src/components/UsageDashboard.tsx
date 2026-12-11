@@ -165,29 +165,31 @@ function DayBars({ data }: { data: UsageSummary["by_day"] }) {
 
   return (
     <div>
-      <div className="flex h-[150px] items-end gap-[3px]">
-        {data.map((d) => {
-          const total = d.input + d.output;
-          return (
-            <div
-              key={d.day}
-              title={`${d.day}: ${formatTokens(d.input)} in · ${formatTokens(d.output)} out · $${d.cost.toFixed(4)}`}
-              className="flex min-w-[6px] flex-1 flex-col justify-end"
-              style={{ height: "100%" }}
-            >
+      <div className="overflow-x-auto">
+        <div className="flex h-[150px] items-end gap-[3px]">
+          {data.map((d) => {
+            const total = d.input + d.output;
+            return (
               <div
-                className="w-full rounded-t-[4px]"
-                style={{ height: `${(d.output / max) * 100}%`, backgroundColor: OUTPUT_COLOR }}
-              />
-              <div className="h-[2px] w-full" />
-              <div
-                className="w-full"
-                style={{ height: `${(d.input / max) * 100}%`, backgroundColor: INPUT_COLOR }}
-              />
-              <div className="sr-only">{`${d.day}: ${total} tokens`}</div>
-            </div>
-          );
-        })}
+                key={d.day}
+                title={`${d.day}: ${formatTokens(d.input)} in · ${formatTokens(d.output)} out · $${d.cost.toFixed(4)}`}
+                className="flex min-w-[6px] flex-1 flex-col justify-end"
+                style={{ height: "100%" }}
+              >
+                <div
+                  className="w-full rounded-t-[4px]"
+                  style={{ height: `${(d.output / max) * 100}%`, backgroundColor: OUTPUT_COLOR }}
+                />
+                {d.input > 0 && d.output > 0 && <div className="h-[2px] w-full" />}
+                <div
+                  className="w-full"
+                  style={{ height: `${(d.input / max) * 100}%`, backgroundColor: INPUT_COLOR }}
+                />
+                <div className="sr-only">{`${d.day}: ${total} tokens`}</div>
+              </div>
+            );
+          })}
+        </div>
       </div>
       <div className="mt-2 flex items-center justify-between text-[11px] text-text-faint">
         <span>{data[0]?.day}</span>

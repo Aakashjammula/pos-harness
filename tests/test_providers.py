@@ -277,3 +277,155 @@ def test_no_cross_origin_auth_redirect():
     with pytest.raises(urllib.error.URLError):
         handler.redirect_request(req, None, 302, "Found", {}, "http://api.example.com/v1/models")
 
+
+def test_provider_aliases_include_together_fireworks_moonshot():
+    assert models_mod._PROVIDER_ALIASES["together"] == "togetherai"
+    assert models_mod._PROVIDER_ALIASES["fireworks"] == "fireworks-ai"
+    assert models_mod._PROVIDER_ALIASES["moonshot"] == "moonshotai"
+
+
+def test_context_window_override_applies_to_local_providers(isolated_providers, monkeypatch):
+    from pos import pricing
+
+    monkeypatch.setattr(config, "CONTEXT_WINDOW_OVERRIDE", 48000)
+    monkeypatch.setattr(
+        models_mod,
+        "lookup",
+        lambda provider, name: models_mod.ModelInfo(name=name, short=models_mod._FREE, long=models_mod._FREE),
+    )
+    plan = pricing.plan_for("ollama:llama3.2")
+    assert plan.context_window == 48000
+    assert plan.known is True
+    assert plan.short.input == 0.0
+
+
+def test_ollama_api_show_detects_context_vision_and_thinking(isolated_providers, monkeypatch):
+    models_mod._MISSING.clear()
+    seen: list[tuple[str, str, bytes | None]] = []
+
+    def fake_urlopen(req, timeout=5):
+        seen.append((req.get_method(), req.full_url, req.data))
+        if req.full_url.endswith("/v1/models"):
+            return io.BytesIO(json.dumps({"data": [{"id": "qwen3-vl:8b"}]}).encode())
+        if req.full_url.endswith("/api/show"):
+            return io.BytesIO(json.dumps({
+                "model_info": {"qwen3vl.context_length": 131072},
+                "capabilities": ["completion", "vision", "tools", "thinking"],
+            }).encode())
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", fake_urlopen)
+    info = models_mod.lookup("ollama", "qwen3-vl:8b")
+    assert info.context_window == 131072
+    assert info.vision is True
+    assert info.reasoning is True
+    assert info.thinking == ("off", "on")
+    assert info.thinking_default == "on"
+    show_calls = [(m, u, d) for m, u, d in seen if u.endswith("/api/show")]
+    assert len(show_calls) == 1
+    assert show_calls[0][0] == "POST"
+    assert json.loads(show_calls[0][2].decode("utf-8")) == {"name": "qwen3-vl:8b"}
+
+
+def test_local_openai_info_does_not_refetch_v1_models_in_llama_fallback(isolated_providers, monkeypatch):
+    models_mod._MISSING.clear()
+    urls: list[str] = []
+
+    def fake_urlopen(req, timeout=5):
+        urls.append(req.full_url)
+        if req.full_url.endswith("/v1/models"):
+            return io.BytesIO(json.dumps({"data": [{"id": "local-qwen", "meta": {"n_ctx_train": 65536}}]}).encode())
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", fake_urlopen)
+    info = models_mod.lookup("llamacpp", "local-qwen")
+    assert info.context_window == 65536
+    assert sum(u.endswith("/v1/models") for u in urls) == 1
+
+
+def test_lmstudio_v0_fallback_detects_vlm_vision(isolated_providers, monkeypatch):
+    models_mod._MISSING.clear()
+    monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://127.0.0.1:1234/v1")
+
+    def fake_urlopen(req, timeout=5):
+        if req.full_url.endswith("/api/v1/models"):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+        if req.full_url.endswith("/api/v0/models"):
+            return io.BytesIO(json.dumps({
+                "data": [{"id": "qwen-vl", "type": "vlm", "loaded_context_length": 32768}],
+            }).encode())
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", fake_urlopen)
+    info = models_mod.lmstudio_info("qwen-vl")
+    assert info.context_window == 32768
+    assert info.vision is True
+
+
+def test_titles_reasoning_effort_gating_and_model_name(isolated_providers, monkeypatch):
+    from types import SimpleNamespace
+    from pos import titles
+
+    providers.upsert({
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "protocol": "openai_compatible",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": "sk-or-test",
+    })
+
+    seen_kwargs: list[dict] = []
+
+    class FakeModel:
+        def invoke(self, _msgs):
+            return SimpleNamespace(
+                text="Short chat title",
+                usage_metadata={"input_tokens": 10, "output_tokens": 3},
+                response_metadata={"model_name": "gpt-4o-mini-2024-07-18"},
+            )
+
+    def fake_build(spec, **kwargs):
+        seen_kwargs.append(dict(kwargs))
+        return FakeModel()
+
+    monkeypatch.setattr(config, "build_model", fake_build)
+
+    # Arbitrary openai_compatible gateway: must NOT pass reasoning_effort.
+    monkeypatch.setattr(titles, "_title_model", None)
+    monkeypatch.setattr(config, "TITLE_MODEL", "openrouter:meta-llama/llama-3.3-70b")
+    title, usage = titles.generate("hello", "world")
+    assert title == "Short chat title"
+    assert usage == {"input_tokens": 10, "output_tokens": 3, "model_name": "gpt-4o-mini-2024-07-18"}
+    assert "reasoning_effort" not in seen_kwargs[-1]
+
+    # Supported provider (openai): passes reasoning_effort="none".
+    monkeypatch.setattr(titles, "_title_model", None)
+    monkeypatch.setattr(config, "TITLE_MODEL", "openai:gpt-4o-mini")
+    titles.generate("hello", "world")
+    assert seen_kwargs[-1].get("reasoning_effort") == "none"
+
+
+def test_meter_usage_of_extracts_reasoning_tokens_from_llm_output():
+    from types import SimpleNamespace
+    from pos import meter
+
+    resp = SimpleNamespace(
+        generations=[],
+        llm_output={
+            "model_name": "o3-mini",
+            "token_usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 50,
+                "prompt_tokens_details": {"cached_tokens": 20},
+                "completion_tokens_details": {"reasoning_tokens": 30},
+            },
+        },
+    )
+    usage, model = meter.usage_of(resp)
+    assert model == "o3-mini"
+    assert usage is not None
+    assert usage["output_token_details"]["reasoning"] == 30
+    call = meter.priced(meter.CHAT, "openai:o3-mini", usage, model)
+    assert call.reasoning_tokens == 30
+
+

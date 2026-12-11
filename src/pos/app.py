@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import dataclasses
 import json
 import logging
@@ -538,6 +539,15 @@ def _restart_mcp() -> None:
         logger.exception("MCP connectors failed to restart")
 
 
+def _sqlite_shutdown_maintenance() -> None:
+    try:
+        with db.connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA optimize")
+    except Exception:  # noqa: BLE001 -- best-effort shutdown maintenance
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Opens the checkpointer once, for the server's lifetime.
@@ -575,6 +585,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await schedules.scheduler.stop()
             await starting
             await asyncio.to_thread(mcp.registry.stop)
+    await asyncio.to_thread(_sqlite_shutdown_maintenance)
 
 
 logger = logging.getLogger(__name__)
@@ -681,9 +692,12 @@ def _metered(usage: dict, measured: dict) -> dict:
     if not measured.get("calls"):
         return usage
     out = dict(usage)
+    trace_reasoning = out.get("reasoning_tokens") or 0
     for key in ("input_tokens", "output_tokens", "total_tokens", "cache_read", "cache_creation",
                 "reasoning_tokens", "cost_usd", "cost_known", "estimated", "breakdown"):
         out[key] = measured[key]
+    if not out.get("reasoning_tokens") and trace_reasoning:
+        out["reasoning_tokens"] = trace_reasoning
     out["calls"] = measured["calls"]
     return out
 
@@ -1832,7 +1846,7 @@ def get_usage(range: str = "all", tz: str | None = None):  # noqa: A002 -- match
 @app.get("/usage/export")
 def export_sessions(tz: str | None = None):
     """Exports stored sessions, turns, and session_stats as a JSON file for
-    offline evaluation or inspection."""
+    offline evaluation or inspection, streamed directly from SQLite cursors."""
     from datetime import UTC, datetime
 
     def _maybe_json(raw: str | None) -> Any:
@@ -1843,53 +1857,74 @@ def export_sessions(tz: str | None = None):
         except ValueError:
             return raw
 
-    conn = db.connect()
-    try:
-        stats_rows = [dict(r) for r in conn.execute("SELECT * FROM session_stats ORDER BY updated_at DESC").fetchall()]
-        for row in stats_rows:
-            for col in ("tools_json", "finish_json", "cost_kinds_json", "models_json", "activity_json"):
-                if col in row:
-                    row[col] = _maybe_json(row[col])
+    exported_at = datetime.now(UTC).isoformat()
+    summary_data = usage.summary("all", tz)
 
-        session_rows = [
-            dict(r)
-            for r in conn.execute(
+    def _stream() -> Iterator[str]:
+        yield '{"exported_at":'
+        yield json.dumps(exported_at)
+        yield ',"summary":'
+        yield json.dumps(summary_data)
+        yield ',"session_stats":['
+        conn = db.connect()
+        try:
+            first_stat = True
+            for r in conn.execute("SELECT * FROM session_stats ORDER BY updated_at DESC"):
+                row = dict(r)
+                for col in ("tools_json", "finish_json", "cost_kinds_json", "models_json", "activity_json"):
+                    if col in row:
+                        row[col] = _maybe_json(row[col])
+                if not first_stat:
+                    yield ","
+                first_stat = False
+                yield json.dumps(row)
+
+            yield '],"sessions":['
+            first_session = True
+            for s in conn.execute(
                 "SELECT id, folder, title, created_at, schedule_id, sandbox_level FROM sessions ORDER BY created_at DESC"
-            ).fetchall()
-        ]
-        turns_by_session: dict[str, list[dict[str, Any]]] = {}
-        for t in conn.execute(
-            "SELECT id, thread_id, parent_id, role, text, model, finish_reason, reasoning_effort, "
-            "usage_json, tool_calls_json, created_at FROM turns ORDER BY id ASC"
-        ).fetchall():
-            item = dict(t)
-            item["usage"] = _maybe_json(item.pop("usage_json", None))
-            item["tool_calls"] = _maybe_json(item.pop("tool_calls_json", None))
-            turns_by_session.setdefault(item["thread_id"], []).append(item)
+            ):
+                if not first_session:
+                    yield ","
+                first_session = False
+                s_dict = dict(s)
+                sid = s_dict["id"]
+                yield json.dumps(s_dict)[:-1]
+                yield ',"turns":['
+                first_turn = True
+                for t in conn.execute(
+                    "SELECT id, thread_id, parent_id, role, text, model, finish_reason, reasoning_effort, "
+                    "usage_json, tool_calls_json, created_at FROM turns WHERE thread_id = ? ORDER BY id ASC",
+                    (sid,),
+                ):
+                    item = dict(t)
+                    item["usage"] = _maybe_json(item.pop("usage_json", None))
+                    item["tool_calls"] = _maybe_json(item.pop("tool_calls_json", None))
+                    if not first_turn:
+                        yield ","
+                    first_turn = False
+                    yield json.dumps(item)
+                yield '],"chat_usage":['
+                first_cu = True
+                for c in conn.execute(
+                    "SELECT id, thread_id, kind, model, usage_json, created_at FROM chat_usage "
+                    "WHERE thread_id = ? ORDER BY id ASC",
+                    (sid,),
+                ):
+                    item = dict(c)
+                    item["usage"] = _maybe_json(item.pop("usage_json", None))
+                    if not first_cu:
+                        yield ","
+                    first_cu = False
+                    yield json.dumps(item)
+                yield "]}"
+            yield "]}"
+        finally:
+            conn.close()
 
-        extra_by_session: dict[str, list[dict[str, Any]]] = {}
-        for c in conn.execute(
-            "SELECT id, thread_id, kind, model, usage_json, created_at FROM chat_usage ORDER BY id ASC"
-        ).fetchall():
-            item = dict(c)
-            item["usage"] = _maybe_json(item.pop("usage_json", None))
-            extra_by_session.setdefault(item["thread_id"], []).append(item)
-
-        sessions_out = [
-            {**s, "turns": turns_by_session.get(s["id"], []), "chat_usage": extra_by_session.get(s["id"], [])}
-            for s in session_rows
-        ]
-    finally:
-        conn.close()
-
-    payload = {
-        "exported_at": datetime.now(UTC).isoformat(),
-        "summary": usage.summary("all", tz),
-        "session_stats": stats_rows,
-        "sessions": sessions_out,
-    }
-    return JSONResponse(
-        content=payload,
+    return StreamingResponse(
+        _stream(),
+        media_type="application/json",
         headers={
             "Content-Disposition": 'attachment; filename="pos-sessions-export.json"',
             "Cache-Control": "no-store",
@@ -1974,10 +2009,17 @@ def list_models():
     other_errors: list[str] = []
     offline_locals: list[str] = []
 
-    for entry in providers_mod.load_all():
-        if not entry.enabled or not entry.is_configured():
-            continue
-        ids, err, status = models_mod.provider_models(entry)
+    enabled_entries = [e for e in providers_mod.load_all() if e.enabled and e.is_configured()]
+    if len(enabled_entries) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(enabled_entries))) as pool:
+            probed = list(zip(enabled_entries, pool.map(models_mod.provider_models, enabled_entries)))
+    elif enabled_entries:
+        probed = [(enabled_entries[0], models_mod.provider_models(enabled_entries[0]))]
+    else:
+        probed = []
+
+    providers_by_id = {e.id: e for e in enabled_entries}
+    for entry, (ids, err, status) in probed:
         for model_id in ids:
             spec = f"{entry.id}:{model_id}"
             if spec not in specs:
@@ -2004,7 +2046,17 @@ def list_models():
     for spec in specs:
         provider, name = config.split_model(spec)
         info = models_mod.lookup(provider, name)
-        plan = pricing.plan_for(spec)
+        prov = providers_by_id.get(provider) or providers_mod.get(provider)
+        if provider == "lmstudio" or (prov is not None and prov.local):
+            plan = pricing.Plan(
+                short=pricing._FREE,
+                long=pricing._FREE,
+                long_threshold=info.long_threshold,
+                context_window=config.CONTEXT_WINDOW_OVERRIDE or info.context_window,
+                known=True,
+            )
+        else:
+            plan = pricing.plan_for(spec)
         out.append({
             "name": spec,
             "provider": provider,

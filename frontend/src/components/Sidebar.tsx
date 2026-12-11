@@ -68,6 +68,7 @@ export function Sidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [remoteResults, setRemoteResults] = useState<SessionSearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const trimmedQuery = searchQuery.trim();
 
@@ -91,12 +92,14 @@ export function Sidebar({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- resets search results when query is cleared
       setRemoteResults(null);
       setSearching(false);
+      setSearchError(null);
       return;
     }
 
     const controller = new AbortController();
     setRemoteResults(null);
     setSearching(true);
+    setSearchError(null);
 
     const timer = window.setTimeout(async () => {
       try {
@@ -107,6 +110,7 @@ export function Sidebar({
         }
       } catch {
         if (!controller.signal.aborted) {
+          setSearchError("Couldn't search full chat history.");
           setSearching(false);
         }
       }
@@ -336,10 +340,17 @@ export function Sidebar({
               <span>Search results</span>
               {searching && <span className="text-[11px] font-normal">Searching…</span>}
             </div>
-            {searchResults.length === 0 ? (
-              <div className="px-2 py-1 text-[12.5px] text-text-faint">
-                {searching ? "Searching…" : "No matching chats."}
+            {searchError && (
+              <div role="alert" className="px-2 py-1 text-[11.5px] text-danger">
+                {searchError}
               </div>
+            )}
+            {searchResults.length === 0 ? (
+              !searchError && (
+                <div className="px-2 py-1 text-[12.5px] text-text-faint">
+                  {searching ? "Searching…" : "No matching chats."}
+                </div>
+              )
             ) : (
               searchResults.map((r) => {
                 const title = (r.title || "Untitled chat").replace(/^⏰\s*/, "");
@@ -426,7 +437,7 @@ export function Sidebar({
                     onClick={() => startRename(s)}
                     aria-label={`Rename ${s.title || "Untitled chat"}`}
                     title="Rename chat"
-                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
+                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-text focus-within:opacity-100 focus-visible:opacity-100"
                   >
                     <PencilIcon className="h-3.5 w-3.5" />
                   </button>
@@ -435,7 +446,7 @@ export function Sidebar({
                     onClick={() => onDeleteSession(s)}
                     aria-label={`Delete ${s.title || "Untitled chat"}`}
                     title="Delete chat"
-                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger focus-visible:opacity-100"
+                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-within:opacity-100 focus-visible:opacity-100"
                   >
                     <TrashIcon className="h-3.5 w-3.5" />
                   </button>
@@ -525,7 +536,7 @@ export function Sidebar({
                         onClick={() => startRename(s)}
                         aria-label={`Rename ${s.title || "Untitled chat"}`}
                         title="Rename chat"
-                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
+                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-text focus-within:opacity-100 focus-visible:opacity-100"
                       >
                         <PencilIcon className="h-3.5 w-3.5" />
                       </button>
@@ -536,7 +547,7 @@ export function Sidebar({
                         title="Delete chat"
                         // Hidden until the row is hovered or the button itself
                         // is focused, so it stays reachable by keyboard.
-                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger focus-visible:opacity-100"
+                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-within:opacity-100 focus-visible:opacity-100"
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
                       </button>

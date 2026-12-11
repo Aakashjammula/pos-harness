@@ -19,6 +19,7 @@ import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
 import { exportSessionsUrl } from "@/lib/usage";
+import { useClickOutside } from "@/hooks/useClickOutside";
 
 interface SettingsPageProps {
   models: ModelInfo[];
@@ -28,6 +29,7 @@ interface SettingsPageProps {
   level: string;
   onLevelChange: (level: string) => void;
   onProvidersChanged: () => void;
+  onTrustChanged?: () => void;
   onBack: () => void;
 }
 
@@ -130,7 +132,7 @@ function Initial({ name }: { name: string }) {
 
 /** Settings as a window over the chat, menu on the left (like claude.ai),
  * with back/forward through everything opened inside it. */
-export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onBack }: SettingsPageProps) {
+export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onTrustChanged, onBack }: SettingsPageProps) {
   const [history, setHistory] = useState<View[]>([{ tab: "general" }]);
   const [at, setAt] = useState(0);
   const view = history[at];
@@ -152,8 +154,13 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
     reload();
     fetchSettings().then(setSettings).catch(() => {});
   }, [reload]);
+  const escapeInterceptRef = useRef<(() => boolean) | null>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onBack();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (escapeInterceptRef.current?.()) return;
+      onBack();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onBack]);
@@ -259,7 +266,7 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 <SystemPromptView />
               </>
             )}
-            {view.tab === "safety" && <Safety sandbox={data?.sandbox} />}
+            {view.tab === "safety" && <Safety sandbox={data?.sandbox} onTrustChanged={onTrustChanged} />}
             {view.tab === "plugins" &&
               (view.plugin ? (
                 <PluginDetail
@@ -274,7 +281,14 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                   }}
                 />
               ) : (
-                <Plugins data={data} settings={settings} onUpdate={update} onReload={reloadSoon} onOpen={(p) => go({ tab: "plugins", plugin: p })} />
+                <Plugins
+                  data={data}
+                  settings={settings}
+                  onUpdate={update}
+                  onReload={reloadSoon}
+                  onOpen={(p) => go({ tab: "plugins", plugin: p })}
+                  escapeInterceptRef={escapeInterceptRef}
+                />
               ))}
             {view.tab === "skills" && (
               <Plugins
@@ -285,6 +299,7 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 onUpdate={update}
                 onReload={reloadSoon}
                 onOpen={(p) => go({ tab: "plugins", plugin: p })}
+                escapeInterceptRef={escapeInterceptRef}
               />
             )}
             {view.tab === "tools" && (
@@ -315,7 +330,7 @@ function General({
   levels,
   level,
   onLevelChange,
-}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged">) {
+}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged" | "onTrustChanged">) {
   const usable = models.filter((m) => !m.error);
   const selected = models.find((m) => m.name === model);
   return (
@@ -368,7 +383,7 @@ function General({
   );
 }
 
-function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
+function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustChanged?: () => void }) {
   const [trusted, setTrusted] = useState<{ folder: string; trusted_at: string }[]>([]);
   useEffect(() => {
     listTrustedFolders().then(setTrusted).catch(() => setTrusted([]));
@@ -377,6 +392,7 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
     try {
       await setFolderTrust(folder, false);
       setTrusted((prev) => prev.filter((f) => f.folder !== folder));
+      onTrustChanged?.();
     } catch {
       // keep folder in list if revoke fails
     }
@@ -574,12 +590,42 @@ function Plugins({
   onOpen,
   onReload,
   initialKind = "all",
-}: PluginProps & { onOpen: (name: string) => void; onReload: () => void; initialKind?: Kind }) {
+  escapeInterceptRef,
+}: PluginProps & {
+  onOpen: (name: string) => void;
+  onReload: () => void;
+  initialKind?: Kind;
+  escapeInterceptRef?: React.RefObject<(() => boolean) | null>;
+}) {
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<Kind>(initialKind);
   const [adding, setAdding] = useState<{ preset?: Preset } | null>(null);
   const [addingLocal, setAddingLocal] = useState<{ preset?: LocalPreset } | null>(null);
-  const [menu, setMenu] = useState(false);
+  const [addMenu, setAddMenu] = useState(false);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const closeAddMenu = useCallback(() => setAddMenu(false), []);
+  useClickOutside(addMenuRef, closeAddMenu, addMenu);
+  useEffect(() => {
+    if (!escapeInterceptRef) return;
+    escapeInterceptRef.current = () => {
+      if (adding) {
+        setAdding(null);
+        return true;
+      }
+      if (addingLocal) {
+        setAddingLocal(null);
+        return true;
+      }
+      if (addMenu) {
+        setAddMenu(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      escapeInterceptRef.current = null;
+    };
+  }, [escapeInterceptRef, adding, addingLocal, addMenu]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [catalog, setCatalog] = useState<{ presets: Preset[]; local_presets?: LocalPreset[]; categories: string[] } | null>(null);
   const servers = useServers(data);
@@ -653,16 +699,16 @@ function Plugins({
     <>
       <div className="flex items-start justify-between gap-3">
         <Title sub="Connectors give the agent tools from outside; skills teach it how to do specific kinds of work.">Plugins</Title>
-        <div className="relative">
-          <button type="button" onClick={() => setMenu((v) => !v)} className="rounded-lg bg-text px-3 py-1.5 text-[13px] font-medium text-bg">
+        <div ref={addMenuRef} className="relative">
+          <button type="button" onClick={() => setAddMenu((v) => !v)} className="rounded-lg bg-text px-3 py-1.5 text-[13px] font-medium text-bg">
             Add ▾
           </button>
-          {menu && (
+          {addMenu && (
             <div className="absolute right-0 z-10 mt-1 w-[210px] overflow-hidden rounded-lg border border-border bg-bg py-1 shadow-xl">
               <button
                 type="button"
                 onClick={() => {
-                  setMenu(false);
+                  setAddMenu(false);
                   setAdding({});
                 }}
                 className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
@@ -672,7 +718,7 @@ function Plugins({
               <button
                 type="button"
                 onClick={() => {
-                  setMenu(false);
+                  setAddMenu(false);
                   setAddingLocal({});
                 }}
                 className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
