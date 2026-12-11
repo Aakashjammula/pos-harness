@@ -103,7 +103,15 @@ function Heatmap({ data }: { data: UsageSummary["by_day"] }) {
   });
 
   return (
-    <div className="grid gap-1.5">
+    <div className="rounded-lg border border-border bg-surface-sunken px-3.5 py-3">
+      <div className="mb-2.5 flex items-baseline justify-between gap-2">
+        <span className="text-[12px] font-medium text-text-muted">Activity</span>
+        <span className="text-[11px] text-text-faint">
+          {hovered
+            ? `${formatDayLabel(hovered.day)} · ${count(hovered.messages, "message")} · ${formatTokens(hovered.input + hovered.output)} tokens`
+            : `${formatDayLabel(data[0].day)} – ${formatDayLabel(data[data.length - 1].day)}`}
+        </span>
+      </div>
       <div className="overflow-x-auto pb-0.5">
         <div className="inline-grid gap-[3px]">
           <div className="flex items-end gap-[3px] pl-[26px] text-[10px] leading-none text-text-faint">
@@ -142,11 +150,6 @@ function Heatmap({ data }: { data: UsageSummary["by_day"] }) {
             ))}
           </div>
         </div>
-      </div>
-      <div className="min-h-[15px] text-[11px] text-text-faint">
-        {hovered
-          ? `${formatDayLabel(hovered.day)} · ${count(hovered.messages, "message")} · ${formatTokens(hovered.input + hovered.output)} tokens`
-          : `${formatDayLabel(data[0].day)} – ${formatDayLabel(data[data.length - 1].day)}`}
       </div>
     </div>
   );
@@ -210,53 +213,118 @@ function Legend() {
   );
 }
 
-/**
- * What the cost figure is: pos's estimate from list prices (Azure Cost
- * Management or OpenAI's usage page is the bill), which list they came
- * from and how old it is, what it was spent on, and what it leaves out.
- */
-function CostNotes({ data }: { data: UsageSummary }) {
-  const prices = data.prices;
-  const fallback = prices && prices.source !== "download" && prices.source !== "file";
-  const kinds = data.totals.cost_by_kind;
-  const parts = (
-    [
-      ["Chat", kinds.chat],
-      ["Compaction", kinds.compaction],
-      ["Explore subagent", kinds.explore],
-      ["Titles", kinds.title],
-      ["Other", kinds.other],
-    ] as const
-  ).filter(([, v]) => v > 0);
+/** Shorten noisy MCP prefixes (`mcp__hisaab__get_context` -> `hisaab:get_context`) for compact pills. */
+function shortToolName(name: string): string {
+  if (name.startsWith("mcp__")) {
+    const rest = name.slice(5).split("__");
+    return rest.length >= 2 ? `${rest[0]}:${rest.slice(1).join("_")}` : rest[0];
+  }
+  return name;
+}
+
+/** Compact card for tool usage pills + run health chips (stops, errors, rejections, edits). */
+function ActivityCard({ data }: { data: UsageSummary }) {
+  const { tools, outcomes } = data;
+  const hasOutcomes = outcomes.stopped > 0 || outcomes.errors > 0 || outcomes.rejected > 0 || data.edits > 0;
+  if (tools.calls === 0 && !hasOutcomes) return null;
+
   return (
-    <div className="grid gap-0.5 text-[11.5px] text-text-faint">
-      {parts.length > 0 && <div>Cost: {parts.map(([k, v]) => `${k} ${usd(v)}`).join(" · ")}</div>}
-      {!!data.totals.unpriced && (
-        <div>
-          Cost unknown or only partly known for {count(data.totals.unpriced, "reply", "replies")}; the total leaves that part
-          out.
+    <div className="rounded-lg border border-border bg-surface-sunken px-3.5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] font-medium text-text-muted">
+          Tools <span className="font-normal text-text-faint">· {count(tools.calls, "call")}</span>
+          {tools.errors > 0 && <span className="ml-1.5 text-danger">({count(tools.errors, "error")})</span>}
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-faint">
+          <span className={outcomes.stopped > 0 ? "text-text-muted" : undefined}>{outcomes.stopped} stopped</span>
+          <span>·</span>
+          <span className={outcomes.errors > 0 ? "text-danger" : undefined}>{count(outcomes.errors, "error")}</span>
+          <span>·</span>
+          <span className={outcomes.rejected > 0 ? "text-text-muted" : undefined}>{outcomes.rejected} rejected</span>
+          {data.edits > 0 && (
+            <>
+              <span>·</span>
+              <span className="text-text-muted">{count(data.edits, "edit")}</span>
+            </>
+          )}
+        </div>
+      </div>
+      {tools.top.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {tools.top.slice(0, 6).map((t) => (
+            <span
+              key={t.name}
+              title={`${t.name}: ${t.calls}`}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg/60 px-2 py-0.5 font-mono text-[11px] text-text-muted"
+            >
+              <span className="max-w-[140px] truncate">{shortToolName(t.name)}</span>
+              <span className="text-text-faint">{t.calls}</span>
+            </span>
+          ))}
         </div>
       )}
-      <div className={fallback ? "text-danger" : undefined}>
-        Prices: {prices ? prices.summary : "unknown"}. Costs are estimates; your provider's bill is the real figure.
-      </div>
     </div>
   );
 }
 
-/** Tools, and how replies ended when they didn't just finish. */
-function Activity({ data }: { data: UsageSummary }) {
-  const { tools, outcomes } = data;
+/** Single compact footer: cost split (when > 0), legacy note, price source, and Forget deleted action. */
+function FooterNotes({
+  data,
+  forgetError,
+  onForget,
+}: {
+  data: UsageSummary;
+  forgetError: boolean;
+  onForget: () => void;
+}) {
+  const prices = data.prices;
+  const fallback = prices && prices.source !== "download" && prices.source !== "file";
+  const kinds = data.totals.cost_by_kind;
+  const costParts = (
+    [
+      ["Chat", kinds.chat],
+      ["Compaction", kinds.compaction],
+      ["Explore", kinds.explore],
+      ["Titles", kinds.title],
+      ["Other", kinds.other],
+    ] as const
+  ).filter(([, v]) => v > 0);
+  const hasDeleted = data.sessions.deleted > 0 || Boolean(data.legacy);
+
   return (
-    <div className="grid gap-0.5 text-[11.5px] text-text-faint">
-      <div>
-        {count(tools.calls, "tool call")}
-        {tools.errors > 0 && ` (${count(tools.errors, "error")})`}
-        {tools.top.length > 0 && ` · ${tools.top.map((t) => `${t.name} ${t.calls}`).join(", ")}`}
-      </div>
-      <div>
-        Stopped {outcomes.stopped} · Errors {outcomes.errors} · Rejected approvals {outcomes.rejected}
-        {data.edits > 0 && ` · Edited or retried ${data.edits}`}
+    <div className="grid gap-1 border-t border-border/60 pt-2.5 text-[11px] text-text-faint">
+      {costParts.length > 0 && (
+        <div>Cost split: {costParts.map(([k, v]) => `${k} ${usd(v)}`).join(" · ")}</div>
+      )}
+      {!!data.totals.unpriced && (
+        <div>{count(data.totals.unpriced, "reply", "replies")} unpriced (excluded from cost).</div>
+      )}
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className={fallback ? "text-danger" : undefined}>
+            Prices: {prices ? prices.summary : "unknown"}
+          </span>
+          {data.legacy && (
+            <>
+              <span>·</span>
+              <span title="Chats deleted before per-chat stats were kept; their tokens and cost are included in the totals above.">
+                Includes {count(data.legacy.messages, "older deleted reply", "older deleted replies")} (
+                {formatTokens(data.legacy.input + data.legacy.output)} tok
+                {data.legacy.cost > 0 ? `, ${usd(data.legacy.cost)}` : ""})
+              </span>
+            </>
+          )}
+          {forgetError && <span className="text-danger">· Couldn&apos;t forget deleted chats.</span>}
+        </div>
+        {hasDeleted && (
+          <button
+            type="button"
+            onClick={onForget}
+            className="shrink-0 underline underline-offset-2 hover:text-text-muted"
+          >
+            Forget deleted
+          </button>
+        )}
       </div>
     </div>
   );
@@ -341,54 +409,29 @@ export function UsageDashboard() {
             <Tile
               label="Sessions"
               value={String(data.sessions.total)}
-              sub={`${data.sessions.chat} chat · ${data.sessions.code} code · ${data.sessions.deleted} deleted${data.legacy ? " (+ older)" : ""}`}
+              sub={`${data.sessions.chat} chat · ${data.sessions.code} code${data.sessions.deleted > 0 ? ` · ${data.sessions.deleted} deleted` : ""}${data.legacy ? " · + older" : ""}`}
             />
             <Tile label="Messages" value={String(data.messages)} sub={count(data.replies, "reply", "replies")} />
             <Tile
-              label="Total tokens"
+              label="Tokens"
               value={formatTokens(data.totals.total)}
-              sub={`${formatTokens(data.totals.cache_read)} from cache`}
+              sub={`${formatTokens(data.totals.cache_read)} cached`}
             />
             <Tile
-              label="Estimated cost"
+              label="Est. cost"
               value={`${usd(data.totals.cost)}${data.totals.unpriced ? "+" : ""}`}
-              sub={data.favorite_model ? `mostly ${data.favorite_model}` : undefined}
+              sub={data.favorite_model ?? undefined}
             />
             <Tile
               label="Speed"
               value={data.tokens_per_sec == null ? "—" : `${data.tokens_per_sec} tok/s`}
-              sub="output over generating time"
+              sub="generation"
             />
             <Tile label="Peak hour" value={formatHour(data.peak_hour)} sub={`${data.active_days} active days`} />
           </div>
           <Heatmap data={data.by_day} />
-          <Activity data={data} />
-          <CostNotes data={data} />
-          {data.legacy && (
-            // Chats deleted before pos kept per-chat stats: tokens and cost are
-            // in the totals above; message/session counts stay separate.
-            <div className="text-[11.5px] text-text-faint">
-              Older deleted chats: {count(data.legacy.messages, "reply", "replies")},{" "}
-              {formatTokens(data.legacy.input + data.legacy.output)} tokens, {usd(data.legacy.cost)} (included in token
-              &amp; cost totals). Details unknown.
-            </div>
-          )}
-          {(data.sessions.deleted > 0 || data.legacy) && (
-            <div className="flex items-baseline justify-between gap-3 text-[11.5px] text-text-faint">
-              <span>
-                {forgetError
-                  ? "Couldn't forget deleted chats' usage. Try again."
-                  : "Deleted chats are still counted: the provider billed for them."}
-              </span>
-              <button
-                type="button"
-                onClick={forget}
-                className="shrink-0 underline underline-offset-2 hover:text-text-muted"
-              >
-                Forget deleted
-              </button>
-            </div>
-          )}
+          <ActivityCard data={data} />
+          <FooterNotes data={data} forgetError={forgetError} onForget={forget} />
         </>
       ) : (
         <>
