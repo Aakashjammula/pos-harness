@@ -332,8 +332,13 @@ def model_error(spec: str) -> str | None:
     if entry is not None:
         if entry.is_configured():
             return None
-        if entry.protocol == "openai":
-            return f"{entry.name} needs an API key (Settings → Providers or OPENAI_API_KEY)."
+        if entry.protocol in ("openai", "anthropic", "google_genai"):
+            env_hint = {
+                "openai": " or OPENAI_API_KEY",
+                "anthropic": " or ANTHROPIC_API_KEY",
+                "google_genai": " or GEMINI_API_KEY",
+            }[entry.protocol]
+            return f"{entry.name} needs an API key (Settings → Providers{env_hint})."
         if entry.protocol == "azure_openai":
             return f"{entry.name} needs an endpoint and API key (Settings → Providers)."
         return f"{entry.name} needs a Base URL (Settings → Providers)."
@@ -416,4 +421,23 @@ def build_model(spec: str, **kwargs: Any) -> Any:
         if entry.api_version:
             kwargs.setdefault("api_version", entry.api_version)
         return init_chat_model(f"azure_openai:{name}", **kwargs)
+    if entry is not None and entry.protocol == "anthropic":
+        kwargs.pop("use_responses_api", None)
+        kwargs.pop("output_version", None)
+        kwargs.pop("reasoning_effort", None)
+        api_key = entry.resolved_api_key()
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
+        base_url = entry.resolved_base_url()
+        if base_url:
+            kwargs.setdefault("base_url", base_url)
+        return init_chat_model(f"anthropic:{name}", **kwargs)
+    if entry is not None and entry.protocol == "google_genai":
+        kwargs.pop("use_responses_api", None)
+        kwargs.pop("output_version", None)
+        kwargs.pop("reasoning_effort", None)
+        api_key = entry.resolved_api_key()
+        if api_key:
+            kwargs.setdefault("google_api_key", api_key)
+        return init_chat_model(f"google_genai:{name}", **kwargs)
     return init_chat_model(f"{provider}:{name}", **kwargs)

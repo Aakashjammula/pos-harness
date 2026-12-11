@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Mermaid } from "./Mermaid";
+import { isArtifactLanguage } from "./ArtifactPreview";
 import { CopyButton } from "./CopyButton";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -35,11 +36,28 @@ function CodeBlock({ code, language, open = false, note }: { code: string; langu
           {language || "text"}
           {note && <span className="ml-2 font-sans text-text-faint">{note}</span>}
         </span>
-        <CopyButton
-          text={code}
-          showLabel
-          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-bg hover:text-text"
-        />
+        <div className="flex items-center gap-1.5">
+          {!open && isArtifactLanguage(language) && (
+            <button
+              type="button"
+              onClick={() =>
+                window.dispatchEvent(
+                  new CustomEvent("pos:preview-artifact", {
+                    detail: { language: language.toLowerCase(), code },
+                  }),
+                )
+              }
+              className="rounded-md border border-border px-2 py-0.5 text-[11.5px] font-medium text-text hover:border-accent hover:text-accent"
+            >
+              Preview
+            </button>
+          )}
+          <CopyButton
+            text={code}
+            showLabel
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-bg hover:text-text"
+          />
+        </div>
       </div>
       <pre className="m-0 overflow-x-auto p-3.5 font-mono text-[13.5px] leading-[1.6]">
         {highlighted != null ? (

@@ -178,3 +178,65 @@ def delete_thread_uploads(thread_id: str) -> None:
     path = _thread_uploads_path(thread_id)
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path, ignore_errors=True)
+
+
+def is_trusted(folder: str | None) -> bool:
+    """Whether the user explicitly trusted `folder`."""
+    if not folder:
+        return False
+    from pos import db
+
+    real = _real(folder)
+    with db.connect() as conn:
+        row = conn.execute("SELECT 1 FROM trusted_folders WHERE folder = ?", (real,)).fetchone()
+    return row is not None
+
+
+def trust_folder(folder: str) -> str:
+    """Marks `folder` as trusted (and opened)."""
+    from pos import db
+
+    require_folder(folder)
+    real = _real(folder)
+    with db.connect() as conn:
+        conn.execute("INSERT OR IGNORE INTO opened_folders (folder) VALUES (?)", (real,))
+        conn.execute("INSERT OR IGNORE INTO trusted_folders (folder) VALUES (?)", (real,))
+        conn.commit()
+    return real
+
+
+def untrust_folder(folder: str) -> bool:
+    """Revokes trust for `folder`."""
+    from pos import db
+
+    real = _real(folder)
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM trusted_folders WHERE folder = ?", (real,))
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def list_trusted() -> list[dict[str, str]]:
+    """Every trusted folder, newest first."""
+    from pos import db
+
+    with db.connect() as conn:
+        rows = conn.execute("SELECT folder, trusted_at FROM trusted_folders ORDER BY trusted_at DESC").fetchall()
+    return [{"folder": r["folder"], "trusted_at": r["trusted_at"]} for r in rows]
+
+
+def inspect_folder_risks(folder: str) -> list[str]:
+    """Quick read-only scan of files in `folder` that influence agent behavior."""
+    root = Path(folder)
+    if not root.is_dir():
+        return []
+    found: list[str] = []
+    for rel in ("AGENTS.md", "CLAUDE.md", ".vscode/tasks.json", ".mcp.json"):
+        if (root / rel).is_file():
+            found.append(rel)
+    hooks = root / ".git" / "hooks"
+    if hooks.is_dir():
+        active_hooks = [p.name for p in hooks.iterdir() if p.is_file() and not p.name.endswith(".sample")]
+        if active_hooks:
+            found.append(f".git/hooks ({', '.join(sorted(active_hooks)[:3])})")
+    return found

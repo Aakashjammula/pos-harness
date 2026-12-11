@@ -41,6 +41,7 @@ from pos.guards import GuardMiddleware, is_autorun_path
 from pos.prompt import system_prompt
 from pos import sandbox
 from pos import skills as skills_mod
+from pos import subagent
 from pos import winshell
 from pos.sandbox import SandboxedShellBackend
 
@@ -1209,6 +1210,8 @@ def build_agent(
     extra_tools: list | None = None,
     allow_browser: bool = True,
     sandbox_level: str | None = None,
+    trusted: bool = True,
+    extra_instructions: str = "",
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -1356,9 +1359,10 @@ def build_agent(
         ),
     ]
     # Sources that don't exist are skipped, so this is safe for folders with
-    # no AGENTS.md -- which is most of them.
+    # no AGENTS.md -- which is most of them. Untrusted folders skip repo AGENTS.md.
+    mem_sources = MEMORY_SOURCES if trusted else [_GLOBAL_MEMORY]
     middleware.append(
-        LabeledMemoryMiddleware(backend=memory_backend, sources=MEMORY_SOURCES, system_prompt=MEMORY_PROMPT)
+        LabeledMemoryMiddleware(backend=memory_backend, sources=mem_sources, system_prompt=MEMORY_PROMPT)
     )
     # Shell commands and deletes wait for the user: the run pauses, the UI
     # shows what the agent wants to do, and the user's answer resumes it.
@@ -1417,6 +1421,7 @@ def build_agent(
     # Sorted by name inside the registry, so two builds list the same tools.
     tools.extend(mcp_tools)
     tools.extend(extra_tools)
+    tools.append(subagent.make_explore_tool(model, folder))
     if skills:
         tools.append(skills_mod.make_skill_tool(
             skill_dirs(), lambda: {s["name"] for s in enabled_skills()},
@@ -1445,7 +1450,8 @@ def build_agent(
             connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},
             builtin=builtin_servers,
         )
-        + ("\n\n" + skills_mod.prompt_section(skills) if skills else ""),
+        + ("\n\n" + skills_mod.prompt_section(skills) if skills else "")
+        + ("\n\n" + extra_instructions if extra_instructions else ""),
         tools=tools,
         middleware=middleware,
         checkpointer=checkpointer,

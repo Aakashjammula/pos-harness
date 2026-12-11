@@ -24,6 +24,13 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TracePage } from "@/components/TracePage";
 import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
+import { FolderTrustBanner } from "@/components/FolderTrustBanner";
+import { checkFolderTrust, setFolderTrust } from "@/lib/files";
+import { compactThread } from "@/lib/commands";
+import { DoctorModal, MemoryEditorModal } from "@/components/CommandModals";
+import { assignSessionProject, getSessionProject, type ChatProject } from "@/lib/projects";
+import { ProjectsModal } from "@/components/ProjectsModal";
+import { ArtifactPreview, type ArtifactItem } from "@/components/ArtifactPreview";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { FeaturesDialog } from "@/components/FeaturesDialog";
 import { FolderChooser } from "@/components/FolderChooser";
@@ -46,6 +53,33 @@ export default function Home() {
   // other model gets its own default (see `levels` below).
   const [level, setLevel] = useState("");
   const [appMode, setAppModeState] = useState<AppMode>("code");
+  const [showMemoryModal, setShowMemoryModal] = useState(false);
+  const [showDoctorModal, setShowDoctorModal] = useState(false);
+  const [showProjectsModal, setShowProjectsModal] = useState(false);
+  const [activeProject, setActiveProject] = useState<ChatProject | null>(null);
+  const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
+
+  useEffect(() => {
+    const onPreview = (ev: Event) => {
+      const detail = (ev as CustomEvent<ArtifactItem>).detail;
+      if (detail?.code && detail?.language) setActiveArtifact(detail);
+    };
+    window.addEventListener("pos:preview-artifact", onPreview);
+    return () => window.removeEventListener("pos:preview-artifact", onPreview);
+  }, []);
+
+  useEffect(() => {
+    if (!session.threadId) return;
+    let live = true;
+    getSessionProject(session.threadId)
+      .then((proj) => {
+        if (live) setActiveProject(proj);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [session.threadId]);
   useEffect(() => {
     const saved = localStorage.getItem("pos.appMode");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
@@ -56,6 +90,43 @@ export default function Home() {
     localStorage.setItem("pos.appMode", next);
   }, []);
   const isChatMode = appMode === "chat";
+  const [folderTrust, setFolderTrustState] = useState<{ folder: string; trusted: boolean; risks: string[] } | null>(null);
+  const [trustDismissedFor, setTrustDismissedFor] = useState<string | null>(null);
+  const [trustBusy, setTrustBusy] = useState(false);
+
+  useEffect(() => {
+    const path = workspace.folderPath;
+    if (isChatMode || !path) {
+      setFolderTrustState(null);
+      return;
+    }
+    let cancelled = false;
+    checkFolderTrust(path)
+      .then((info) => {
+        if (!cancelled) setFolderTrustState(info);
+      })
+      .catch(() => {
+        if (!cancelled) setFolderTrustState(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isChatMode, workspace.folderPath]);
+
+  const isRestricted = !isChatMode && !!workspace.folderPath && folderTrust?.folder === workspace.folderPath && !folderTrust.trusted;
+  const showTrustBanner = isRestricted && trustDismissedFor !== workspace.folderPath;
+
+  const handleTrustFolder = useCallback(async () => {
+    const path = workspace.folderPath;
+    if (!path) return;
+    setTrustBusy(true);
+    try {
+      await setFolderTrust(path, true);
+      setFolderTrustState({ folder: path, trusted: true, risks: [] });
+    } finally {
+      setTrustBusy(false);
+    }
+  }, [workspace.folderPath]);
 
   // Kept across chats and reloads -- except Full auto, which is never the
   // remembered default: a reload falls back to the last safe mode.
@@ -210,6 +281,61 @@ export default function Home() {
   const chatCompactionUsd =
     session.lines.reduce((sum, l) => sum + (l.usage?.breakdown?.compaction?.cost_usd ?? 0), 0) || undefined;
 
+  const handleSlashCommand = useCallback(
+    async (command: string, arg?: string) => {
+      if (command === "memory") {
+        setShowMemoryModal(true);
+        return;
+      }
+      if (command === "doctor") {
+        setShowDoctorModal(true);
+        return;
+      }
+      if (command === "projects") {
+        setShowProjectsModal(true);
+        return;
+      }
+      if (command === "compact") {
+        if (!session.threadId) {
+          session.addNotice("Start a conversation before running /compact.");
+          return;
+        }
+        try {
+          const res = await compactThread(session.threadId, arg?.trim() || undefined, model || undefined);
+          if (res.compacted) {
+            session.addNotice(
+              `Compacted ${res.messages_compacted ?? 0} earlier messages (saved ~${(res.saved_tokens ?? 0).toLocaleString()} tokens).`,
+            );
+          } else {
+            session.addNotice(res.reason || "Nothing to compact yet.");
+          }
+        } catch (e) {
+          session.addNotice(e instanceof Error ? e.message : "Compaction failed.", "error");
+        }
+        return;
+      }
+      if (command === "init") {
+        if (isChatMode || !workspace.folderPath) {
+          session.addNotice("Open a project folder in Code mode to run /init.");
+          return;
+        }
+        session.sendText(
+          "Inspect this repository's structure, build/test commands, and conventions, then write a concise AGENTS.md (under 150 lines) at the project root.",
+          {
+            folder: workspace.folderPath,
+            chatMode: false,
+            reasoningEffort: effectiveLevel,
+            model,
+            permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+            sandboxLevel: isRestricted ? "strict" : chatSandbox,
+            restricted: isRestricted,
+          },
+        );
+      }
+    },
+    [session, model, isChatMode, workspace.folderPath, effectiveLevel, isRestricted, permissionMode, chatSandbox],
+  );
+
   const handleSendText = useCallback(
     (
       text: string,
@@ -217,8 +343,14 @@ export default function Home() {
       modelOverride?: string,
       attachments?: TurnAttachment[],
       threadIdOverride?: string,
-    ) =>
-      session.sendText(text, {
+    ) => {
+      const trimmed = text.trim();
+      const slashMatch = /^\/(compact|init|memory|doctor|projects)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+      if (slashMatch && !images?.length && !attachments?.length) {
+        void handleSlashCommand(slashMatch[1].toLowerCase(), slashMatch[2]);
+        return;
+      }
+      return session.sendText(text, {
         folder: isChatMode ? null : workspace.folderPath,
         chatMode: isChatMode,
         reasoningEffort: modelOverride ? "" : effectiveLevel,
@@ -226,10 +358,13 @@ export default function Home() {
         images,
         attachments,
         threadIdOverride,
-        permissionMode,
-        sandboxLevel: chatSandbox,
-      }),
-    [session, isChatMode, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+        permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+        sandboxLevel: isRestricted ? "strict" : chatSandbox,
+        restricted: isRestricted,
+        projectId: isChatMode ? activeProject?.id ?? null : null,
+      });
+    },
+    [session, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // Edit and Retry: the same message settings, as a new version of that message.
@@ -240,11 +375,13 @@ export default function Home() {
         chatMode: isChatMode,
         reasoningEffort: effectiveLevel,
         model,
-        permissionMode,
-        sandboxLevel: chatSandbox,
+        permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+        sandboxLevel: isRestricted ? "strict" : chatSandbox,
+        restricted: isRestricted,
+        projectId: isChatMode ? activeProject?.id ?? null : null,
         editOf: turnId,
       }),
-    [session, isChatMode, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+    [session, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // The ◀ n/N ▶ arrows: the chat (and the folder) as that version left it.
@@ -489,6 +626,9 @@ export default function Home() {
           onDraftTaken={session.takeRefusedDraft}
           onOpenFeatures={() => setShowFeatures(true)}
           onOpenSidebar={() => setSidebarOpen(true)}
+          onSlashCommand={handleSlashCommand}
+          activeProjectName={isChatMode ? activeProject?.name ?? null : null}
+          onOpenProjects={isChatMode ? () => setShowProjectsModal(true) : undefined}
           notice={
             session.pendingPlan && !session.replying && !readOnly ? (
               <PlanCard
@@ -541,6 +681,14 @@ export default function Home() {
                   workspace.setFolder(null);
                   workspace.openFolder();
                 }}
+              />
+            ) : showTrustBanner && workspace.folderPath ? (
+              <FolderTrustBanner
+                folder={workspace.folderPath}
+                risks={folderTrust?.risks ?? []}
+                busy={trustBusy}
+                onTrust={handleTrustFolder}
+                onStayRestricted={() => setTrustDismissedFor(workspace.folderPath)}
               />
             ) : null
           }
@@ -624,6 +772,39 @@ export default function Home() {
           danger
           onConfirm={handleConfirmDelete}
           onCancel={() => setPendingDelete(null)}
+        />
+      )}
+      {showMemoryModal && (
+        <MemoryEditorModal
+          folder={isChatMode ? null : workspace.folderPath}
+          onClose={() => setShowMemoryModal(false)}
+        />
+      )}
+      {showDoctorModal && (
+        <DoctorModal
+          folder={isChatMode ? null : workspace.folderPath}
+          model={model || null}
+          onClose={() => setShowDoctorModal(false)}
+        />
+      )}
+      {showProjectsModal && (
+        <ProjectsModal
+          open={showProjectsModal}
+          activeProjectId={activeProject?.id ?? null}
+          onSelectProject={async (proj) => {
+            setActiveProject(proj);
+            if (session.threadId) {
+              await assignSessionProject(session.threadId, proj?.id ?? null).catch(() => {});
+            }
+          }}
+          onClose={() => setShowProjectsModal(false)}
+        />
+      )}
+      {activeArtifact && (
+        <ArtifactPreview
+          artifact={activeArtifact}
+          mode="modal"
+          onClose={() => setActiveArtifact(null)}
         />
       )}
     </div>

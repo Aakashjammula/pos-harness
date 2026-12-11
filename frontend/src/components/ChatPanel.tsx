@@ -92,6 +92,12 @@ interface ChatPanelProps {
   onDraftTaken?: () => void;
   /** Opens the chat list, which is a drawer on narrow screens. */
   onOpenSidebar?: () => void;
+  /** Handles built-in slash commands (/compact, /init, /memory, /doctor, /projects). */
+  onSlashCommand?: (command: string, arg?: string) => void;
+  /** Active Chat Mode project name (if assigned). */
+  activeProjectName?: string | null;
+  /** Opens the Chat Mode Projects modal. */
+  onOpenProjects?: () => void;
 }
 
 /** What "/" offers at the start of the box. */
@@ -105,6 +111,11 @@ interface Attachment {
 }
 
 const COMMANDS: MenuItem[] = [
+  { key: "compact", label: "/compact", detail: "Compact conversation history to free context window", icon: "⇕" },
+  { key: "init", label: "/init", detail: "Inspect this project and create/update AGENTS.md", icon: "◈" },
+  { key: "memory", label: "/memory", detail: "Edit Global or Project AGENTS.md instructions", icon: "✎" },
+  { key: "doctor", label: "/doctor", detail: "Run diagnostics (model, providers, sandbox, trust, MCP)", icon: "✚" },
+  { key: "projects", label: "/projects", detail: "Manage Chat Mode Projects & knowledge files", icon: "◫" },
   { key: "new", label: "/new", detail: "Start a new chat in this folder", icon: "+" },
   { key: "clear", label: "/clear", detail: "Clear the conversation (starts a new chat)", icon: "⌫" },
   { key: "upload", label: "/upload", detail: "Attach files or images (Ctrl+U)", icon: "⇪" },
@@ -206,6 +217,9 @@ export function ChatPanel({
   onSwitchVersion,
   sandboxWarning,
   onOpenSidebar,
+  onSlashCommand,
+  activeProjectName,
+  onOpenProjects,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -338,6 +352,15 @@ export function ChatPanel({
       else if (item.key === "files") onToggleFiles();
       else if (item.key === "help") setShowHelp(true);
       else if (item.key === "model") setMenu({ kind: "model", query: "", start: 0 });
+      else if (
+        item.key === "compact" ||
+        item.key === "init" ||
+        item.key === "memory" ||
+        item.key === "doctor" ||
+        item.key === "projects"
+      ) {
+        onSlashCommand?.(item.key);
+      }
       return;
     }
     // A file: replace "@what-was-typed" with its path. A folder stays open,
@@ -575,6 +598,20 @@ export function ChatPanel({
             className="rounded-full border border-border px-2.5 py-1 text-[12.5px] font-medium text-text-muted hover:border-text-muted hover:text-text"
           >
             Features
+          </button>
+        )}
+        {chatMode && onOpenProjects && (
+          <button
+            type="button"
+            onClick={onOpenProjects}
+            title="Assign a Chat Project (shared instructions & knowledge files)"
+            className={`rounded-full border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+              activeProjectName
+                ? "border-accent/50 bg-accent/10 text-accent"
+                : "border-border text-text-muted hover:border-text-muted hover:text-text"
+            }`}
+          >
+            {activeProjectName ? `Project: ${activeProjectName}` : "Projects"}
           </button>
         )}
         {lines.some((l) => l.usage) && (

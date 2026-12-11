@@ -55,7 +55,13 @@ _retry_after = 0.0
 
 # models.dev keys Azure models under "azure", but init_chat_model wants
 # "azure_openai". Anthropic and the rest are listed under their own names.
-_PROVIDER_ALIASES = {"azure_openai": "azure"}
+_PROVIDER_ALIASES = {
+    "azure_openai": "azure",
+    "google_genai": "google",
+    "dashscope": "alibaba",
+    "zhipu": "zhipuai",
+    "github_models": "github-models",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -135,9 +141,9 @@ def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | 
     level = (chosen or "").lower()
     if level not in info.thinking:
         return None
-    if provider == "lmstudio":
-        # LM Studio takes OpenAI's effort words: "none" is off, and "on" is
-        # what it does unasked (any other word logs a warning and means on).
+    if provider in ("lmstudio", "llamacpp"):
+        # LM Studio and llama-server take OpenAI's effort words: "none" is off,
+        # and "on" is their default (any other word means on).
         return "none" if level == "off" else None
     return level
 
@@ -732,6 +738,66 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
             return [], err, "error"
         return merged, err, "online"
 
+    if entry.protocol == "anthropic":
+        api_key = entry.resolved_api_key()
+        base = (entry.resolved_base_url() or "https://api.anthropic.com").rstrip("/")
+        req = urllib.request.Request(
+            f"{base}/v1/models",
+            headers={
+                "User-Agent": "pos-harness",
+                "x-api-key": api_key,
+                "anthropic-version": "2023-06-01",
+            },
+        )
+        ids: list[str] = []
+        err: str | None = None
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or 5.0) as resp:
+                payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
+            ids = sorted(m["id"] for m in payload.get("data", []) if isinstance(m, dict) and m.get("id"))
+        except urllib.error.HTTPError as e:
+            err = f"Anthropic returned HTTP {e.code}."
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+            err = f"Could not reach Anthropic ({e})."
+        merged = list(ids)
+        for m in entry.models:
+            if m not in merged:
+                merged.append(m)
+        if err and not merged:
+            return [], err, "error"
+        return merged, err, "online"
+
+    if entry.protocol == "google_genai":
+        api_key = entry.resolved_api_key()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={urllib.parse.quote(api_key, safe='')}"
+        req = urllib.request.Request(url, headers={"User-Agent": "pos-harness"})
+        ids = []
+        err = None
+        try:
+            with urllib.request.urlopen(req, timeout=timeout or 5.0) as resp:
+                payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
+            for m in payload.get("models", []):
+                if not isinstance(m, dict):
+                    continue
+                methods = m.get("supportedGenerationMethods") or []
+                if methods and "generateContent" not in methods:
+                    continue
+                name = str(m.get("name") or "").removeprefix("models/")
+                if name:
+                    ids.append(name)
+            ids.sort()
+        except urllib.error.HTTPError as e:
+            err = f"Google Gemini returned HTTP {e.code}."
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
+            err = f"Could not reach Google Gemini ({e})."
+        merged = list(ids)
+        for m in entry.models:
+            if m not in merged:
+                merged.append(m)
+        if err and not merged:
+            return [], err, "error"
+        return merged, err, "online"
+
     # openai_compatible (LM Studio, llama.cpp, Ollama, OpenRouter, custom...)
     base_url = entry.resolved_base_url()
     api_key = entry.resolved_api_key()
@@ -808,6 +874,8 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
             context_window=llama.context_window or info.context_window,
             vision=info.vision or llama.vision,
             reasoning=info.reasoning or llama.reasoning,
+            thinking=llama.thinking or info.thinking,
+            thinking_default=llama.thinking_default or info.thinking_default,
         )
     return info
 
@@ -842,10 +910,13 @@ def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
                            "(set POS_CONTEXT_WINDOW).", host, info.name)
         return info
     template = str(props.get("chat_template") or "")
+    has_reasoning = info.reasoning or "<think>" in template or "enable_thinking" in template
     return dataclasses.replace(
         info,
         context_window=int(window) if window else None,
-        reasoning=info.reasoning or "<think>" in template or "enable_thinking" in template,
+        reasoning=has_reasoning,
+        thinking=("off", "on") if has_reasoning and not info.thinking else info.thinking,
+        thinking_default="on" if has_reasoning and not info.thinking_default else info.thinking_default,
         vision=bool((props.get("modalities") or {}).get("vision")),
     )
 
