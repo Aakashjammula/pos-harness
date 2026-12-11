@@ -51,6 +51,12 @@ def list_providers(check: bool = True):
     return {"providers": [_with_status(p, check=check) for p in providers.load_all()]}
 
 
+@router.get("/catalog")
+def list_provider_catalog():
+    """OpenCode-style one-click provider presets (Anthropic, Gemini, OpenRouter, DeepSeek, Groq, ...)."""
+    return {"catalog": providers.catalog()}
+
+
 @router.post("")
 def create_or_update_provider(body: ProviderPayload):
     data = body.model_dump(exclude_unset=True)

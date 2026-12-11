@@ -1,15 +1,16 @@
 import { useRef, useState } from "react";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import type { SandboxLevel } from "@/lib/chatStream";
+import { GlobeIcon } from "./icons";
 
-const LEVELS: { key: SandboxLevel; label: string; detail: string }[] = [
-  { key: "strict", label: "Strict", detail: "No network. Commands see only this folder." },
-  { key: "local", label: "Local", detail: "This machine's allowed ports only, no internet." },
-  { key: "packages", label: "Packages", detail: "Package registries only: PyPI, npm, crates.io, GitHub." },
-  { key: "network", label: "Network", detail: "Full internet. Still kept inside this folder." },
+const LEVELS: { key: SandboxLevel; label: string; short: string; detail: string }[] = [
+  { key: "strict", label: "Offline", short: "Offline", detail: "No network access. Commands stay inside this folder." },
+  { key: "local", label: "Localhost", short: "Localhost", detail: "Allowed local ports only, no internet." },
+  { key: "packages", label: "Trusted", short: "Trusted", detail: "Package registries & GitHub only (PyPI, npm, crates.io)." },
+  { key: "network", label: "Full internet", short: "Full net", detail: "Unrestricted internet. Still sandboxed to this folder." },
 ];
 
-const LABELS: Record<string, string> = Object.fromEntries(LEVELS.map((l) => [l.key, l.label]));
+const SHORT_LABELS: Record<string, string> = Object.fromEntries(LEVELS.map((l) => [l.key, l.short]));
 
 /**
  * The chat's sandbox level, beside the permission mode. `level` is the one
@@ -40,14 +41,15 @@ export function SandboxPicker({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`rounded-md px-2 py-1 text-[12.5px] ${level === "network" ? "text-danger" : "text-text-muted hover:text-text"}`}
-        title="Sandbox level for this chat's commands"
+        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] ${level === "network" ? "text-danger" : "text-text-muted hover:text-text"}`}
+        title="Sandbox network access for this chat's commands"
       >
-        {LABELS[level] ?? level}
+        <GlobeIcon className="h-3.5 w-3.5 shrink-0" />
+        {SHORT_LABELS[level] ?? level}
       </button>
       {open && (
         <div className="absolute right-0 bottom-full z-20 mb-1.5 w-[290px] rounded-xl border border-border bg-bg p-1.5 shadow-xl">
-          <div className="px-2 pt-1 pb-1.5 text-[11.5px] text-text-faint">Sandbox for this chat</div>
+          <div className="px-2 pt-1 pb-1.5 text-[11.5px] text-text-faint">Sandbox network</div>
           {LEVELS.map((l) => (
             <button
               key={l.key}

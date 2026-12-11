@@ -75,6 +75,10 @@ export interface ChatRequest {
   edit_of?: number;
   /** General Chat mode (no project folder required). */
   chat_mode?: boolean;
+  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + Offline. */
+  restricted?: boolean;
+  /** Optional Chat Mode project id. */
+  project_id?: string | null;
 }
 
 /** The sandbox levels a chat can pick. `off` is only ever set in pos's .env. */

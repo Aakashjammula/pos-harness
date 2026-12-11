@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { SessionSummary } from "@/lib/sessions";
+import { searchSessions, type SessionSearchResult, type SessionSummary } from "@/lib/sessions";
 import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
 
 export type AppMode = "chat" | "code";
@@ -59,6 +59,82 @@ export function Sidebar({
   // The chat being renamed, and its draft title.
   const [renaming, setRenaming] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // Search across chats (instant local title filter + 200ms debounced server search).
+  const [searchQuery, setSearchQuery] = useState("");
+  const [remoteResults, setRemoteResults] = useState<SessionSearchResult[] | null>(null);
+  const [searching, setSearching] = useState(false);
+
+  const trimmedQuery = searchQuery.trim();
+
+  const localMatches = useMemo<SessionSearchResult[]>(() => {
+    if (!trimmedQuery) return [];
+    const needle = trimmedQuery.toLowerCase();
+    return (sessions ?? [])
+      .filter((s) => (s.title || "Untitled chat").toLowerCase().includes(needle))
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        folder: s.folder,
+        updated_at: s.created_at,
+        match_type: "title" as const,
+        snippet: (s.title || "Untitled chat").replace(/^⏰\s*/, ""),
+      }));
+  }, [sessions, trimmedQuery]);
+
+  useEffect(() => {
+    if (!trimmedQuery) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- resets search results when query is cleared
+      setRemoteResults(null);
+      setSearching(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setRemoteResults(null);
+    setSearching(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const results = await searchSessions(trimmedQuery, 20, controller.signal);
+        if (!controller.signal.aborted) {
+          setRemoteResults(results);
+          setSearching(false);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
+      }
+    }, 200);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmedQuery]);
+
+  const searchResults = useMemo<SessionSearchResult[]>(() => {
+    if (!trimmedQuery) return [];
+    if (remoteResults === null) return localMatches;
+    const seen = new Set(remoteResults.map((r) => r.id));
+    const merged = [...remoteResults];
+    for (const local of localMatches) {
+      if (!seen.has(local.id)) merged.push(local);
+    }
+    return merged;
+  }, [trimmedQuery, remoteResults, localMatches]);
+
+  const selectSearchResult = (result: SessionSearchResult) => {
+    const existing = (sessions ?? []).find((s) => s.id === result.id);
+    const summary: SessionSummary = existing ?? {
+      id: result.id,
+      folder: result.folder,
+      title: result.title,
+      created_at: result.updated_at,
+      folder_exists: true,
+    };
+    onSelectSession(summary);
+  };
 
   const startRename = (s: SessionSummary) => {
     setRenaming(s.id);
@@ -173,6 +249,44 @@ export function Sidebar({
         + New chat
       </button>
 
+      <div className="mx-2 mt-1.5 flex items-center gap-1.5 rounded-lg border border-border bg-surface-sunken px-2 py-1 focus-within:border-accent">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="h-3.5 w-3.5 shrink-0 text-text-faint"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="8" />
+          <path d="m21 21-4.3-4.3" />
+        </svg>
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setSearchQuery("");
+          }}
+          placeholder="Search chats…"
+          aria-label="Search chats"
+          className="min-w-0 flex-1 bg-transparent text-[12.5px] text-text placeholder:text-text-faint outline-none"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            onClick={() => setSearchQuery("")}
+            aria-label="Clear search"
+            title="Clear search"
+            className="shrink-0 rounded px-1 text-[14px] leading-none text-text-faint hover:text-text"
+          >
+            ×
+          </button>
+        )}
+      </div>
+
       {appMode === "code" && (
         <button
           type="button"
@@ -197,7 +311,54 @@ export function Sidebar({
       </button>
 
       <div className="mt-2 flex flex-col gap-0.5">
-        {sessions === null ? (
+        {trimmedQuery ? (
+          <>
+            <div className="flex items-center justify-between px-2 pt-1 pb-0.5 text-[11.5px] font-medium text-text-faint">
+              <span>Search results</span>
+              {searching && <span className="text-[11px] font-normal">Searching…</span>}
+            </div>
+            {searchResults.length === 0 ? (
+              <div className="px-2 py-1 text-[12.5px] text-text-faint">
+                {searching ? "Searching…" : "No matching chats."}
+              </div>
+            ) : (
+              searchResults.map((r) => {
+                const title = (r.title || "Untitled chat").replace(/^⏰\s*/, "");
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={close(() => selectSearchResult(r))}
+                    aria-current={r.id === activeSessionId ? "true" : undefined}
+                    className={`mx-0.5 flex flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface-sunken ${
+                      r.id === activeSessionId ? "bg-surface-sunken" : ""
+                    }`}
+                  >
+                    <div className="flex w-full items-center gap-1.5">
+                      <span
+                        className={`min-w-0 flex-1 truncate text-[13px] ${
+                          r.id === activeSessionId ? "font-medium text-text" : "text-text-muted"
+                        }`}
+                      >
+                        {title}
+                      </span>
+                      {r.folder && (
+                        <span className="shrink-0 truncate max-w-[80px] text-[10.5px] text-text-faint">
+                          {basename(r.folder)}
+                        </span>
+                      )}
+                    </div>
+                    {r.snippet && (
+                      <span className="line-clamp-2 text-[11.5px] leading-snug text-text-faint">
+                        {r.snippet}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </>
+        ) : sessions === null ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">Loading…</div>
         ) : appMode === "chat" ? (
           chatSessions.length === 0 ? (

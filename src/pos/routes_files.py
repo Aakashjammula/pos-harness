@@ -247,3 +247,38 @@ def fs_preview(key: str, path: str):
     if target.is_dir():
         raise HTTPException(status_code=400, detail="That is a folder; preview a file in it.")
     return FileResponse(target, headers=_PREVIEW_HEADERS)
+
+
+class TrustBody(BaseModel):
+    folder: str
+    trusted: bool = True
+
+
+@router.get("/fs/trust")
+def fs_trust_status(folder: str):
+    """Whether `folder` is trusted, plus any config/instruction files found inside it."""
+    root = _open_folder(folder)
+    return {
+        "folder": str(root),
+        "trusted": folders.is_trusted(str(root)),
+        "risks": folders.inspect_folder_risks(str(root)),
+    }
+
+
+@router.post("/fs/trust")
+def fs_set_trust(body: TrustBody):
+    """Grants or revokes trust for `body.folder`."""
+    try:
+        if body.trusted:
+            real = folders.trust_folder(body.folder)
+            return {"folder": real, "trusted": True}
+        folders.untrust_folder(body.folder)
+        return {"folder": body.folder, "trusted": False}
+    except folders.FolderError as e:
+        raise HTTPException(status_code=400, detail=e.message) from e
+
+
+@router.get("/fs/trusted")
+def fs_list_trusted():
+    """All folders the user has trusted, for Settings → Safety."""
+    return {"folders": folders.list_trusted()}

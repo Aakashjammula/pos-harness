@@ -12,6 +12,7 @@ import {
 import { AddConnector } from "./AddConnector";
 import { AddLocalConnector } from "./AddLocalConnector";
 import { ProvidersSettings } from "./ProvidersSettings";
+import { listTrustedFolders, setFolderTrust } from "@/lib/files";
 import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, type Preset, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
@@ -349,6 +350,14 @@ function General({
 }
 
 function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
+  const [trusted, setTrusted] = useState<{ folder: string; trusted_at: string }[]>([]);
+  useEffect(() => {
+    listTrustedFolders().then(setTrusted).catch(() => setTrusted([]));
+  }, []);
+  const revoke = async (folder: string) => {
+    await setFolderTrust(folder, false);
+    setTrusted((prev) => prev.filter((f) => f.folder !== folder));
+  };
   return (
     <>
       <Title>Safety</Title>
@@ -366,6 +375,30 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
       <Row label="Never reachable" hint="For file tools and shell commands alike.">
         .env, keys, ~/.ssh, pos&apos;s own data
       </Row>
+      <div className="mt-6">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">Trusted folders</h3>
+        <p className="m-0 mt-1 text-[12px] text-text-faint">
+          Untrusted folders ignore repo AGENTS.md and stay locked to Manual + Offline until you trust them.
+        </p>
+        <div className="mt-2.5 divide-y divide-border rounded-xl border border-border">
+          {trusted.length === 0 ? (
+            <div className="px-3.5 py-2.5 text-[12.5px] text-text-faint">No trusted folders yet.</div>
+          ) : (
+            trusted.map((f) => (
+              <div key={f.folder} className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <span className="min-w-0 truncate font-mono text-[12px] text-text">{f.folder}</span>
+                <button
+                  type="button"
+                  onClick={() => revoke(f.folder)}
+                  className="shrink-0 rounded-md border border-border px-2.5 py-1 text-[12px] text-text-muted hover:bg-surface-sunken hover:text-danger"
+                >
+                  Revoke
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
     </>
   );
 }

@@ -116,3 +116,32 @@ export async function uploadThreadAttachment(
   }
   return res.json();
 }
+
+export interface FolderTrustInfo {
+  folder: string;
+  trusted: boolean;
+  risks: string[];
+}
+
+export async function checkFolderTrust(folder: string): Promise<FolderTrustInfo> {
+  const res = await fetch(`${API_URL}/fs/trust?folder=${encodeURIComponent(folder)}`);
+  if (!res.ok) throw new Error(`GET /fs/trust failed: ${res.status}`);
+  return res.json();
+}
+
+export async function setFolderTrust(folder: string, trusted: boolean): Promise<{ folder: string; trusted: boolean }> {
+  const res = await fetch(`${API_URL}/fs/trust`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ folder, trusted }),
+  });
+  if (!res.ok) throw new Error(`POST /fs/trust failed: ${res.status}`);
+  return res.json();
+}
+
+export async function listTrustedFolders(): Promise<{ folder: string; trusted_at: string }[]> {
+  const res = await fetch(`${API_URL}/fs/trusted`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.folders ?? [];
+}

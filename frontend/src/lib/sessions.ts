@@ -27,6 +27,31 @@ export async function fetchSessions(folder?: string | null): Promise<SessionSumm
   return res.json();
 }
 
+export interface SessionSearchResult {
+  id: string;
+  title: string | null;
+  folder: string | null;
+  updated_at: string;
+  match_type: "title" | "message";
+  snippet: string;
+}
+
+export async function searchSessions(
+  query: string,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<SessionSearchResult[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const res = await fetch(
+    `${API_URL}/sessions/search?q=${encodeURIComponent(q)}&limit=${encodeURIComponent(String(limit))}`,
+    { signal },
+  );
+  if (!res.ok) throw new Error(`GET /sessions/search failed: ${res.status}`);
+  const data: { results?: SessionSearchResult[] } = await res.json();
+  return data.results ?? [];
+}
+
 export interface StoredTurn {
   id?: number;
   role: "user" | "assistant";

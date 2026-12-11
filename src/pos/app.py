@@ -71,13 +71,17 @@ from pos import mcp
 from pos import meter as meter_mod
 from pos import models as models_mod
 from pos import pricing
+from pos import projects as projects_mod
 from pos import prompt
+from pos import routes_commands
 from pos import routes_files
 from pos import routes_diff
 from pos import routes_features
 from pos import routes_mcp
+from pos import routes_projects
 from pos import routes_providers
 from pos import routes_schedules
+from pos import routes_search
 from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
@@ -174,6 +178,10 @@ class ChatBody(BaseModel):
     # General Chat mode (like Claude Chat): no project folder required; runs
     # in an isolated scratch directory under POS_DATA_DIR/chats/<thread_id>.
     chat_mode: bool = False
+    # Untrusted workspace mode: skip repo AGENTS.md, enforce Manual + Offline.
+    restricted: bool = False
+    # Optional Chat Mode project id (injects project instructions & knowledge files).
+    project_id: str | None = None
 
 
 class StopBody(BaseModel):
@@ -579,6 +587,9 @@ app.include_router(routes_features.router)
 app.include_router(routes_diff.router)
 app.include_router(routes_providers.router)
 app.include_router(routes_schedules.router)
+app.include_router(routes_commands.router)
+app.include_router(routes_projects.router)
+app.include_router(routes_search.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -920,6 +931,19 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         recheck = None
         if unattended is None and thread_id and body.edit_of is None:
             recheck = await asyncio.to_thread(_pending_calls, thread_id)
+        if body.restricted and not is_chat_mode:
+            if permission_mode in ("auto", "full"):
+                permission_mode = "manual"
+            chat_level = "strict"
+        project_ctx = ""
+        if is_chat_mode:
+            if body.project_id:
+                await asyncio.to_thread(projects_mod.assign_session, thread_id, body.project_id)
+            proj = await asyncio.to_thread(
+                lambda: projects_mod.get_project(body.project_id) if body.project_id else projects_mod.get_session_project(thread_id)
+            )
+            if proj:
+                project_ctx = await asyncio.to_thread(projects_mod.build_project_context, proj["id"])
         # "Always allow in this chat", saved so it survives a restart.
         always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
         # Before the agent: its shell commands watch this too, so Stop
@@ -950,6 +974,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
                 sandbox_level=chat_level,
+                trusted=is_chat_mode or not body.restricted,
+                extra_instructions=project_ctx,
                 # Only a level this model has, in its provider's words; a
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.

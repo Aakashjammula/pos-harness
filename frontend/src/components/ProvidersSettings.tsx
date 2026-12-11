@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   deleteProvider,
+  listProviderCatalog,
   listProviders,
   patchProvider,
   saveProvider,
   testProvider,
+  type ProviderCatalogItem,
   type ProviderInfo,
   type ProviderProtocol,
   type ProviderStatus,
@@ -74,6 +76,10 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
 
 export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps) {
   const [items, setItems] = useState<ProviderInfo[]>([]);
+  const [catalog, setCatalog] = useState<ProviderCatalogItem[]>([]);
+  const [catalogSearch, setCatalogSearch] = useState("");
+  const [catalogCategory, setCatalogCategory] = useState<"all" | "frontier" | "cloud" | "local">("all");
+  const [formEnvHint, setFormEnvHint] = useState("");
   const [loading, setLoading] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -95,8 +101,9 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
     setLoading(true);
     setError(null);
     try {
-      const list = await listProviders(true);
+      const [list, cat] = await Promise.all([listProviders(true), listProviderCatalog().catch(() => [])]);
       setItems(list);
+      setCatalog(cat);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load providers.");
     } finally {
@@ -135,7 +142,25 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
     setFormModels("");
     setFormWireApi("chat_completions");
     setFormLocal(false);
+    setFormEnvHint("");
     setError(null);
+  };
+
+  const startAddFromCatalog = (preset: ProviderCatalogItem) => {
+    setEditingId(null);
+    setAdding(true);
+    setFormId(preset.id);
+    setFormName(preset.name);
+    setFormProtocol(preset.protocol);
+    setFormBaseUrl(preset.base_url);
+    setFormApiKey("");
+    setFormApiVersion("");
+    setFormModels(preset.models.join(", "));
+    setFormWireApi(preset.wire_api);
+    setFormLocal(preset.local);
+    setFormEnvHint(preset.env_var);
+    setError(null);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleToggle = async (p: ProviderInfo, enabled: boolean) => {
@@ -205,6 +230,7 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
         const exists = prev.some((x) => x.id === saved.id);
         return exists ? prev.map((x) => (x.id === saved.id ? saved : x)) : [...prev, saved];
       });
+      setCatalog((prev) => prev.map((c) => (c.id === saved.id ? { ...c, added: true } : c)));
       setEditingId(null);
       setAdding(false);
       onProvidersChanged();
@@ -221,6 +247,7 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
     try {
       await deleteProvider(p.id);
       setItems((prev) => prev.filter((x) => x.id !== p.id));
+      setCatalog((prev) => prev.map((c) => (c.id === p.id ? { ...c, added: false } : c)));
       if (editingId === p.id) setEditingId(null);
       onProvidersChanged();
     } catch (e) {
@@ -259,7 +286,24 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
         </div>
       )}
 
-      {formProtocol !== "openai" && (
+      {isNew && (
+        <label className="grid gap-1 text-[12px] text-text-muted">
+          Protocol
+          <select
+            className={inputCls}
+            value={formProtocol}
+            onChange={(e) => setFormProtocol(e.target.value as ProviderProtocol)}
+          >
+            <option value="openai_compatible">OpenAI-compatible (OpenRouter, DeepSeek, Groq, vLLM, …)</option>
+            <option value="anthropic">Anthropic (Claude native)</option>
+            <option value="google_genai">Google Gemini (native)</option>
+            <option value="openai">OpenAI (native)</option>
+            <option value="azure_openai">Azure OpenAI</option>
+          </select>
+        </label>
+      )}
+
+      {formProtocol !== "openai" && formProtocol !== "anthropic" && formProtocol !== "google_genai" && (
         <label className="grid gap-1 text-[12px] text-text-muted">
           {formProtocol === "azure_openai" ? "Azure Endpoint URL" : "Base URL"}
           <input
@@ -276,13 +320,24 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
       )}
 
       <label className="grid gap-1 text-[12px] text-text-muted">
-        API Key {existing?.api_key_hint ? `(saved: ${existing.api_key_hint} — leave blank to keep)` : "(optional for local servers, or $ENV_VAR)"}
+        API Key{" "}
+        {existing?.api_key_hint
+          ? `(saved: ${existing.api_key_hint} — leave blank to keep)`
+          : formEnvHint
+            ? `(paste key or $${formEnvHint})`
+            : "(optional for local servers, or $ENV_VAR)"}
         <input
           type="password"
           className={inputCls}
           value={formApiKey}
           onChange={(e) => setFormApiKey(e.target.value)}
-          placeholder={existing?.has_api_key ? "Leave blank to keep existing key" : "sk-... or $OPENAI_API_KEY"}
+          placeholder={
+            existing?.has_api_key
+              ? "Leave blank to keep existing key"
+              : formEnvHint
+                ? `Paste key or $${formEnvHint}`
+                : "sk-... or $OPENAI_API_KEY"
+          }
         />
       </label>
 
@@ -409,7 +464,14 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
                     <StatusBadge status={p.status} count={p.discovered_models.length} />
                   </div>
                   <div className="mt-0.5 truncate text-[12px] text-text-faint">
-                    {p.base_url || (p.protocol === "openai" ? "https://api.openai.com/v1" : "No endpoint set")}
+                    {p.base_url ||
+                      (p.protocol === "openai"
+                        ? "https://api.openai.com/v1"
+                        : p.protocol === "anthropic"
+                          ? "https://api.anthropic.com"
+                          : p.protocol === "google_genai"
+                            ? "https://generativelanguage.googleapis.com"
+                            : "No endpoint set")}
                     {p.status_error && p.status !== "offline" ? ` — ${p.status_error}` : ""}
                   </div>
                 </div>
@@ -451,6 +513,84 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
               {editingId === p.id && renderForm(false, p)}
             </div>
           ))}
+        </div>
+      )}
+
+      {catalog.length > 0 && (
+        <div className="mt-8 border-t border-border pt-6">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="m-0 text-[14px] font-semibold text-text">Provider catalog</h3>
+              <p className="m-0 mt-0.5 text-[12px] text-text-faint">
+                One-click presets for frontier APIs, cloud gateways, and local servers.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(["all", "frontier", "cloud", "local"] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCatalogCategory(cat)}
+                  className={`rounded-md px-2 py-1 text-[11.5px] capitalize transition-colors ${
+                    catalogCategory === cat
+                      ? "bg-accent text-white"
+                      : "border border-border text-text-muted hover:bg-surface-sunken"
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+          <input
+            type="search"
+            value={catalogSearch}
+            onChange={(e) => setCatalogSearch(e.target.value)}
+            placeholder="Search providers (Anthropic, Gemini, OpenRouter, DeepSeek, Groq, vLLM…)"
+            className={`${inputCls} mb-3`}
+          />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {catalog
+              .filter((c) => catalogCategory === "all" || c.category === catalogCategory)
+              .filter((c) => {
+                const q = catalogSearch.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  c.name.toLowerCase().includes(q) ||
+                  c.id.toLowerCase().includes(q) ||
+                  c.description.toLowerCase().includes(q)
+                );
+              })
+              .map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface-sunken/40 px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[13px] font-medium text-text">{c.name}</span>
+                      <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[10px] uppercase text-text-faint">
+                        {c.category}
+                      </span>
+                    </div>
+                    <p className="m-0 mt-0.5 truncate text-[11.5px] text-text-faint">{c.description}</p>
+                  </div>
+                  {c.added ? (
+                    <span className="shrink-0 rounded-md bg-emerald-500/15 px-2 py-1 text-[11.5px] font-medium text-emerald-500">
+                      Added
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => startAddFromCatalog(c)}
+                      className="shrink-0 rounded-md border border-border bg-surface px-2.5 py-1 text-[12px] font-medium text-text hover:border-accent hover:text-accent"
+                    >
+                      + Add
+                    </button>
+                  )}
+                </div>
+              ))}
+          </div>
         </div>
       )}
     </div>

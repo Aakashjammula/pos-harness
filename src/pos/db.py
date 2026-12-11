@@ -92,6 +92,13 @@ CREATE TABLE IF NOT EXISTS opened_folders (
     folder TEXT PRIMARY KEY
 );
 
+-- Folders the user explicitly trusted (like Claude Code's Workspace Trust).
+-- Untrusted folders skip repo AGENTS.md and stay locked to Manual + Offline.
+CREATE TABLE IF NOT EXISTS trusted_folders (
+    folder TEXT PRIMARY KEY,
+    trusted_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS session_permissions (
     thread_id TEXT NOT NULL,
     tool TEXT NOT NULL,

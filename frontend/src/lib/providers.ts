@@ -1,6 +1,6 @@
 import { API_URL } from "./config";
 
-export type ProviderProtocol = "openai_compatible" | "openai" | "azure_openai";
+export type ProviderProtocol = "openai_compatible" | "openai" | "azure_openai" | "anthropic" | "google_genai";
 export type ProviderWireApi = "responses" | "chat_completions";
 export type ProviderStatus = "online" | "loading" | "offline" | "unconfigured" | "disabled" | "configured" | "error";
 
@@ -77,6 +77,27 @@ export async function deleteProvider(id: string): Promise<void> {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `DELETE /providers/${id} failed: ${res.status}`);
   }
+}
+
+export interface ProviderCatalogItem {
+  id: string;
+  name: string;
+  category: "frontier" | "cloud" | "local";
+  description: string;
+  protocol: ProviderProtocol;
+  base_url: string;
+  env_var: string;
+  wire_api: ProviderWireApi;
+  local: boolean;
+  models: string[];
+  added: boolean;
+}
+
+export async function listProviderCatalog(): Promise<ProviderCatalogItem[]> {
+  const res = await fetch(`${API_URL}/providers/catalog`);
+  if (!res.ok) throw new Error(`GET /providers/catalog failed: ${res.status}`);
+  const data = await res.json();
+  return data.catalog ?? [];
 }
 
 export async function testProvider(id: string): Promise<{ status: ProviderStatus; models: string[]; error: string | null }> {
