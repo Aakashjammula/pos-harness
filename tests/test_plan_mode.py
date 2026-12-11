@@ -36,7 +36,10 @@ def _result(mw, request):
     return mw.wrap_tool_call(request, _ran)
 
 
-@pytest.mark.parametrize("tool,args", [("read_file", {"file_path": "/app.py"}), ("grep", {"pattern": "x"}), ("ls", {"path": "/"})])
+@pytest.mark.parametrize(
+    "tool,args",
+    [("read_file", {"file_path": "/app.py"}), ("grep", {"pattern": "x"}), ("ls", {"path": "/"}), ("explore_codebase", {"question": "where is login?"})],
+)
 def test_read_tools_run(existing, tool, args):
     root, _ = existing
     assert _result(_gate(root), _req(tool, **args)).content == "ran"

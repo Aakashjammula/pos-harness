@@ -151,3 +151,19 @@ def _forget_missing_endpoints():
     models._MISSING.clear()
     yield
     models._MISSING.clear()
+
+
+@pytest.fixture(autouse=True)
+def _trusted_folders_by_default(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    """Most tests run chats in a fresh temp folder and expect normal (trusted)
+    behavior. Tests about trust itself opt out with
+    `@pytest.mark.untrusted_folders`."""
+    if request.node.get_closest_marker("untrusted_folders"):
+        return
+    from pos import app as app_mod
+
+    monkeypatch.setattr(app_mod, "_folder_trusted", lambda folder: True)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "untrusted_folders: run without the default folder trust")

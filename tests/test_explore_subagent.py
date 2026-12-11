@@ -232,3 +232,26 @@ def test_explore_tool_handles_model_error_gracefully(tmp_path: Path) -> None:
     result = explore.invoke({"question": "What happens on error?"})
     assert "Explore failed" in result
     assert "backend unavailable" in result
+
+
+def test_explore_stops_when_the_user_presses_stop(tmp_path: Path) -> None:
+    import threading
+
+    stop = threading.Event()
+    model = _FakeExploreModel([AIMessage("", tool_calls=[{"id": "1", "name": "list_files", "args": {}}])])
+    tool = make_explore_tool(model, tmp_path, stop=stop)
+    stop.set()
+    assert "stopped" in tool.invoke({"question": "x"}).lower()
+    assert "stopped" in asyncio.run(tool.ainvoke({"question": "x"})).lower()
+    assert model.calls == []  # no model call after Stop
+
+
+def test_search_text_stops_after_the_file_cap(tmp_path: Path, monkeypatch) -> None:
+    from pos import subagent
+
+    for i in range(10):
+        (tmp_path / f"f{i}.txt").write_text("nothing here\n")
+    monkeypatch.setattr(subagent, "MAX_SEARCH_FILES", 3)
+    out = _tool_map(tmp_path)["search_text"].invoke({"query": "needle"})
+    assert out.startswith("No matches found.")
+    assert "stopped after 3 files" in out
