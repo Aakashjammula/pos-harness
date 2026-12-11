@@ -5,6 +5,23 @@ All notable changes to pos. The format follows
 [Semantic Versioning](https://semver.org/) (while the major version is 0, a
 minor bump can include breaking changes).
 
+## [Unreleased]
+
+### Added
+- **Multi-provider registry & catalog** — 5 built-ins (`llamacpp`, `lmstudio`, `ollama`, `openai`, `azure_openai`) plus a searchable 26-provider catalog including native **Anthropic** (Claude) and **Google Gemini**, OpenRouter, DeepSeek, Groq, xAI, Mistral, Together, Fireworks, Cerebras, Perplexity, vLLM, MLX, and more; parallel model discovery and Ollama `/api/show` probing.
+- **Native thinking levels** — sends thinking/reasoning settings to Claude, Gemini, OpenAI, llama.cpp, and LM Studio (`gpt-oss` effort levels & toggles) in each provider's native format, with model capability icons (Think, Tools, Vision) in the composer.
+- **Chat & Code modes + Projects** — top-left Chat | Code toggle, Claude-style full-page **Projects** in the left sidebar with custom instructions and uploaded reference files, and sandboxed **Live Artifact** previews for HTML, SVG, and Mermaid.
+- **Folder Trust** — risk-scanning banner for untrusted folders (`AGENTS.md`, `.git/hooks`, `.vscode/tasks.json`, `.mcp.json`) enforcing Manual + Offline and skipping repo `AGENTS.md` until trusted; revocable in Settings → Safety.
+- **Slash commands & Search** — `/compact [focus]` (model-summarized notes with fallback), `/init`, `/memory` (in-app Global + Project `AGENTS.md` editor), `/doctor`, `/projects`, and instant search across chat titles and messages.
+- **Read-only Explore subagent** — isolated `explore_codebase` tool (`list_files`, `search_text`, `read_snippet`) to protect 32K–64K local model context windows.
+- **Usage accuracy & Export** — persistent per-chat `session_stats` that outlive deletion (no chat text), local-timezone days & peak hour, labeled Sun–Sat calendar heatmap, structured Tools & Activity cards, and streaming `Export all chats` JSON download (`GET /usage/export`).
+- **Local MCP presets & skills** — 9 one-click local `uvx`/stdio connectors (PostgreSQL, SQLite, Docker, Gmail, Obsidian, Blender, Git, Fetch, Time), plus `uv` and `yt-dlp` skills.
+- **Per-thread uploads** — uploaded images and documents saved in `data/uploads/<thread_id>/`, readable read-only by `read_file`/`ls`/`grep`.
+
+### Security & Reliability
+- Hardened `browser_navigate` (blocks `file://` and IPv6/unspecified loopback origins), `web_url_read` & `mcp_auth.discover_auth_server` (redirect/SSRF guards), `GET /diff/file` & `/commands/memory` (symlink & secret checks), `files.py`/`subagent.py` (`DB_DIR` protection), `POST /mcp/servers` stdio arg blocking, `POST /fs/choose` dotfile/`DB_DIR` blocking, `HEAD /` auto-claim guard, and `/login` security header middleware ordering.
+- Auto-closing SQLite connections (`_ClosingConnection`), 8 new DB indexes, `busy_timeout=15000`, `synchronous=NORMAL`, shutdown WAL checkpoint/optimize, fixed `PATCH /providers/{id}` protocol/wire_api preservation, MCP restart task cleanup, thread-safe OAuth callback, and frontend stream/session/upload race & Object URL leak fixes.
+
 ## [0.6.1] — 2026-11-29
 
 A security patch: dependency upgrades only, no changes to how pos works.
