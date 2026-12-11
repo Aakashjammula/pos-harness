@@ -371,11 +371,13 @@ def notes_prompt(messages: list[Any], window: int, focus: str | None = None) -> 
     request that can't reuse the chat's own prompt (a /compact, made outside
     a run). With `focus`, FOCUS_RULE goes in just before the sections."""
     conversation = render(trim_for_summary(messages, int(window * STANDALONE_INPUT)), result_chars=2000)
-    prompt = STANDALONE_PROMPT.format(conversation=conversation, words=int(notes_tokens(window) * 0.6))
+    template = STANDALONE_PROMPT
     if focus:
-        marker = "\n\nWrite exactly these four sections:"
-        prompt = prompt.replace(marker, "\n" + FOCUS_RULE.format(focus=focus.replace('"', "'")) + marker, 1)
-    return prompt
+        clean_focus = " ".join(focus.replace('"', "'").split())[:500]
+        if clean_focus:
+            marker = "\n\nWrite exactly these four sections:"
+            template = template.replace(marker, "\n" + FOCUS_RULE.format(focus=clean_focus) + marker, 1)
+    return template.format(conversation=conversation, words=int(notes_tokens(window) * 0.6))
 
 
 def notes_from(message: Any, window: int) -> str:

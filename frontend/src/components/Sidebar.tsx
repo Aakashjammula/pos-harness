@@ -226,7 +226,7 @@ export function Sidebar({
             title="Chat (no folder)"
             onClick={() => onAppModeChange("chat")}
             className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
-              appMode === "chat" ? "bg-surface text-text shadow-xs" : "text-text-faint hover:text-text"
+              appMode === "chat" ? "bg-bg text-text shadow-xs" : "text-text-faint hover:text-text"
             }`}
           >
             <ChatBubbleIcon className="h-3.5 w-3.5" />
@@ -238,7 +238,7 @@ export function Sidebar({
             title="Code (project folder)"
             onClick={() => onAppModeChange("code")}
             className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
-              appMode === "code" ? "bg-surface text-text shadow-xs" : "text-text-faint hover:text-text"
+              appMode === "code" ? "bg-bg text-text shadow-xs" : "text-text-faint hover:text-text"
             }`}
           >
             <CodeIcon className="h-3.5 w-3.5" />

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MenuIcon } from "./icons";
 import {
   createProject,
   deleteProject,
@@ -16,6 +17,7 @@ export interface ProjectsPageProps {
   onSelectProject: (project: ChatProject | null) => void;
   onStartChatInProject?: (project: ChatProject) => void;
   onBack: () => void;
+  onOpenSidebar?: () => void;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -46,6 +48,7 @@ export function ProjectsPage({
   onSelectProject,
   onStartChatInProject,
   onBack,
+  onOpenSidebar,
 }: ProjectsPageProps) {
   const [projects, setProjects] = useState<ChatProject[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,6 +63,7 @@ export function ProjectsPage({
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const openReqRef = useRef(0);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -78,6 +82,7 @@ export function ProjectsPage({
   }, [reload]);
 
   const openProject = async (proj: ChatProject) => {
+    const reqId = ++openReqRef.current;
     setSelectedId(proj.id);
     setName(proj.name);
     setInstructions(proj.instructions);
@@ -88,15 +93,18 @@ export function ProjectsPage({
     setView("detail");
     try {
       const full = await getProject(proj.id);
+      if (openReqRef.current !== reqId) return;
       setName(full.name);
       setInstructions(full.instructions);
       setFiles(full.files ?? []);
+      setProjects((prev) => prev.map((p) => (p.id === full.id ? full : p)));
     } catch {
       // keep summary fields
     }
   };
 
   const openCreate = () => {
+    openReqRef.current += 1;
     setSelectedId(null);
     setName("");
     setInstructions("");
@@ -105,6 +113,15 @@ export function ProjectsPage({
     setSavedMsg(null);
     setConfirmDelete(false);
     setView("create");
+  };
+
+  const backToList = () => {
+    if (busy) return;
+    openReqRef.current += 1;
+    setError(null);
+    setSavedMsg(null);
+    setConfirmDelete(false);
+    setView("list");
   };
 
   const filtered = useMemo(() => {
@@ -149,18 +166,24 @@ export function ProjectsPage({
 
   const handleUpload = async (fileList: FileList | null) => {
     if (!fileList || !selectedId) return;
+    const targetId = selectedId;
     setBusy(true);
     setError(null);
     try {
       for (const file of Array.from(fileList)) {
-        await uploadProjectFile(selectedId, file);
+        await uploadProjectFile(targetId, file);
       }
-      const full = await getProject(selectedId);
-      setFiles(full.files ?? []);
-      setProjects((prev) => prev.map((p) => (p.id === full.id ? full : p)));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Upload failed.");
     } finally {
+      try {
+        const full = await getProject(targetId);
+        if (selectedId === targetId) setFiles(full.files ?? []);
+        setProjects((prev) => prev.map((p) => (p.id === full.id ? full : p)));
+        if (activeProjectId === full.id) onSelectProject(full);
+      } catch {
+        // ignore secondary refresh failure
+      }
       setBusy(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
@@ -168,14 +191,21 @@ export function ProjectsPage({
 
   const handleDeleteFile = async (filename: string) => {
     if (!selectedId) return;
+    const targetId = selectedId;
     setBusy(true);
     setError(null);
     try {
-      await deleteProjectFile(selectedId, filename);
+      await deleteProjectFile(targetId, filename);
       setFiles((prev) => prev.filter((f) => f.name !== filename));
+      let updatedProj: ChatProject | null = null;
       setProjects((prev) =>
-        prev.map((p) => (p.id === selectedId ? { ...p, files: (p.files ?? []).filter((f) => f.name !== filename) } : p)),
+        prev.map((p) => {
+          if (p.id !== targetId) return p;
+          updatedProj = { ...p, files: (p.files ?? []).filter((f) => f.name !== filename) };
+          return updatedProj;
+        }),
       );
+      if (activeProjectId === targetId && updatedProj) onSelectProject(updatedProj);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not remove file.");
     } finally {
@@ -206,8 +236,25 @@ export function ProjectsPage({
         {view === "list" ? (
           <>
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2.5">
+                {onOpenSidebar && (
+                  <button
+                    type="button"
+                    onClick={onOpenSidebar}
+                    aria-label="Open sidebar"
+                    className="rounded-lg border border-border p-1.5 text-text-muted hover:text-text md:hidden"
+                  >
+                    <MenuIcon className="h-4 w-4" />
+                  </button>
+                )}
                 <h1 className="m-0 text-[22px] font-semibold tracking-tight text-text">Projects</h1>
+                <button
+                  type="button"
+                  onClick={onBack}
+                  className="rounded-full border border-border px-2.5 py-0.5 text-[12px] text-text-muted hover:text-text"
+                >
+                  Back to chat
+                </button>
                 {activeProjectId && (
                   <button
                     type="button"
@@ -217,17 +264,17 @@ export function ProjectsPage({
                     }}
                     className="rounded-full border border-border px-2.5 py-0.5 text-[12px] text-text-muted hover:text-text"
                   >
-                    Clear active project
+                    Clear active
                   </button>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search projects…"
-                  className="w-[200px] rounded-lg border border-border bg-surface-sunken px-3 py-1.5 text-[13px] text-text outline-none placeholder:text-text-faint focus:border-text-muted"
+                  className="min-w-0 flex-1 rounded-lg border border-border bg-surface-sunken px-3 py-1.5 text-[13px] text-text outline-none placeholder:text-text-faint focus:border-text-muted sm:w-[200px] sm:flex-none"
                 />
                 <button
                   type="button"
@@ -316,8 +363,9 @@ export function ProjectsPage({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
-                onClick={() => setView("list")}
-                className="text-[13px] text-text-muted hover:text-text"
+                disabled={busy}
+                onClick={backToList}
+                className="text-[13px] text-text-muted hover:text-text disabled:opacity-40"
               >
                 ← All projects
               </button>

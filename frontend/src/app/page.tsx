@@ -292,6 +292,8 @@ export default function Home() {
         return;
       }
       if (command === "projects") {
+        if (!isChatMode) setAppMode("chat");
+        setShowScheduled(false);
         setShowProjectsModal(true);
         return;
       }
@@ -590,6 +592,7 @@ export default function Home() {
             session.newChat();
           }}
           onBack={() => setShowProjectsModal(false)}
+          onOpenSidebar={() => setSidebarOpen(true)}
         />
       ) : showScheduled ? (
         <ScheduledPage

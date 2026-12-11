@@ -62,9 +62,17 @@ def _in_range(conn, since: datetime | None) -> tuple[dict, dict[str, dict], Coun
             buckets = json.loads(row["activity_json"] or "{}")
         except ValueError:
             continue
+        if not isinstance(buckets, dict):
+            continue
         seen = False
         for key, counts in buckets.items():
-            if since is not None and stats.bucket_time(key) < since:
+            if not isinstance(counts, dict):
+                continue
+            try:
+                bt = stats.bucket_time(key)
+            except ValueError:
+                continue
+            if since is not None and bt < since:
                 continue
             seen = True
             stats.merge(total, counts)
@@ -192,7 +200,7 @@ def summary(range_key: str = "all", tz: str | None = None, now: datetime | None 
     today = now.astimezone(local_tz).date()
     first = since.astimezone(local_tz).date() if since else (min(map(date.fromisoformat, by_day)) if by_day else None)
     days = _days(min(first, today), today) if first else []
-    days += sorted(set(by_day) - set(days))  # a day past "today" (clock skew), so nothing is dropped
+    days = sorted(set(days) | set(by_day))  # keep chronological order even with UTC-dated legacy rows or clock skew
 
     kinds = total.get("kinds", {})
     cost = total.get("cost", 0.0) + legacy["cost"]

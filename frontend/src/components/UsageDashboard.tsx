@@ -98,15 +98,14 @@ function Heatmap({ data }: { data: UsageSummary["by_day"] }) {
       lastLabelCol = idx;
     } else {
       monthLabels.push("");
-      if (m !== lastMonth) lastMonth = m;
     }
   });
 
   return (
     <div className="rounded-lg border border-border bg-surface-sunken px-3.5 py-3">
       <div className="mb-2.5 flex items-baseline justify-between gap-2">
-        <span className="text-[12px] font-medium text-text-muted">Activity</span>
-        <span className="text-[11px] text-text-faint">
+        <span className="shrink-0 text-[12px] font-medium text-text-muted">Activity</span>
+        <span className="min-w-0 truncate text-[11px] text-text-faint">
           {hovered
             ? `${formatDayLabel(hovered.day)} · ${count(hovered.messages, "message")} · ${formatTokens(hovered.input + hovered.output)} tokens`
             : `${formatDayLabel(data[0].day)} – ${formatDayLabel(data[data.length - 1].day)}`}
@@ -368,7 +367,7 @@ export function UsageDashboard() {
 
   return (
     <div className="grid gap-3">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex gap-0.5 rounded-lg bg-surface-sunken p-[3px]">
           {(["overview", "models"] as const).map((t) => (
             <button
@@ -387,10 +386,10 @@ export function UsageDashboard() {
           <a
             href={exportSessionsUrl()}
             download="pos-sessions-export.json"
-            title="Download all stored sessions, turns, and stats as JSON"
+            title="Download all stored chats, turns, tool calls, and usage stats as JSON"
             className="rounded-lg border border-border bg-surface-sunken px-2.5 py-1 text-[12px] font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"
           >
-            Export JSON
+            Export all chats
           </a>
           <div className="flex gap-0.5 rounded-lg bg-surface-sunken p-[3px]">
             {RANGES.map((r) => (

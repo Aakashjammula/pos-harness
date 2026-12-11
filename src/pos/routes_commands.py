@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pos import agent, compaction, config, db, folders, mcp, meter, pricing, providers, sandbox, skills
 
@@ -27,7 +27,7 @@ class MemorySaveBody(BaseModel):
 
 class CompactBody(BaseModel):
     thread_id: str
-    focus: str | None = None
+    focus: str | None = Field(default=None, max_length=500)
     model: str | None = None
 
 

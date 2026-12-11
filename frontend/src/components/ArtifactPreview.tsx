@@ -105,7 +105,7 @@ export function ArtifactPreview({
       {/* Header toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-sunken px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium uppercase text-text-muted ring-1 ring-border">
+          <span className="rounded bg-bg px-1.5 py-0.5 font-mono text-[11px] font-medium uppercase text-text-muted ring-1 ring-border">
             {artifact.language}
           </span>
           <span className="truncate text-[13px] font-medium text-text">{label}</span>
@@ -115,7 +115,7 @@ export function ArtifactPreview({
           <div
             role="tablist"
             aria-label="Artifact view"
-            className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[12px]"
+            className="inline-flex rounded-lg border border-border bg-bg p-0.5 text-[12px]"
           >
             <button
               type="button"
@@ -149,13 +149,13 @@ export function ArtifactPreview({
             text={artifact.code}
             label="Copy"
             showLabel
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-text-muted hover:text-text"
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg px-2 py-1 text-[12px] text-text-muted hover:text-text"
           />
 
           <button
             type="button"
             onClick={handleDownload}
-            className="rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-text-muted hover:text-text"
+            className="rounded-lg border border-border bg-bg px-2 py-1 text-[12px] text-text-muted hover:text-text"
           >
             Download
           </button>
@@ -165,7 +165,7 @@ export function ArtifactPreview({
               type="button"
               onClick={onClose}
               aria-label="Close artifact preview"
-              className="rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-text-muted hover:text-text"
+              className="rounded-lg border border-border bg-bg px-2 py-1 text-[12px] text-text-muted hover:text-text"
             >
               Close
             </button>

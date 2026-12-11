@@ -376,8 +376,24 @@ def test_api_shape_and_forget_deleted():
     exp = client.get("/usage/export", params={"tz": "UTC"})
     assert exp.status_code == 200
     assert "attachment" in exp.headers.get("content-disposition", "")
+    assert exp.headers.get("cache-control") == "no-store"
     data = exp.json()
     assert "exported_at" in data and "summary" in data
     assert len(data["sessions"]) == 1 and data["sessions"][0]["id"] == "keep"
     assert len(data["sessions"][0]["turns"]) == 2
+    assert "chat_usage" in data["sessions"][0]
     assert len(data["session_stats"]) == 1
+
+
+def test_by_day_stays_chronological_with_positive_tz_and_legacy_row():
+    """UTC-dated legacy rows on since.date() must stay sorted before later local days."""
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO usage_ledger (day, model, turns, input_tokens, output_tokens, total_tokens, cost) "
+            "VALUES ('2026-12-04', 'legacy', 1, 10, 5, 15, 0.0)"
+        )
+    now = datetime(2026, 12, 11, 20, 0, tzinfo=UTC)  # 2026-12-12 01:30 in Asia/Kolkata
+    s = usage_mod.summary("7d", tz="Asia/Kolkata", now=now)
+    days = [d["day"] for d in s["by_day"]]
+    assert days == sorted(days)
+    assert days[0] == "2026-12-04"

@@ -146,7 +146,11 @@ def _reply(counts: dict, row: sqlite3.Row, usage: dict, answers_message: bool) -
         calls = json.loads(row["tool_calls_json"] or "[]")
     except ValueError:
         calls = []
+    if not isinstance(calls, list):
+        calls = []
     for call in calls:
+        if not isinstance(call, dict):
+            continue
         _add(counts, ("tool_calls",), 1)
         _add(counts, ("tools", call.get("name") or "unknown"), 1)
         if call.get("error"):
@@ -196,6 +200,8 @@ def activity(turns: list[sqlite3.Row], extra: list[sqlite3.Row]) -> dict[str, di
             usage = json.loads(row["usage_json"]) if row["usage_json"] else {}
         except ValueError:
             usage = {}
+        if not isinstance(usage, dict):
+            usage = {}
         parent = by_id.get(row["parent_id"])
         answers = parent is None or (parent["role"] == "user" and _is_message(parent))
         _reply(counts, row, usage, answers)
@@ -207,6 +213,8 @@ def activity(turns: list[sqlite3.Row], extra: list[sqlite3.Row]) -> dict[str, di
         try:
             usage = json.loads(row["usage_json"])
         except (TypeError, ValueError):
+            continue
+        if not isinstance(usage, dict):
             continue
         if not usage.get("breakdown"):
             usage = {**usage, "breakdown": {row["kind"]: {"cost_usd": usage.get("cost_usd")}}}

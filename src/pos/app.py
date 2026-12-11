@@ -1862,7 +1862,18 @@ def export_sessions(tz: str | None = None):
             item["tool_calls"] = _maybe_json(item.pop("tool_calls_json", None))
             turns_by_session.setdefault(item["thread_id"], []).append(item)
 
-        sessions_out = [{**s, "turns": turns_by_session.get(s["id"], [])} for s in session_rows]
+        extra_by_session: dict[str, list[dict[str, Any]]] = {}
+        for c in conn.execute(
+            "SELECT id, thread_id, kind, model, usage_json, created_at FROM chat_usage ORDER BY id ASC"
+        ).fetchall():
+            item = dict(c)
+            item["usage"] = _maybe_json(item.pop("usage_json", None))
+            extra_by_session.setdefault(item["thread_id"], []).append(item)
+
+        sessions_out = [
+            {**s, "turns": turns_by_session.get(s["id"], []), "chat_usage": extra_by_session.get(s["id"], [])}
+            for s in session_rows
+        ]
     finally:
         conn.close()
 
@@ -1874,7 +1885,10 @@ def export_sessions(tz: str | None = None):
     }
     return JSONResponse(
         content=payload,
-        headers={"Content-Disposition": 'attachment; filename="pos-sessions-export.json"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="pos-sessions-export.json"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

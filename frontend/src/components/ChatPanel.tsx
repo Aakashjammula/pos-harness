@@ -605,7 +605,7 @@ export function ChatPanel({
             type="button"
             onClick={onOpenProjects}
             title="Active Chat Project — click to switch or edit"
-            className="rounded-full border border-accent/50 bg-accent/10 px-2.5 py-1 text-[12.5px] font-medium text-accent transition-colors hover:border-accent"
+            className="max-w-[180px] truncate rounded-full border border-accent/50 bg-accent/10 px-2.5 py-1 text-[12.5px] font-medium text-accent transition-colors hover:border-accent"
           >
             {activeProjectName}
           </button>
@@ -936,13 +936,13 @@ export function ChatPanel({
               whole conversation and costs more than usual.
             </div>
           )}
-          <div className="mt-2 flex items-center justify-between">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-y-1.5">
             <PlusMenu
               onAddFile={mentionFile}
               onUpload={() => fileInputRef.current?.click()}
               disabled={locked}
             />
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-1">
               {models.length > 1 ? (
                 <Dropdown
                   value={model}
