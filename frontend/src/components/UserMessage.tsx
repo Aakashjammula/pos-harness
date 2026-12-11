@@ -3,6 +3,7 @@ import { API_URL } from "@/lib/config";
 import type { TranscriptLine } from "@/lib/types";
 import { parseServerTime, timeAgo } from "@/lib/format";
 import { CopyButton } from "./CopyButton";
+import { ImageViewer } from "./ImageViewer";
 import { ChevronIcon, PencilIcon, RetryIcon } from "./icons";
 
 interface UserMessageProps {
@@ -22,6 +23,7 @@ const action = "flex h-7 w-7 items-center justify-center rounded-md hover:bg-sur
 export function UserMessage({ line, canAct, onResend, onSwitch }: UserMessageProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
+  const [viewing, setViewing] = useState<string | null>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const versions = line.versions ?? [];
   const at = line.turnId != null ? versions.indexOf(line.turnId) : -1;
@@ -101,15 +103,16 @@ export function UserMessage({ line, canAct, onResend, onSwitch }: UserMessagePro
   const exact = Number.isNaN(sentAt) ? "" : new Date(sentAt).toLocaleString();
   return (
     <div className="group/you mb-8 flex flex-col items-end">
+      {viewing && <ImageViewer src={viewing} alt="attached" onClose={() => setViewing(null)} />}
       {/* Your own message stays literal -- a line starting with "#" or "-" is
           text you typed, not a heading. */}
       <div className="max-w-[85%] rounded-[20px] bg-user-bubble px-4 py-2.5 text-[16px] leading-7 break-words whitespace-pre-wrap">
         {line.images && line.images.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
             {line.images.map((src, n) => (
-              <a key={n} href={src} target="_blank" rel="noreferrer">
+              <button key={n} type="button" onClick={() => setViewing(src)} className="cursor-zoom-in" aria-label="View image">
                 <img src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
-              </a>
+              </button>
             ))}
           </div>
         )}
