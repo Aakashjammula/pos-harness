@@ -125,6 +125,36 @@ def _effort_levels(entry: dict[str, Any]) -> tuple[tuple[str, ...], str | None]:
     return (), None
 
 
+# The thinking levels the installed google-genai SDK can send
+# (types.ThinkingLevel); models.dev also lists "xhigh" for newer Geminis,
+# which this SDK would refuse before the request went out.
+_GEMINI_LEVELS = ("minimal", "low", "medium", "high")
+
+
+def _native_levels(protocol: str, entry: dict[str, Any], levels: tuple[str, ...],
+                   default: str | None) -> tuple[tuple[str, ...], str | None]:
+    """The picker's levels for a Claude or Gemini model, from models.dev's.
+
+    config.build_model turns these into the provider's own settings. Two
+    things models.dev leaves out are added: "off" for a model that can turn
+    thinking off (its "toggle" option), and low/medium/high for one that only
+    takes a token budget (Claude Haiku 4.5, Gemini 2.5), which would
+    otherwise get no picker at all.
+    """
+    kinds = {o.get("type") for o in entry.get("reasoning_options") or []}
+    if protocol == "google_genai":
+        levels = tuple(v for v in levels if v in _GEMINI_LEVELS)
+    if not levels and "budget_tokens" in kinds:
+        # A budget model's own default: Claude doesn't think unless asked,
+        # Gemini 2.5 decides for itself (closest to medium).
+        levels, default = ("low", "medium", "high"), "off" if protocol == "anthropic" else "medium"
+    if levels and "toggle" in kinds and not {"off", "none"} & set(levels):
+        levels = ("off", *levels)
+    if default not in levels:
+        default = "medium" if "medium" in levels else (levels[0] if levels else None)
+    return levels, default
+
+
 def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | None:
     """What to send as `reasoning_effort` for the level the user chose.
 
@@ -143,8 +173,11 @@ def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | 
         return None
     if provider in ("lmstudio", "llamacpp"):
         # LM Studio and llama-server take OpenAI's effort words: "none" is off,
-        # and "on" is their default (any other word means on).
-        return "none" if level == "off" else None
+        # and "on" is their default. A model with real levels (gpt-oss, which
+        # LM Studio lists as low/medium/high) gets its level as is.
+        if level == "off":
+            return "none"
+        return None if level == "on" else level
     return level
 
 
@@ -471,6 +504,8 @@ def lookup(provider: str, name: str) -> ModelInfo:
     limit = entry.get("limit") or {}
     cost = entry.get("cost") or {}
     levels, level_default = _effort_levels(entry)
+    if prov is not None and prov.protocol in ("anthropic", "google_genai"):
+        levels, level_default = _native_levels(prov.protocol, entry, levels, level_default)
     short = _rates(cost)
 
     # A second tier appears once the prompt passes a size, which is how the
