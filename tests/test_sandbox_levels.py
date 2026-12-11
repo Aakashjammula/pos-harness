@@ -12,6 +12,7 @@ import logging
 import os
 import shutil
 import socket
+import socketserver
 import sys
 import threading
 import time
@@ -24,6 +25,8 @@ from pos.sandbox import SandboxedShellBackend
 
 needs_bwrap = pytest.mark.skipif(
     shutil.which("bwrap") is None or not sandbox._probe().ok, reason="bubblewrap not available here")
+needs_unix_sockets = pytest.mark.skipif(
+    not hasattr(socketserver, "UnixStreamServer"), reason="Unix domain sockets (Linux sandbox)")
 HOST = netproxy.HOST_ALIAS
 
 
@@ -354,6 +357,8 @@ def _proxy(ports=frozenset(), **kw):
 
 @pytest.fixture
 def proxy(host_server):
+    if not hasattr(socketserver, "UnixStreamServer"):
+        pytest.skip("Unix domain sockets (Linux sandbox)")
     p = _proxy({host_server.port})
     yield p
     p.close()
@@ -375,17 +380,20 @@ def _ask(proxy: netproxy.SandboxProxy, data: bytes, then: bytes = b"") -> bytes:
         return out
 
 
+@needs_unix_sockets
 def test_proxy_folder_is_private(proxy):
     assert (os.stat(proxy.dir).st_mode & 0o777) == 0o700
     assert (proxy.dir / "relay.py").is_file()
 
 
+@needs_unix_sockets
 def test_proxy_tunnels_an_allowed_connect(proxy, host_server):
     out = _ask(proxy, f"CONNECT {HOST}:{host_server.port} HTTP/1.1\r\n\r\n".encode(),
                then=b"GET /tunnel HTTP/1.0\r\n\r\n")
     assert out.startswith(b"HTTP/1.1 200") and b"hello /tunnel" in out
 
 
+@needs_unix_sockets
 def test_proxy_denies_before_connecting(proxy, host_server):
     out = _ask(proxy, f"CONNECT 127.0.0.1:{host_server.port} HTTP/1.1\r\n\r\n".encode())
     out += _ask(proxy, b"CONNECT blocked.test:443 HTTP/1.1\r\n\r\n")
@@ -395,17 +403,20 @@ def test_proxy_denies_before_connecting(proxy, host_server):
     assert host_server.accepted == []  # never connected
 
 
+@needs_unix_sockets
 def test_proxy_forwards_allowed_plain_http(proxy, host_server):
     out = _ask(proxy, f"GET http://{HOST}:{host_server.port}/plain?q=1 HTTP/1.1\r\nHost: x\r\n"
                       "Proxy-Connection: keep-alive\r\n\r\n".encode())
     assert out.startswith(b"HTTP/1.0 200") and b"hello /plain?q=1" in out
 
 
+@needs_unix_sockets
 def test_proxy_denies_plain_http_to_other_hosts(proxy):
     out = _ask(proxy, b"GET http://blocked.test/x HTTP/1.1\r\nHost: blocked.test\r\n\r\n")
     assert out.startswith(b"HTTP/1.1 403") and b"blocked.test:80" in out
 
 
+@needs_unix_sockets
 def test_proxy_rejects_bad_requests(proxy):
     assert _ask(proxy, b"GET /x HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 400")
     assert _ask(proxy, b"CONNECT allowed.test:70000 HTTP/1.1\r\n\r\n").startswith(b"HTTP/1.1 400")
@@ -423,6 +434,7 @@ def test_names_resolving_to_private_addresses_are_refused(monkeypatch, ip):
     assert e.value.code == 403 and "private" in str(e.value)
 
 
+@needs_unix_sockets
 def test_connections_are_capped(host_server):
     p = _proxy({host_server.port}, max_connections=2)
     held = []
@@ -440,6 +452,7 @@ def test_connections_are_capped(host_server):
         p.close()
 
 
+@needs_unix_sockets
 def test_idle_tunnels_are_closed(host_server, monkeypatch):
     monkeypatch.setattr(netproxy, "IDLE_TIMEOUT", 0.5)
     p = _proxy({host_server.port})
@@ -457,6 +470,7 @@ def test_idle_tunnels_are_closed(host_server, monkeypatch):
         p.close()
 
 
+@needs_unix_sockets
 def test_stale_proxy_folders_are_cleaned(tmp_path):
     old = tmp_path / "pos-net-old"
     old.mkdir()

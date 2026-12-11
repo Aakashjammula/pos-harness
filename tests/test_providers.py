@@ -161,3 +161,65 @@ def test_providers_rest_api_crud(isolated_providers, monkeypatch):
     res = client.delete("/providers/groq")
     assert res.status_code == 200
     assert res.json()["deleted"] == "groq"
+
+
+def test_upsert_clears_api_key_when_base_url_host_changes(isolated_providers):
+    providers.upsert({
+        "id": "custom",
+        "name": "Custom",
+        "base_url": "https://api.first.example/v1",
+        "api_key": "sk-secret-1",
+    })
+    # Same host, different path: key preserved.
+    same = providers.upsert({"id": "custom", "base_url": "https://api.first.example/v2"})
+    assert same.resolved_api_key() == "sk-secret-1"
+    # Different host without new api_key: key cleared.
+    changed = providers.upsert({"id": "custom", "base_url": "https://api.other.example/v1"})
+    assert changed.resolved_api_key() == ""
+
+
+def test_llamacpp_falls_back_to_props_for_context_vision_and_reasoning(isolated_providers, monkeypatch):
+    models_mod._MISSING.clear()
+    props = {
+        "default_generation_settings": {"n_ctx": 32768},
+        "modalities": {"vision": True},
+        "chat_template": "{% if enable_thinking %}<think>{% endif %}",
+    }
+
+    def fake_urlopen(req, timeout=5):
+        if req.full_url.endswith("/props"):
+            return io.BytesIO(json.dumps(props).encode())
+        return io.BytesIO(json.dumps({"data": [{"id": "qwen-local"}]}).encode())
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", fake_urlopen)
+    info = models_mod.lookup("llamacpp", "qwen-local")
+    assert info.context_window == 32768
+    assert info.vision is True
+    assert info.reasoning is True
+
+
+def test_lmstudio_providers_json_overrides_static_config(isolated_providers, monkeypatch):
+    monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://127.0.0.1:9/v1")
+    providers.upsert({
+        "id": "lmstudio",
+        "name": "LM Studio",
+        "protocol": "openai_compatible",
+        "base_url": "http://127.0.0.1:5678/v1",
+        "api_key": "sk-custom-lm",
+        "wire_api": "responses",
+        "local": True,
+    })
+    model = config.build_model("lmstudio:spark")
+    assert str(model.openai_api_base).rstrip("/") == "http://127.0.0.1:5678/v1"
+    assert model.openai_api_key.get_secret_value() == "sk-custom-lm"
+
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_urlopen(req, timeout=5):
+        seen.append((req.full_url, req.get_header("Authorization")))
+        return io.BytesIO(json.dumps({"models": []}).encode())
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", fake_urlopen)
+    models_mod.lmstudio_info("spark")
+    assert seen and seen[0][0].startswith("http://127.0.0.1:5678/")
+    assert seen[0][1] == "Bearer sk-custom-lm"

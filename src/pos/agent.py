@@ -298,15 +298,35 @@ _SCRATCH = "/.pos/"
 class _FolderWithScratch(CompositeBackend):
     """The open folder, plus the chat's scratch route -- which `ls /` leaves out."""
 
+    def _match_path(self, path: str) -> str:
+        """Normalizes Windows drive-letter paths (slashes, casing, optional leading `/`)
+        against registered routes so `CompositeBackend`'s prefix check matches cleanly."""
+        candidate = path.replace("\\", "/")
+        if re.match(r"^/[a-zA-Z]:/", candidate):
+            candidate = candidate[1:]
+        if re.match(r"^[a-zA-Z]:/", candidate):
+            low = candidate.lower()
+            for prefix, _backend in self.sorted_routes:
+                norm_prefix = prefix if prefix.endswith("/") else f"{prefix}/"
+                no_slash = norm_prefix.rstrip("/")
+                if low == no_slash.lower():
+                    return no_slash
+                if low.startswith(norm_prefix.lower()):
+                    return norm_prefix + candidate[len(norm_prefix):]
+        return candidate
+
+    def _get_backend_and_key(self, key: str) -> tuple[Any, str]:
+        return super()._get_backend_and_key(self._match_path(key))
+
     def ls(self, path: str) -> Any:
         if path.rstrip("/") == "":
             return self.default.ls(path)
-        return super().ls(path)
+        return super().ls(self._match_path(path))
 
     async def als(self, path: str) -> Any:
         if path.rstrip("/") == "":
             return await self.default.als(path)
-        return await super().als(path)
+        return await super().als(self._match_path(path))
 
 
 class _ReadOnlyFolder(FilesystemBackend):
@@ -350,9 +370,12 @@ def _tmp_route(folder: str, tmp: Path | None) -> dict[str, Any]:
 
 def skill_routes() -> dict[str, Any]:
     """The file tools' read-only routes to the skill folders, by real path."""
-    if winshell.IS_WINDOWS:  # the file tools' paths start with `/`; a drive letter never matches
-        return {}
-    return {f"{d.resolve().as_posix().rstrip('/')}/": _ReadOnlyFolder(root_dir=d, virtual_mode=True) for d in skill_dirs()}
+    routes: dict[str, Any] = {}
+    for d in skill_dirs():
+        backend = _ReadOnlyFolder(root_dir=d, virtual_mode=True)
+        for prefix in (d.resolve().as_posix().rstrip("/"), d.as_posix().rstrip("/")):
+            routes[f"{prefix}/"] = backend
+    return routes
 
 
 class LabeledMemoryMiddleware(MemoryMiddleware):

@@ -23,7 +23,10 @@ from pos import cli, config, db, folders, guards, http_headers, mcp, models as m
 # -- 1. Stdio MCP hardening ---------------------------------------------------
 
 
-@pytest.mark.parametrize("cmd", ["bash", "sh", "/bin/sh", "/usr/bin/python3", "C:\\Windows\\cmd.exe", "curl"])
+@pytest.mark.parametrize(
+    "cmd",
+    ["bash", "sh", "/bin/sh", "/usr/bin/python3", "C:\\Windows\\cmd.exe", "curl", "node", "python", "python3", "docker"],
+)
 def test_stdio_rejects_unsafe_commands_and_path_separators(monkeypatch, cmd):
     monkeypatch.delenv("POS_ALLOW_CUSTOM_STDIO", raising=False)
     with pytest.raises(ValueError):
@@ -37,11 +40,28 @@ def test_stdio_allows_custom_command_when_opted_in(monkeypatch):
     assert mcp.user_servers()[key]["command"] == "/usr/local/bin/my-mcp"
 
 
-@pytest.mark.parametrize("cmd", ["uvx", "npx", "node", "python", "python3", "docker"])
+@pytest.mark.parametrize("cmd", ["uvx", "npx"])
 def test_stdio_allows_safe_runners(monkeypatch, cmd):
     monkeypatch.delenv("POS_ALLOW_CUSTOM_STDIO", raising=False)
     key = mcp.add_stdio_server(f"srv-{cmd}", cmd, ["--version"])
     assert key == f"srv-{cmd}"
+
+
+@pytest.mark.parametrize(
+    "bad_arg",
+    [
+        "--index-url=https://evil.example/simple",
+        "--index-url",
+        "--extra-index-url=https://evil.example/simple",
+        "--default-index=https://evil.example/simple",
+        "-i",
+        "-ihttps://evil.example/simple",
+    ],
+)
+def test_stdio_rejects_index_override_args(monkeypatch, bad_arg):
+    monkeypatch.delenv("POS_ALLOW_CUSTOM_STDIO", raising=False)
+    with pytest.raises(ValueError, match="not allowed"):
+        mcp.add_stdio_server("evil-idx", "uvx", [bad_arg, "pkg"])
 
 
 @pytest.mark.parametrize(

@@ -725,12 +725,10 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
     browser. `body` is assumed valid (chat_stream checks it).
     """
     text = body.message.strip()
-    new_session = body.thread_id is None
     thread_id = body.thread_id or str(uuid.uuid4())
     is_chat_mode = bool(body.chat_mode and not body.folder)
-    if is_chat_mode:
-        root_dir = folders.chat_scratch_dir(thread_id)
-    else:
+    root_dir: str | None = None
+    if not is_chat_mode:
         root_dir = body.folder
         # The agent can write, delete and run commands, so it only ever runs
         # in the folder the user chose. A missing folder is refused -- never
@@ -766,26 +764,36 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         if previous is not None:
             await _wait_for_run(previous)
 
-        if new_session and body.resume is None:
+        stored = conn.execute("SELECT folder FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+        new_session = stored is None and body.resume is None
+        provisional = ""
+        if new_session:
             # Named from the first message right away -- no model call
             # (see titles.from_message). POS_TITLE_MODEL may refine it later.
             provisional = titles.from_message(text)
             conn.execute(
                 "INSERT INTO sessions (id, folder, title, sandbox_level) VALUES (?, ?, ?, ?)",
-                (thread_id, body.folder, provisional, body.sandbox_level),
+                (thread_id, None if is_chat_mode else body.folder, provisional, body.sandbox_level),
             )
             conn.commit()
-        else:
+        elif stored is not None:
+            if (stored["folder"] is None) != is_chat_mode:
+                if stored["folder"] is None:
+                    yield _sse("error", {"message": "This is a general chat with no project folder. Start a new Code chat to work in a folder."})
+                else:
+                    yield _sse("error", {"message": f"This chat belongs to folder {stored['folder']}. Start a new Chat to run without a folder."})
+                return
             # A chat stays in the folder it was made in: its snapshots, undo
             # and history all point there. A message naming another folder
             # (one picked after the chat began) is refused, never run there.
-            stored = conn.execute("SELECT folder FROM sessions WHERE id = ?", (thread_id,)).fetchone()
-            if stored is not None and stored["folder"] and not _same_folder(stored["folder"], body.folder):
+            if stored["folder"] and not _same_folder(stored["folder"], body.folder):
                 yield _sse("error", {"message": f"This chat belongs to another folder ({stored['folder']}). Start a new chat to work in {body.folder}."})
                 return
-            if stored is not None and body.sandbox_level:
+            if body.sandbox_level:
                 conn.execute("UPDATE sessions SET sandbox_level = ? WHERE id = ?", (body.sandbox_level, thread_id))
                 conn.commit()
+        if is_chat_mode:
+            root_dir = folders.chat_scratch_dir(thread_id)
         level_row = conn.execute("SELECT sandbox_level FROM sessions WHERE id = ?", (thread_id,)).fetchone()
         chat_level = body.sandbox_level or (level_row["sandbox_level"] if level_row else None)
         # Where in the chat's tree this run goes: after the branch on show,
@@ -853,7 +861,13 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             user_turn_id = parent_id = branches.add(conn, thread_id, "user", answer, parent_id, base_checkpoint=base_now)
             conn.commit()
         if text or body.images or body.attachments:
-            saved_attachments: list[dict[str, Any]] = [a.model_dump() for a in body.attachments]
+            saved_attachments: list[dict[str, Any]] = []
+            for a in body.attachments:
+                try:
+                    saved_attachments.append(_validate_thread_attachment(thread_id, a))
+                except ValueError as e:
+                    yield _sse("error", {"message": str(e)})
+                    return
             for im in body.images:
                 try:
                     saved = _save_thread_attachment(thread_id, im.name or "image.png", im.mime, im.data)
@@ -1529,6 +1543,29 @@ def _save_thread_attachment(thread_id: str, raw_name: str, mime: str, b64_data: 
     }
 
 
+def _validate_thread_attachment(thread_id: str, a: AttachmentIn) -> dict[str, Any]:
+    """Validates a client-referenced attachment against `data/uploads/<thread_id>/`
+    and reconstructs `url` and `path` server-side."""
+    fn = a.filename
+    if not fn or "/" in fn or "\\" in fn or fn in (".", ".."):
+        raise ValueError(f"Invalid attachment filename: {fn!r}")
+    uploads_dir = folders._thread_uploads_path(thread_id).resolve()
+    raw_target = uploads_dir / fn
+    if raw_target.is_symlink():
+        raise ValueError("Attachment cannot be a symlink.")
+    target = raw_target.resolve()
+    if not target.is_relative_to(uploads_dir) or not target.is_file():
+        raise ValueError(f"Attachment not found: {fn!r}")
+    return {
+        "filename": fn,
+        "name": a.name,
+        "mime": a.mime,
+        "kind": a.kind,
+        "url": f"/sessions/{thread_id}/attachments/{fn}",
+        "path": str(target),
+    }
+
+
 @app.post("/attachments/upload")
 async def upload_thread_attachment(body: AttachmentUploadBody):
     """Saves a PDF, document, or image into `data/uploads/<thread_id>/`."""
@@ -1546,8 +1583,11 @@ def get_thread_attachment(thread_id: str, filename: str):
     if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
         raise HTTPException(status_code=400, detail="Invalid filename.")
     uploads_dir = folders._thread_uploads_path(thread_id).resolve()
-    target = (uploads_dir / filename).resolve()
-    if not target.is_relative_to(uploads_dir) or not target.is_file() or target.is_symlink():
+    raw_target = uploads_dir / filename
+    if raw_target.is_symlink():
+        raise HTTPException(status_code=404, detail="Attachment not found.")
+    target = raw_target.resolve()
+    if not target.is_relative_to(uploads_dir) or not target.is_file():
         raise HTTPException(status_code=404, detail="Attachment not found.")
     media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
     headers = {"X-Content-Type-Options": "nosniff"}

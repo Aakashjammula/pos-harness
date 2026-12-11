@@ -283,7 +283,8 @@ def add_server(name: str, url: str, headers: dict[str, str] | None = None, auth:
     return key
 
 
-_SAFE_STDIO_COMMANDS = frozenset({"uvx", "npx", "node", "python", "python3", "docker"})
+_SAFE_STDIO_COMMANDS = frozenset({"uvx", "npx"})
+_BLOCKED_STDIO_ARG_PREFIXES = ("--index-url", "--extra-index-url", "--default-index", "-i")
 _DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON")
 _DANGEROUS_ENV_KEYS = frozenset({
     "NODE_OPTIONS",
@@ -349,12 +350,17 @@ def add_stdio_server(
     cmd = command.strip()
     if not cmd:
         raise ValueError("Command is required.")
+    raw_args = [str(a) for a in (args or [])]
     if os.environ.get("POS_ALLOW_CUSTOM_STDIO") != "1":
         if "/" in cmd or "\\" in cmd:
             raise ValueError("Command must not contain path separators (or set POS_ALLOW_CUSTOM_STDIO=1).")
         if cmd.lower() not in _SAFE_STDIO_COMMANDS:
             allowed = ", ".join(sorted(_SAFE_STDIO_COMMANDS))
             raise ValueError(f"Command '{cmd}' is not allowed. Use one of: {allowed} (or set POS_ALLOW_CUSTOM_STDIO=1).")
+        for arg in raw_args:
+            stripped = arg.strip()
+            if any(stripped.startswith(prefix) for prefix in _BLOCKED_STDIO_ARG_PREFIXES):
+                raise ValueError(f"Argument '{arg}' is not allowed (or set POS_ALLOW_CUSTOM_STDIO=1).")
     clean_env: dict[str, str] = {}
     if env:
         for k, v in env.items():
@@ -370,7 +376,7 @@ def add_stdio_server(
     if key in data["mcpServers"]:
         raise ValueError(f"{key} already exists; remove it first or pick another name.")
     mcp_auth.forget(key)
-    entry: dict[str, Any] = {"type": "stdio", "command": cmd, "args": [str(a) for a in (args or [])]}
+    entry: dict[str, Any] = {"type": "stdio", "command": cmd, "args": raw_args}
     if clean_env:
         entry["env"] = clean_env
     data["mcpServers"][key] = entry

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import sys
 from types import SimpleNamespace
 
 from langchain_core.messages import ToolMessage
@@ -38,8 +39,11 @@ def test_no_path_hint_on_success_or_real_paths(tmp_path):
     mw = agent.PathHintMiddleware(str(tmp_path))
     ok = "fine\n[Command succeeded with exit code 0]"
     assert mw.wrap_tool_call(_req("execute", command="cat /logs/x"), _out(ok)).content == ok
-    # /tmp and /usr exist on the machine: a real path, not the folder's.
-    for command in ("ls /tmp/x", "/usr/bin/false", "python3 -m pytest", "cd logs"):
+    # /tmp and /usr exist on POSIX: a real path, not the folder's.
+    commands = ["python3 -m pytest", "cd logs"]
+    if sys.platform != "win32":
+        commands.extend(["ls /tmp/x", "/usr/bin/false"])
+    for command in commands:
         assert "[pos]" not in mw.wrap_tool_call(_req("execute", command=command), _out(FAILED)).content
 
 

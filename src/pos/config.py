@@ -372,10 +372,11 @@ def build_model(spec: str, **kwargs: Any) -> Any:
         base_url = entry.resolved_base_url()
         api_key = entry.resolved_api_key() or None
         if provider == "lmstudio":
-            # Respect tests or runtime overrides of config.LMSTUDIO_BASE_URL / API_KEY.
-            if LMSTUDIO_BASE_URL:
+            # Only fall back to static config.LMSTUDIO_* when providers.json hasn't customized lmstudio.
+            saved = providers.saved_entry("lmstudio")
+            if LMSTUDIO_BASE_URL and (not saved or not saved.get("base_url")):
                 base_url = LMSTUDIO_BASE_URL
-            if LMSTUDIO_API_KEY and not api_key:
+            if LMSTUDIO_API_KEY and not api_key and (not saved or "api_key" not in saved):
                 api_key = LMSTUDIO_API_KEY
         if entry.local:
             # A small model left unbounded can think or repeat itself until the

@@ -543,11 +543,28 @@ def openai_models(api_key: str) -> tuple[list[str], str | None]:
     return ids, None
 
 
+def _lmstudio_base_url() -> str:
+    """Base URL for LM Studio: `providers.json` when customized, else `config.LMSTUDIO_BASE_URL`."""
+    saved = providers.saved_entry("lmstudio")
+    entry = providers.get("lmstudio")
+    if saved and saved.get("base_url") and entry is not None:
+        return entry.resolved_base_url()
+    if config.LMSTUDIO_BASE_URL:
+        return config.LMSTUDIO_BASE_URL
+    return entry.resolved_base_url() if entry is not None else ""
+
+
 def _lmstudio_headers() -> dict[str, str]:
     """Headers for LM Studio's REST calls, with its API token if one is set."""
     headers = {"User-Agent": "pos-harness"}
-    if config.LMSTUDIO_API_KEY:
-        headers["Authorization"] = f"Bearer {config.LMSTUDIO_API_KEY}"
+    saved = providers.saved_entry("lmstudio")
+    entry = providers.get("lmstudio")
+    if saved and "api_key" in saved and entry is not None:
+        key = entry.resolved_api_key()
+    else:
+        key = config.LMSTUDIO_API_KEY or (entry.resolved_api_key() if entry is not None else "")
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     return headers
 
 
@@ -642,10 +659,11 @@ def lmstudio_info(name: str) -> ModelInfo:
         is unreachable or doesn't know the model.
     """
     info = ModelInfo(name=name, short=_FREE, long=_FREE)
-    if not config.LMSTUDIO_BASE_URL:
+    base_url = _lmstudio_base_url()
+    if not base_url:
         return info
     # base_url ends in /v1; the native API lives at the same host.
-    host = config.LMSTUDIO_BASE_URL.rstrip("/").removesuffix("/v1")
+    host = base_url.rstrip("/").removesuffix("/v1")
     try:
         payload = _lmstudio_get(host, "/api/v1/models")
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
@@ -755,33 +773,43 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
 def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     """Reads context length and vision support from a local OpenAI-compatible `/v1/models` response.
 
-    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`) as well
-    as generic local servers that expose `context_length` / `max_context_length`.
+    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`, and `/props`)
+    as well as generic local servers that expose `context_length` / `max_context_length`.
     """
     info = ModelInfo(name=name, short=_FREE, long=_FREE)
     base_url = entry.resolved_base_url()
     if not base_url:
         return info
+    host = base_url.rstrip("/").removesuffix("/v1")
     req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_auth_headers(entry.resolved_api_key()))
+    payload: dict[str, Any] = {}
     try:
         with urllib.request.urlopen(req, timeout=0.6) as resp:
             payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-        return info
+        payload = {}
 
     item = next((m for m in payload.get("data", []) if isinstance(m, dict) and m.get("id") == name), None)
-    if item is None:
-        return info
-    meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
-    arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
-    ctx = meta.get("n_ctx") or item.get("context_length") or item.get("max_context_length")
-    modalities = arch.get("input_modalities") or []
-    vision = "image" in modalities
-    return dataclasses.replace(
-        info,
-        context_window=int(ctx) if ctx else None,
-        vision=vision,
-    )
+    ctx = None
+    if item is not None:
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
+        ctx = meta.get("n_ctx") or item.get("context_length") or item.get("max_context_length")
+        modalities = arch.get("input_modalities") or []
+        info = dataclasses.replace(
+            info,
+            context_window=int(ctx) if ctx else None,
+            vision="image" in modalities,
+        )
+    if not ctx or entry.id == "llamacpp":
+        llama = _llama_server_info(host, info)
+        info = dataclasses.replace(
+            info,
+            context_window=llama.context_window or info.context_window,
+            vision=info.vision or llama.vision,
+            reasoning=info.reasoning or llama.reasoning,
+        )
+    return info
 
 
 def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:

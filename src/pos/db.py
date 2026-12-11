@@ -13,6 +13,7 @@ import os
 import json
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS turns (
 );
 
 CREATE INDEX IF NOT EXISTS idx_turns_thread_id ON turns (thread_id);
+CREATE INDEX IF NOT EXISTS idx_turns_role_created ON turns (role, created_at);
 
 -- What a deleted chat cost, without the chat.
 --
@@ -154,6 +156,18 @@ CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs (schedule
 """
 
 
+_INIT_LOCK = threading.Lock()
+_INITIALIZED: dict[Path, tuple[int, int]] = {}
+
+
+def _file_id(path: Path) -> tuple[tuple[int, int], int]:
+    try:
+        st = path.stat()
+        return (st.st_dev, st.st_ino), st.st_size
+    except OSError:
+        return (-1, -1), 0
+
+
 def connect() -> sqlite3.Connection:
     """Opens a connection to the app database, creating its tables if new.
 
@@ -162,12 +176,25 @@ def connect() -> sqlite3.Connection:
         dicts (`row["field"]`) instead of positional tuples.
     """
     DB_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = Path(DB_PATH).resolve()
+    conn = sqlite3.connect(path, timeout=15.0)
     conn.row_factory = sqlite3.Row
-    conn.executescript(_SCHEMA)
-    _add_branch_columns(conn)
-    _add_schedule_columns(conn)
-    _add_schedule_limit_columns(conn)
+    conn.execute("PRAGMA busy_timeout=5000")
+    fid, size = _file_id(path)
+    if _INITIALIZED.get(path) != fid or size == 0:
+        with _INIT_LOCK:
+            fid, size = _file_id(path)
+            if _INITIALIZED.get(path) != fid or size == 0:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.executescript(_SCHEMA)
+                _add_branch_columns(conn)
+                _add_schedule_columns(conn)
+                _add_schedule_limit_columns(conn)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_thread_parent ON turns (thread_id, parent_id)")
+                conn.commit()
+                new_fid, new_size = _file_id(path)
+                if new_size > 0:
+                    _INITIALIZED[path] = new_fid
     return conn
 
 

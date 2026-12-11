@@ -376,6 +376,14 @@ def get(provider_id: str) -> ProviderConfig | None:
     return None
 
 
+def saved_entry(provider_id: str) -> dict[str, Any] | None:
+    """Returns the raw saved dict from `providers.json` for `provider_id`, or None if unsaved."""
+    for raw in _read_saved():
+        if str(raw.get("id") or "").strip().lower() == provider_id:
+            return raw
+    return None
+
+
 def known_ids() -> set[str]:
     """Every registered provider id (built-in + custom)."""
     return {p.id for p in load_all()}
@@ -396,11 +404,22 @@ def upsert(data: dict[str, Any]) -> ProviderConfig:
     all_items = load_all()
     existing = next((p for p in all_items if p.id == pid), None)
 
-    # Preserve existing api_key when caller omits it or passes None (e.g. UI edit without retyping key).
+    base_url = str(data.get("base_url") if "base_url" in data else (existing.base_url if existing else "")).strip()
+    allow_empty = existing is not None and "base_url" not in data and existing.base_url == ""
+    validate_base_url(base_url, protocol=protocol, allow_empty=allow_empty)
+
+    # Preserve existing api_key when caller omits it or passes None (e.g. UI edit without retyping key),
+    # unless base_url's host changed so secrets are never silently sent to a new host.
     if "api_key" in data and data["api_key"] is not None:
         api_key = str(data["api_key"]).strip()
+    elif existing:
+        old_resolved = existing.resolved_base_url()
+        old_host = (urlsplit(old_resolved).hostname or "").lower() if old_resolved else ""
+        new_resolved = _ipv4_loopback(resolve_value(base_url))
+        new_host = (urlsplit(new_resolved).hostname or "").lower() if new_resolved else ""
+        api_key = "" if (existing.api_key and old_host != new_host) else existing.api_key
     else:
-        api_key = existing.api_key if existing else ""
+        api_key = ""
 
     raw_models = data.get("models")
     if isinstance(raw_models, list):
@@ -409,10 +428,6 @@ def upsert(data: dict[str, Any]) -> ProviderConfig:
         model_list = [m.strip() for m in raw_models.split(",") if m.strip()]
     else:
         model_list = list(existing.models) if existing else []
-
-    base_url = str(data.get("base_url") if "base_url" in data else (existing.base_url if existing else "")).strip()
-    allow_empty = existing is not None and "base_url" not in data and existing.base_url == ""
-    validate_base_url(base_url, protocol=protocol, allow_empty=allow_empty)
 
     updated = ProviderConfig(
         id=pid,

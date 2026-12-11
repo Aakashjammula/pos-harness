@@ -15,6 +15,7 @@ import functools
 import html
 import json
 import logging
+import threading
 from importlib import resources
 
 from fastapi import APIRouter, HTTPException
@@ -25,14 +26,16 @@ from pos import mcp, mcp_auth
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_RESTART_LOCK = threading.Lock()
 
 
 def _restart() -> None:
-    mcp.registry.stop()
-    try:
-        mcp.registry.start(mcp.load_configs())
-    except Exception:  # noqa: BLE001 -- connectors never take the app down
-        logger.exception("MCP connectors failed to restart")
+    with _RESTART_LOCK:
+        mcp.registry.stop()
+        try:
+            mcp.registry.start(mcp.load_configs())
+        except Exception:  # noqa: BLE001 -- connectors never take the app down
+            logger.exception("MCP connectors failed to restart")
 
 
 def _restart_soon() -> None:
