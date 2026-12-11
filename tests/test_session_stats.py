@@ -372,3 +372,12 @@ def test_api_shape_and_forget_deleted():
     assert client.delete("/usage/deleted").json()["cleared"] == 2  # one stats row, one ledger row
     after = client.get("/usage").json()
     assert after["sessions"]["deleted"] == 0 and after["sessions"]["active"] == 1 and after["legacy"] is None
+
+    exp = client.get("/usage/export", params={"tz": "UTC"})
+    assert exp.status_code == 200
+    assert "attachment" in exp.headers.get("content-disposition", "")
+    data = exp.json()
+    assert "exported_at" in data and "summary" in data
+    assert len(data["sessions"]) == 1 and data["sessions"][0]["id"] == "keep"
+    assert len(data["sessions"][0]["turns"]) == 2
+    assert len(data["session_stats"]) == 1

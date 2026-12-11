@@ -103,3 +103,9 @@ export async function fetchUsage(range: string): Promise<UsageSummary> {
   if (!res.ok) throw new Error(`GET /usage failed: ${res.status}`);
   return res.json();
 }
+
+export function exportSessionsUrl(): string {
+  const tz = timeZone();
+  const qs = tz ? `?tz=${encodeURIComponent(tz)}` : "";
+  return `${API_URL}/usage/export${qs}`;
+}

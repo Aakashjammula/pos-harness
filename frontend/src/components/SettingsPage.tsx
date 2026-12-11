@@ -18,6 +18,7 @@ import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
+import { exportSessionsUrl } from "@/lib/usage";
 
 interface SettingsPageProps {
   models: ModelInfo[];
@@ -221,8 +222,6 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 levels={levels}
                 level={level}
                 onLevelChange={onLevelChange}
-                visionModel={settings?.vision_model ?? ""}
-                onVisionModelChange={(m) => update({ vision_model: m })}
               />
             )}
             {view.tab === "providers" && <ProvidersSettings onProvidersChanged={onProvidersChanged} />}
@@ -294,11 +293,8 @@ function General({
   levels,
   level,
   onLevelChange,
-  visionModel,
-  onVisionModelChange,
-}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged"> & { visionModel: string; onVisionModelChange: (m: string) => void }) {
+}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged">) {
   const usable = models.filter((m) => !m.error);
-  const seeing = usable.filter((m) => m.vision).map((m) => m.name);
   const selected = models.find((m) => m.name === model);
   return (
     <>
@@ -310,18 +306,19 @@ function General({
           model || "—"
         )}
       </Row>
-      <Row label="For images, use" hint="Offered with one click when you attach an image to a model that can't see.">
-        {seeing.length ? (
-          <Dropdown
-            value={seeing.includes(visionModel) ? visionModel : ""}
-            options={["", ...seeing]}
-            labels={{ "": "First available", ...Object.fromEntries(seeing.map((m) => [m, `👁 ${m}`])) }}
-            onChange={onVisionModelChange}
-            triggerClassName="text-text"
-          />
-        ) : (
-          "No vision model available"
-        )}
+      <Row label="Image vision" hint="Whether the selected model accepts image attachments.">
+        <span className={selected?.vision ? "text-text" : "text-text-faint"}>
+          {selected?.vision ? "Available" : "Not available"}
+        </span>
+      </Row>
+      <Row label="Session data" hint="Download stored chats, turns, tool calls, and usage stats as JSON.">
+        <a
+          href={exportSessionsUrl()}
+          download="pos-sessions-export.json"
+          className="rounded-md border border-border px-2.5 py-1 text-[12.5px] font-medium text-text hover:bg-surface-sunken"
+        >
+          Export JSON
+        </a>
       </Row>
       {levels.length > 0 && (
         <Row label="Thinking" hint="Only the levels this model has.">

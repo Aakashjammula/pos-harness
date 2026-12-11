@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain.messages import AIMessage, ToolMessage
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
@@ -1822,6 +1822,60 @@ def get_usage(range: str = "all", tz: str | None = None):  # noqa: A002 -- match
     user's; left out, they are UTC's (see usage.summary).
     """
     return {**usage.summary(range, tz), "prices": models_mod.source()}
+
+
+@app.get("/usage/export")
+def export_sessions(tz: str | None = None):
+    """Exports stored sessions, turns, and session_stats as a JSON file for
+    offline evaluation or inspection."""
+    from datetime import UTC, datetime
+
+    def _maybe_json(raw: str | None) -> Any:
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+
+    conn = db.connect()
+    try:
+        stats_rows = [dict(r) for r in conn.execute("SELECT * FROM session_stats ORDER BY updated_at DESC").fetchall()]
+        for row in stats_rows:
+            for col in ("tools_json", "finish_json", "cost_kinds_json", "models_json", "activity_json"):
+                if col in row:
+                    row[col] = _maybe_json(row[col])
+
+        session_rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id, folder, title, created_at, schedule_id, sandbox_level FROM sessions ORDER BY created_at DESC"
+            ).fetchall()
+        ]
+        turns_by_session: dict[str, list[dict[str, Any]]] = {}
+        for t in conn.execute(
+            "SELECT id, thread_id, parent_id, role, text, model, finish_reason, reasoning_effort, "
+            "usage_json, tool_calls_json, created_at FROM turns ORDER BY id ASC"
+        ).fetchall():
+            item = dict(t)
+            item["usage"] = _maybe_json(item.pop("usage_json", None))
+            item["tool_calls"] = _maybe_json(item.pop("tool_calls_json", None))
+            turns_by_session.setdefault(item["thread_id"], []).append(item)
+
+        sessions_out = [{**s, "turns": turns_by_session.get(s["id"], [])} for s in session_rows]
+    finally:
+        conn.close()
+
+    payload = {
+        "exported_at": datetime.now(UTC).isoformat(),
+        "summary": usage.summary("all", tz),
+        "session_stats": stats_rows,
+        "sessions": sessions_out,
+    }
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": 'attachment; filename="pos-sessions-export.json"'},
+    )
 
 
 @app.delete("/usage/deleted")

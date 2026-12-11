@@ -959,6 +959,34 @@ export function ChatPanel({
               ) : (
                 <span className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-text">{model}</span>
               )}
+              <span
+                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-surface-sunken/70 px-1.5 py-1"
+                aria-label="Model capabilities"
+              >
+                <span
+                  title={levels.length > 0 ? "Thinking: available" : "Thinking: not available"}
+                  className={levels.length > 0 ? "text-text-muted" : "text-text-faint/35"}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2a7 7 0 0 0-4 12.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3A7 7 0 0 0 12 2z" />
+                    <path d="M9 21h6" />
+                  </svg>
+                </span>
+                <span title="Tools: enabled" className="text-text-muted">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                  </svg>
+                </span>
+                <span
+                  title={vision ? "Vision: available" : "Vision: not available"}
+                  className={vision ? "text-text-muted" : "text-text-faint/35"}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </span>
+              </span>
               {levels.length > 0 && (
                 <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
               )}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatTokens } from "@/lib/format";
-import { clearDeletedUsage, fetchUsage, type UsageSummary } from "@/lib/usage";
+import { clearDeletedUsage, exportSessionsUrl, fetchUsage, type UsageSummary } from "@/lib/usage";
 
 // Two series (input vs output tokens). Both colors are already in this app's
 // design system, and the pair was checked with the palette validator: it
@@ -383,19 +383,29 @@ export function UsageDashboard() {
             </button>
           ))}
         </div>
-        <div className="flex gap-0.5 rounded-lg bg-surface-sunken p-[3px]">
-          {RANGES.map((r) => (
-            <button
-              key={r.key}
-              type="button"
-              onClick={() => setRange(r.key)}
-              className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                range === r.key ? "bg-bg text-text shadow-[var(--shadow)]" : "text-text-muted hover:text-text"
-              }`}
-            >
-              {r.label}
-            </button>
-          ))}
+        <div className="flex items-center gap-2">
+          <a
+            href={exportSessionsUrl()}
+            download="pos-sessions-export.json"
+            title="Download all stored sessions, turns, and stats as JSON"
+            className="rounded-lg border border-border bg-surface-sunken px-2.5 py-1 text-[12px] font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"
+          >
+            Export JSON
+          </a>
+          <div className="flex gap-0.5 rounded-lg bg-surface-sunken p-[3px]">
+            {RANGES.map((r) => (
+              <button
+                key={r.key}
+                type="button"
+                onClick={() => setRange(r.key)}
+                className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                  range === r.key ? "bg-bg text-text shadow-[var(--shadow)]" : "text-text-muted hover:text-text"
+                }`}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
