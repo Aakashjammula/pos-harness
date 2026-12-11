@@ -304,7 +304,8 @@ export default function Home() {
           const res = await compactThread(session.threadId, arg?.trim() || undefined, model || undefined);
           if (res.compacted) {
             session.addNotice(
-              `Compacted ${res.messages_compacted ?? 0} earlier messages (saved ~${(res.saved_tokens ?? 0).toLocaleString()} tokens).`,
+              `Compacted ${res.messages_compacted ?? 0} earlier messages (saved ~${(res.saved_tokens ?? 0).toLocaleString()} tokens).` +
+                (res.summarized === false ? " The model couldn't summarize, so automatic notes were used." : ""),
             );
           } else {
             session.addNotice(res.reason || "Nothing to compact yet.");

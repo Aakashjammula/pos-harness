@@ -93,6 +93,8 @@ export interface CompactResult {
   tokens_after?: number;
   saved_tokens?: number;
   messages_compacted?: number;
+  /** False when the model couldn't write the notes and automatic ones were used. */
+  summarized?: boolean;
 }
 
 async function parseError(res: Response, fallback: string): Promise<string> {

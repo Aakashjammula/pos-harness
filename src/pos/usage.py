@@ -1,7 +1,8 @@
 """Usage statistics, aggregated from the turns already stored per chat.
 
 Nothing extra is recorded for this -- every number here comes from the
-`turns` and `sessions` rows that `/chat/stream` already writes, plus the
+`turns` and `sessions` rows that `/chat/stream` already writes, the
+`chat_usage` rows for calls that belong to no reply (a /compact), plus the
 `usage_ledger` rows left behind by chats that have since been deleted. The
 provider billed for those too, so leaving them out would make this page
 disagree with the bill by however much has been deleted.
@@ -62,6 +63,24 @@ def _usage_rows(conn, since: str | None) -> list[dict]:
     return rows
 
 
+def _chat_usage_rows(conn, since: str | None) -> list[dict]:
+    """Calls in range that belong to a chat but to none of its replies (see
+    db.record_chat_usage), shaped like `_usage_rows` output."""
+    sql = "SELECT model, usage_json, created_at FROM chat_usage"
+    params: tuple = ()
+    if since:
+        sql += " WHERE created_at >= datetime('now', ?)"
+        params = (since,)
+    rows = []
+    for r in conn.execute(sql, params).fetchall():
+        try:
+            usage = json.loads(r["usage_json"])
+        except (TypeError, ValueError):
+            continue
+        rows.append({"model": r["model"], "usage": usage, "created_at": r["created_at"]})
+    return rows
+
+
 def _ledger_rows(conn, since: str | None) -> list[dict]:
     """Deleted chats' usage in range, shaped like `_usage_rows` output.
 
@@ -103,6 +122,7 @@ def summary(range_key: str = "all", tz: str | None = None) -> dict:
     conn = db.connect()
     try:
         rows = _usage_rows(conn, since)
+        extra = _chat_usage_rows(conn, since)
         ledger = _ledger_rows(conn, since)
 
         session_sql = "SELECT COUNT(*) FROM sessions"
@@ -124,7 +144,10 @@ def summary(range_key: str = "all", tz: str | None = None) -> dict:
     totals = {"input": 0, "output": 0, "total": 0, "cost": 0.0, "cache_read": 0, "cache_creation": 0,
               "unpriced": 0, "compaction_cost": 0.0, "explore_cost": 0.0}
 
-    for row in rows:
+    # A reply is a message; a chat_usage row (a /compact) isn't, but what
+    # it spent counts everywhere else. It adds no peak-hour vote either:
+    # that is when messages are sent.
+    for row, is_message in [*((r, True) for r in rows), *((r, False) for r in extra)]:
         u = row["usage"]
         when = _local(row["created_at"], local_tz)
         day = when.date().isoformat() if when else (row["created_at"] or "")[:10]
@@ -149,10 +172,10 @@ def summary(range_key: str = "all", tz: str | None = None) -> dict:
         for bucket in (by_day[day], by_model[model]):
             bucket["input"] += inp
             bucket["output"] += out
-            bucket["messages"] += 1
+            bucket["messages"] += 1 if is_message else 0
             bucket["cost"] += cost
 
-        if when is not None:
+        if when is not None and is_message:
             hours[when.hour] += 1
 
     # Deleted chats. Counted in the totals, the day series and the per-model

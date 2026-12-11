@@ -149,6 +149,17 @@ STANDALONE_PROMPT = """Below is a conversation between a user and an AI agent th
 
 """ + NOTES_PROMPT.replace("Stop working for a moment and write", "Write")
 
+# Added to the request when the user runs /compact with a focus: what to
+# keep is the user's call there, so it shapes the notes themselves rather
+# than sitting on top of notes written without it.
+FOCUS_RULE = """
+The user asked for these notes and said what matters most to them: "{focus}"
+Keep everything about that in full detail (exact names, paths, numbers, decisions and open questions); shorten the rest first."""
+
+# How long /compact waits for the model's notes before using the
+# deterministic ones. Generous: a local model reads the whole chat first.
+COMPACT_TIMEOUT = 180.0
+
 _THINK = re.compile(r"<think>.*?(</think>|$)", re.DOTALL)
 
 
@@ -353,6 +364,31 @@ def clean_notes(text: str, max_tokens: int) -> str:
         text = text[: text.rfind("\n", 0, limit) if "\n" in text[:limit] else limit].rstrip()
         text += "\n[...notes cut to fit]"
     return text
+
+
+def notes_prompt(messages: list[Any], window: int, focus: str | None = None) -> str:
+    """STANDALONE_PROMPT for `messages`: the chat as one transcript, for a
+    request that can't reuse the chat's own prompt (a /compact, made outside
+    a run). With `focus`, FOCUS_RULE goes in just before the sections."""
+    conversation = render(trim_for_summary(messages, int(window * STANDALONE_INPUT)), result_chars=2000)
+    prompt = STANDALONE_PROMPT.format(conversation=conversation, words=int(notes_tokens(window) * 0.6))
+    if focus:
+        marker = "\n\nWrite exactly these four sections:"
+        prompt = prompt.replace(marker, "\n" + FOCUS_RULE.format(focus=focus.replace('"', "'")) + marker, 1)
+    return prompt
+
+
+def notes_from(message: Any, window: int) -> str:
+    """A note request's reply as notes; "" when it gave none (a tool call, or
+    only thinking), so the caller falls back."""
+    if not isinstance(message, AIMessage) or (message.tool_calls and not message.text.strip()):
+        return ""
+    return clean_notes(message.text, notes_tokens(window))
+
+
+def note_metadata() -> dict:
+    """Run metadata for a note request; see `_note_metadata`."""
+    return _note_metadata()
 
 
 def fallback_notes(messages: list[Any]) -> str:

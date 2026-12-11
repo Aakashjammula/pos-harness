@@ -24,6 +24,9 @@ from pos import config, models, providers
 # a Plan holding them has `known` False, and its calls are "unknown", not $0.
 _UNKNOWN = models.Rates(input=0.0, cached=0.0, cache_write=0.0, output=0.0)
 
+# What a call to a model on this machine costs: nothing.
+_FREE = models.Rates(input=0.0, cached=0.0, cache_write=0.0, output=0.0)
+
 # The overrides are AZURE_OPENAI_* variables, for Azure deployments; applied
 # to every provider they once repriced OpenAI and even local models too.
 _OVERRIDDEN_PROVIDER = "azure_openai"
@@ -81,7 +84,12 @@ def plan_for(spec: str, reported: str | None = None) -> Plan:
     prov_id = config.split_model(spec)[0]
     prov = providers.get(prov_id)
     if prov_id == "lmstudio" or (prov is not None and prov.local):
-        return _plan(spec, reported)
+        # Free whatever the lookup said. The lookups already give zeros, so
+        # this changes nothing today; it is the guard that a local model is
+        # never priced by a later lookup change, a catalogue entry sharing
+        # its name, or an override meant for a cloud provider (the overrides
+        # once did: see _OVERRIDDEN_PROVIDER). Known, so not "unpriced".
+        return dataclasses.replace(_plan(spec, reported), short=_FREE, long=_FREE, known=True)
     return _catalogue_plan(spec, reported)
 
 

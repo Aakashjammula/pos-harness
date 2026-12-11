@@ -80,12 +80,6 @@ CREATE TABLE IF NOT EXISTS turns (
 CREATE INDEX IF NOT EXISTS idx_turns_thread_id ON turns (thread_id);
 CREATE INDEX IF NOT EXISTS idx_turns_role_created ON turns (role, created_at);
 
--- What a deleted chat cost, without the chat.
---
--- Deleting a conversation should remove the conversation, not the record of
--- what was spent on it: the provider still billed for it, so a usage page
--- that forgets is simply wrong. One row per day and model, holding counts
--- only -- no messages, no tool results, nothing readable.
 -- Folders the user picked with Open folder: the file panel's routes serve
 -- only these (and chats' folders), never any path a request names.
 CREATE TABLE IF NOT EXISTS opened_folders (
@@ -105,6 +99,12 @@ CREATE TABLE IF NOT EXISTS session_permissions (
     PRIMARY KEY (thread_id, tool)
 );
 
+-- What a deleted chat cost, without the chat.
+--
+-- Deleting a conversation should remove the conversation, not the record of
+-- what was spent on it: the provider still billed for it, so a usage page
+-- that forgets is simply wrong. One row per day and model, holding counts
+-- only -- no messages, no tool results, nothing readable.
 CREATE TABLE IF NOT EXISTS usage_ledger (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     day TEXT NOT NULL,
@@ -120,6 +120,26 @@ CREATE TABLE IF NOT EXISTS usage_ledger (
     -- (or part of them) out, and the usage page says so.
     unpriced_turns INTEGER NOT NULL DEFAULT 0
 );
+
+-- Model calls that belong to a chat but to none of its replies: today a
+-- /compact the user asked for (routes_commands.py). Shaped like a turn's
+-- usage_json, read by usage.summary beside the turns and rolled into the
+-- ledger with them when the chat is deleted.
+--
+-- Its own table rather than folded into the last reply's usage (as the
+-- title call is): that would change the numbers shown under a reply that
+-- didn't make the call, and a chat whose last message is the user's has no
+-- reply to fold into.
+CREATE TABLE IF NOT EXISTS chat_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    model TEXT,
+    usage_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_chat_usage_thread ON chat_usage (thread_id);
 
 -- Tasks that run on their own at set times (schedules.py). Times are UTC
 -- ISO text, so comparing the text compares the times.
@@ -322,24 +342,49 @@ def cost_known(usage: dict) -> bool:
     )
 
 
+def record_chat_usage(thread_id: str, kind: str, model: str | None, usage: dict) -> None:
+    """Keeps the usage of a model call that belongs to a chat but to none of
+    its replies (see the chat_usage table), so the usage page counts it.
+
+    Args:
+        thread_id: The chat the call was made for.
+        kind: What it was for, as in meter.py (e.g. "compaction").
+        model: The model id, as turns store it.
+        usage: Shaped like a turn's usage_json (meter.summarize's output).
+    """
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO chat_usage (thread_id, kind, model, usage_json) VALUES (?, ?, ?, ?)",
+            (thread_id, kind, model, json.dumps(usage)),
+        )
+
+
 def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:
     """Rolls a session's usage into the ledger before its turns go.
 
     Grouped by day and model, so a long chat becomes a handful of rows
-    rather than one per message, and nothing readable survives.
+    rather than one per message, and nothing readable survives. Its
+    chat_usage rows (a /compact) go in too, adding tokens and cost but no
+    turns: they weren't messages.
 
     Args:
         conn: An open connection, inside the caller's transaction.
         session_id: The session about to be deleted.
     """
-    rows = conn.execute(
-        """SELECT model, usage_json, created_at FROM turns
-           WHERE thread_id = ? AND role = 'assistant' AND usage_json IS NOT NULL""",
-        (session_id,),
-    ).fetchall()
+    rows = [
+        (row, True) for row in conn.execute(
+            """SELECT model, usage_json, created_at FROM turns
+               WHERE thread_id = ? AND role = 'assistant' AND usage_json IS NOT NULL""",
+            (session_id,),
+        ).fetchall()
+    ] + [
+        (row, False) for row in conn.execute(
+            "SELECT model, usage_json, created_at FROM chat_usage WHERE thread_id = ?", (session_id,)
+        ).fetchall()
+    ]
 
     buckets: dict[tuple[str, str], dict[str, float]] = {}
-    for row in rows:
+    for row, is_turn in rows:
         try:
             usage = json.loads(row["usage_json"])
         except (TypeError, ValueError):
@@ -349,7 +394,7 @@ def _ledger_session(conn: sqlite3.Connection, session_id: str) -> None:
             key,
             {"turns": 0, "input": 0, "output": 0, "total": 0, "read": 0, "written": 0, "cost": 0.0, "unpriced": 0},
         )
-        bucket["turns"] += 1
+        bucket["turns"] += 1 if is_turn else 0
         bucket["input"] += usage.get("input_tokens") or 0
         bucket["output"] += usage.get("output_tokens") or 0
         bucket["total"] += usage.get("total_tokens") or 0
@@ -389,6 +434,8 @@ def delete_session(session_id: str) -> bool:
     with connect() as conn:
         _ledger_session(conn, session_id)
         conn.execute("DELETE FROM turns WHERE thread_id = ?", (session_id,))
+        # Already in the ledger: left here, it would be counted twice.
+        conn.execute("DELETE FROM chat_usage WHERE thread_id = ?", (session_id,))
         conn.execute("DELETE FROM session_permissions WHERE thread_id = ?", (session_id,))
         cursor = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return cursor.rowcount > 0
