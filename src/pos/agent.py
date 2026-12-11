@@ -1019,6 +1019,14 @@ def build_agent(
     # commands on this machine with no isolation -- acceptable only because
     # this is a single-user local app. inherit_env stays False and we pass a
     # curated env instead, so commands get a PATH but not our API keys.
+    ro_dirs = sandbox_read_only_dirs()
+    if thread_id:
+        from pos import folders
+
+        uploads = folders._thread_uploads_path(thread_id)
+        if uploads.is_dir():
+            ro_dirs.append(str(uploads.resolve()))
+
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
@@ -1027,7 +1035,7 @@ def build_agent(
         # So a skill's scripts can run; the sandbox hides the home folder,
         # and the skills sit inside it. The global memory too: read-only even
         # when the open folder contains it, since every chat reads it.
-        read_only=sandbox_read_only_dirs(),
+        read_only=ro_dirs,
         stop=stop,
     )
     # The memory reader alone sees the global AGENTS.md; the file tools get

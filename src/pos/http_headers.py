@@ -274,7 +274,9 @@ def add_host_guard(app: Any, static_dir: Path | None = None) -> None:
                 return _with_cookie(RedirectResponse("/", status_code=303))
             if _has_token(request):
                 return await call_next(request)
-            if not _state["claimed"]:
+            from pos import password
+
+            if not _state["claimed"] and not password.is_set():
                 claim()
                 return _with_cookie(await call_next(request))
             return HTMLResponse(_login_page(), status_code=401)

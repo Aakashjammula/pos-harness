@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS turns (
     reasoning_effort TEXT,
     usage_json TEXT,
     tool_calls_json TEXT,
+    attachments_json TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -171,6 +172,7 @@ def connect() -> sqlite3.Connection:
 _SCHEDULE_EXTRA = {
     "schedules": {"email_result": "INTEGER NOT NULL DEFAULT 0", "token_limit": "INTEGER"},
     "schedule_runs": {"tokens": "INTEGER", "email_status": "TEXT"},
+    "turns": {"attachments_json": "TEXT"},
 }
 
 

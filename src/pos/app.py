@@ -34,11 +34,14 @@ Single local user: no auth, no per-user isolation.
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import json
 import logging
+import mimetypes
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -48,7 +51,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from langchain.messages import AIMessage, ToolMessage
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
@@ -72,7 +75,9 @@ from pos import routes_files
 from pos import routes_diff
 from pos import routes_features
 from pos import routes_mcp
+from pos import routes_providers
 from pos import routes_schedules
+from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
 from pos import features, snapshots
@@ -120,6 +125,26 @@ class ImageIn(BaseModel):
     data: str = Field(max_length=14_000_000)  # base64, about 10 MB of image
 
 
+class AttachmentIn(BaseModel):
+    """Metadata for a file already saved in `data/uploads/<thread_id>/`."""
+
+    filename: str
+    name: str
+    mime: str = "application/octet-stream"
+    kind: Literal["image", "file"] = "file"
+    url: str
+    path: str | None = None
+
+
+class AttachmentUploadBody(BaseModel):
+    """Request body for POST /attachments/upload."""
+
+    thread_id: str | None = None
+    name: str = Field(min_length=1, max_length=200)
+    mime: str = "application/octet-stream"
+    data: str = Field(max_length=28_000_000)  # base64, ~20 MB
+
+
 class ChatBody(BaseModel):
     """Request body for POST /chat/stream.
 
@@ -134,12 +159,16 @@ class ChatBody(BaseModel):
     reasoning_effort: str = ""  # a level from /models; "" = the model's own default
     model: str | None = None
     images: list[ImageIn] = Field(default_factory=list, max_length=8)
+    attachments: list[AttachmentIn] = Field(default_factory=list, max_length=16)
     # "manual": ask before every action that changes things; "auto": run them
     # and stop only for unsafe-looking ones (agent._looks_unsafe).
     permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
     # A new version of that earlier message of yours (Edit, or Retry with
     # the same text): the chat goes back to just before it (branches.py).
     edit_of: int | None = None
+    # General Chat mode (like Claude Chat): no project folder required; runs
+    # in an isolated scratch directory under POS_DATA_DIR/chats/<thread_id>.
+    chat_mode: bool = False
 
 
 class StopBody(BaseModel):
@@ -491,6 +520,7 @@ app.include_router(routes_files.router)
 app.include_router(routes_mcp.router)
 app.include_router(routes_features.router)
 app.include_router(routes_diff.router)
+app.include_router(routes_providers.router)
 app.include_router(routes_schedules.router)
 
 # Path operations are matched first; these files only answer what no route
@@ -504,7 +534,7 @@ app.frontend("/", directory=str(STATIC_DIR), fallback="index.html", check_dir=Fa
 async def chat_stream(body: ChatBody):
     """Streams one reply as server-sent events."""
     text = body.message.strip()
-    if not text and not body.images and body.resume is None:
+    if not text and not body.images and not body.attachments and body.resume is None:
         raise HTTPException(status_code=422, detail="message is empty")
     if body.resume is not None and body.thread_id is None:
         raise HTTPException(status_code=422, detail="resume needs the chat's thread_id")
@@ -620,16 +650,19 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
     text = body.message.strip()
     new_session = body.thread_id is None
     thread_id = body.thread_id or str(uuid.uuid4())
-    root_dir = body.folder
-
-    # The agent can write, delete and run commands, so it only ever runs
-    # in the folder the user chose. A missing folder is refused -- never
-    # swapped for a default, which once meant the whole home folder.
-    try:
-        folders.require_folder(body.folder)
-    except folders.FolderError as e:
-        yield _sse("error", {"message": e.message, "code": e.code})
-        return
+    is_chat_mode = bool(body.chat_mode and not body.folder)
+    if is_chat_mode:
+        root_dir = folders.chat_scratch_dir(thread_id)
+    else:
+        root_dir = body.folder
+        # The agent can write, delete and run commands, so it only ever runs
+        # in the folder the user chose. A missing folder is refused -- never
+        # swapped for a default, which once meant the whole home folder.
+        try:
+            folders.require_folder(body.folder)
+        except folders.FolderError as e:
+            yield _sse("error", {"message": e.message, "code": e.code})
+            return
 
     yield _sse("session", {"id": thread_id})
 
@@ -684,35 +717,43 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # the folder's files.
             stored = conn.execute("SELECT folder FROM sessions WHERE id = ?", (thread_id,)).fetchone()
             chat_folder = stored["folder"] if stored else None
-            if not _same_folder(chat_folder, body.folder):
-                yield _sse("error", {"message": f"This chat belongs to another folder ({chat_folder}). Open that folder to edit its messages."})
-                return
-            try:
-                folders.require_folder(chat_folder)
-            except folders.FolderError as e:
-                yield _sse("error", {"message": e.message, "code": e.code})
-                return
-            parent_id, fork_from = old["parent_id"], old["base_checkpoint"]
-            # The files go back too, as the conversation does -- after
-            # saving how this branch left them, so switching back to it
-            # brings them back.
-            try:
-                if head_row is not None:
-                    left = await asyncio.to_thread(snapshots.take, chat_folder, thread_id)
-                    conn.execute("UPDATE turns SET end_snapshot = ? WHERE id = ?", (left, head_row["id"]))
-                    conn.commit()
-                before = branches.snapshot_before(conn, old)
-                if before:
-                    await asyncio.to_thread(snapshots.restore, chat_folder, thread_id, before)
-            except snapshots.SnapshotError as e:
-                logger.warning("Files not put back for the edit in %s: %s", thread_id, e)
+            if is_chat_mode and chat_folder is None:
+                parent_id, fork_from = old["parent_id"], old["base_checkpoint"]
+            else:
+                if not _same_folder(chat_folder, body.folder):
+                    yield _sse("error", {"message": f"This chat belongs to another folder ({chat_folder}). Open that folder to edit its messages."})
+                    return
+                try:
+                    folders.require_folder(chat_folder)
+                except folders.FolderError as e:
+                    yield _sse("error", {"message": e.message, "code": e.code})
+                    return
+                parent_id, fork_from = old["parent_id"], old["base_checkpoint"]
+                # The files go back too, as the conversation does -- after
+                # saving how this branch left them, so switching back to it
+                # brings them back.
+                try:
+                    if head_row is not None:
+                        left = await asyncio.to_thread(snapshots.take, chat_folder, thread_id)
+                        conn.execute("UPDATE turns SET end_snapshot = ? WHERE id = ?", (left, head_row["id"]))
+                        conn.commit()
+                    before = branches.snapshot_before(conn, old)
+                    if before:
+                        await asyncio.to_thread(snapshots.restore, chat_folder, thread_id, before)
+                except snapshots.SnapshotError as e:
+                    logger.warning("Files not put back for the edit in %s: %s", thread_id, e)
         user_turn_id: int | None = None
         # Where an edit or retry of the new user turn starts again from,
         # stored with it now (refined once the run reads its state), so a
         # check below that refuses the message doesn't leave it without one.
         base_now = fork_from
         if base_now is None and ((body.resume is not None and body.resume.plan) or text or body.images):
-            newest = await asyncio.to_thread(app.state.checkpointer.get_tuple, {"configurable": {"thread_id": thread_id}})
+            checkpointer = getattr(app.state, "checkpointer", None)
+            newest = (
+                await asyncio.to_thread(checkpointer.get_tuple, {"configurable": {"thread_id": thread_id}})
+                if checkpointer is not None
+                else None
+            )
             base_now = newest.config["configurable"].get("checkpoint_id") if newest else None
         if body.resume is not None and body.resume.plan:
             # The plan card's answer is the user's turn: the build (or
@@ -721,11 +762,24 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 body.resume.plan, f"Keep planning: {body.resume.feedback}".strip())
             user_turn_id = parent_id = branches.add(conn, thread_id, "user", answer, parent_id, base_checkpoint=base_now)
             conn.commit()
-        if text or body.images:
-            # The transcript notes attached images by name; the images
-            # themselves live in the chat's checkpoint with the message.
-            shown = "\n".join([text, *(f"[image: {im.name}]" for im in body.images)]).strip()
-            user_turn_id = parent_id = branches.add(conn, thread_id, "user", shown, parent_id, base_checkpoint=base_now)
+        if text or body.images or body.attachments:
+            saved_attachments: list[dict[str, Any]] = [a.model_dump() for a in body.attachments]
+            for im in body.images:
+                try:
+                    saved = _save_thread_attachment(thread_id, im.name or "image.png", im.mime, im.data)
+                    saved_attachments.append(saved)
+                except ValueError as e:
+                    logger.warning("Could not save image attachment for %s: %s", thread_id, e)
+            shown = text if (text or saved_attachments) else "\n".join(f"[image: {im.name}]" for im in body.images)
+            user_turn_id = parent_id = branches.add(
+                conn,
+                thread_id,
+                "user",
+                shown,
+                parent_id,
+                base_checkpoint=base_now,
+                attachments_json=json.dumps(saved_attachments) if saved_attachments else None,
+            )
             conn.commit()
         if user_turn_id is not None:
             yield _sse("turn", _turn_event(conn, thread_id, user_turn_id))
@@ -734,11 +788,12 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         # and a folder deleted meanwhile would be half-recreated by the
         # agent's first file write. (A deletion during the run itself
         # still can't send the agent anywhere else.)
-        try:
-            folders.require_folder(body.folder)
-        except folders.FolderError as e:
-            yield _sse("error", {"message": e.message, "code": e.code})
-            return
+        if not is_chat_mode:
+            try:
+                folders.require_folder(body.folder)
+            except folders.FolderError as e:
+                yield _sse("error", {"message": e.message, "code": e.code})
+                return
         model_spec = body.model or config.MODEL_NAME
         # Once per turn: for LM Studio it is a request to the server.
         model_info = await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))
@@ -1220,7 +1275,21 @@ def get_session(session_id: str):
             raise HTTPException(status_code=404, detail="session not found")
         turns = []
         for r in branches.path(conn, session_id):
-            turn = {k: r[k] for k in ("id", "role", "text", "model", "finish_reason", "reasoning_effort", "usage_json", "tool_calls_json", "created_at")}
+            turn = {
+                k: r[k]
+                for k in (
+                    "id",
+                    "role",
+                    "text",
+                    "model",
+                    "finish_reason",
+                    "reasoning_effort",
+                    "usage_json",
+                    "tool_calls_json",
+                    "attachments_json",
+                    "created_at",
+                )
+            }
             if r["role"] == "user":
                 turn["versions"] = branches.versions(conn, r)
                 turn["can_edit"] = branches.can_fork(r)
@@ -1229,8 +1298,10 @@ def get_session(session_id: str):
             # raw *_json fields into turns with no usage/tool_calls).
             usage_json = turn.pop("usage_json")
             tool_calls_json = turn.pop("tool_calls_json")
+            attachments_json = turn.pop("attachments_json")
             turn["usage"] = json.loads(usage_json) if usage_json else None
             turn["tool_calls"] = json.loads(tool_calls_json) if tool_calls_json else None
+            turn["attachments"] = json.loads(attachments_json) if attachments_json else []
             turns.append(turn)
         return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id)}
     finally:
@@ -1257,7 +1328,101 @@ async def delete_session(session_id: str):
             raise HTTPException(status_code=404, detail="session not found")
         await asyncio.to_thread(app.state.checkpointer.delete_thread, session_id)
         await asyncio.to_thread(snapshots.delete, session_id)
+        await asyncio.to_thread(folders.delete_chat_scratch_dir, session_id)
+        await asyncio.to_thread(folders.delete_thread_uploads, session_id)
     return {"deleted": session_id}
+
+
+_IMAGE_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024  # 20 MB
+_UNSAFE_INLINE_MIMES = {"text/html", "application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml"}
+
+
+def _safe_attachment_name(raw_name: str, mime: str) -> str:
+    from pos import guards
+
+    base = Path(raw_name.replace("\\", "/")).name.strip() or "attachment"
+    if guards.is_secret_name(base):
+        raise ValueError(f"Refusing to save secret file name: {base}")
+    clean = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._") or "attachment"
+    if "." not in clean and mime in _IMAGE_EXT:
+        clean += _IMAGE_EXT[mime]
+    return clean[:120]
+
+
+def _save_thread_attachment(thread_id: str, raw_name: str, mime: str, b64_data: str) -> dict[str, Any]:
+    """Saves an uploaded image or document to `data/uploads/<thread_id>/`."""
+    try:
+        raw = base64.b64decode(b64_data, validate=True)
+    except (ValueError, TypeError) as e:
+        raise ValueError("Invalid base64 attachment data.") from e
+    if len(raw) > _MAX_ATTACHMENT_BYTES:
+        raise ValueError("Attachment exceeds the 20 MB limit.")
+
+    safe_name = _safe_attachment_name(raw_name, mime)
+    filename = f"{uuid.uuid4().hex[:8]}-{safe_name}"
+    uploads_dir = folders.thread_uploads_dir(thread_id)
+    target = (uploads_dir / filename).resolve()
+    if not target.is_relative_to(uploads_dir):
+        raise ValueError("Invalid attachment filename.")
+
+    fd, tmp_name = tempfile.mkstemp(dir=uploads_dir, prefix=".tmp-")
+    try:
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    guessed = mime or mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+    kind = "image" if guessed.startswith("image/") and guessed != "image/svg+xml" else "file"
+    return {
+        "thread_id": thread_id,
+        "filename": filename,
+        "name": Path(raw_name.replace("\\", "/")).name or safe_name,
+        "mime": guessed,
+        "kind": kind,
+        "url": f"/sessions/{thread_id}/attachments/{filename}",
+        "path": str(target),
+    }
+
+
+@app.post("/attachments/upload")
+async def upload_thread_attachment(body: AttachmentUploadBody):
+    """Saves a PDF, document, or image into `data/uploads/<thread_id>/`."""
+    thread_id = (body.thread_id or "").strip() or str(uuid.uuid4())
+    try:
+        saved = await asyncio.to_thread(_save_thread_attachment, thread_id, body.name, body.mime, body.data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return saved
+
+
+@app.get("/sessions/{thread_id}/attachments/{filename}")
+def get_thread_attachment(thread_id: str, filename: str):
+    """Serves a saved attachment from `data/uploads/<thread_id>/`."""
+    if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    uploads_dir = folders._thread_uploads_path(thread_id).resolve()
+    target = (uploads_dir / filename).resolve()
+    if not target.is_relative_to(uploads_dir) or not target.is_file() or target.is_symlink():
+        raise HTTPException(status_code=404, detail="Attachment not found.")
+    media_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if media_type in _UNSAFE_INLINE_MIMES:
+        headers["Content-Disposition"] = f'attachment; filename="{target.name}"'
+    return FileResponse(target, media_type=media_type, headers=headers)
 
 
 @app.post("/sessions/{session_id}/read")
@@ -1472,26 +1637,39 @@ def list_models():
     its provider. Everything else -- context window, per-token rates,
     whether it reasons -- is looked up.
     """
-    # Azure: whatever .env names, because a deployment name is unknowable
-    # from outside. OpenAI: everything the key can reach, because it will
-    # say. LM Studio: whatever it currently has loaded, the same way.
-    # Any list can be empty.
-    specs = list(config.azure_specs())
-    listing_error = None
-    openai_key = os.environ.get("OPENAI_API_KEY")
-    if openai_key:
-        ids, listing_error = models_mod.openai_models(openai_key)
-        specs += [f"openai:{model_id}" for model_id in ids]
-        # A model named explicitly in .env that the listing missed, e.g. a
-        # fine-tune, should still be offered.
-        named = [s for s in config.MODEL_SPECS if config.split_model(s)[0] == "openai"]
-        specs += [s for s in named if s not in specs]
-    if config.LMSTUDIO_BASE_URL:
-        ids, lmstudio_error = models_mod.lmstudio_models(config.LMSTUDIO_BASE_URL)
-        listing_error = listing_error or lmstudio_error
-        specs += [f"lmstudio:{model_id}" for model_id in ids]
-        named = [s for s in config.MODEL_SPECS if config.split_model(s)[0] == "lmstudio"]
-        specs += [s for s in named if s not in specs]
+    # Aggregate models across every enabled provider (local + cloud).
+    # Offline local servers (e.g. LM Studio not started yet) are quietly
+    # skipped as long as at least one other provider has models.
+    specs: list[str] = []
+    loading_errors: list[str] = []
+    other_errors: list[str] = []
+    offline_locals: list[str] = []
+
+    for entry in providers_mod.load_all():
+        if not entry.enabled or not entry.is_configured():
+            continue
+        ids, err, status = models_mod.provider_models(entry)
+        for model_id in ids:
+            spec = f"{entry.id}:{model_id}"
+            if spec not in specs:
+                specs.append(spec)
+        # Preserve any models named explicitly in POS_MODELS for this provider
+        # (skip for offline local servers so we don't offer unreachable models).
+        if not entry.local or status == "online":
+            for s in config.MODEL_SPECS:
+                if config.split_model(s)[0] == entry.id and s not in specs:
+                    specs.append(s)
+        if status == "loading" and err:
+            loading_errors.append(err)
+        elif status == "offline" and entry.local:
+            offline_locals.append(f"{entry.name} ({entry.resolved_base_url()})")
+        elif err:
+            other_errors.append(err)
+
+    # Also honor any azure_specs() from .env if azure wasn't enabled in providers.json.
+    for s in config.azure_specs():
+        if s not in specs:
+            specs.append(s)
 
     out = []
     for spec in specs:
@@ -1501,14 +1679,11 @@ def list_models():
         out.append({
             "name": spec,
             "provider": provider,
-            # Why it can't be called, if it can't -- POS_MODELS may name a
-            # provider this .env has no keys for.
             "error": config.model_error(spec),
             "context_window": plan.context_window,
             "max_output": info.max_output,
             "reasoning": info.reasoning,
             "vision": info.vision,
-            # The levels the picker may offer, and which to preselect.
             "thinking": list(info.thinking),
             "thinking_default": info.thinking_default,
             "known": plan.known,
@@ -1518,25 +1693,30 @@ def list_models():
                 "long_threshold": plan.long_threshold,
             },
         })
-    # With no POS_MODEL, fall back to the first model discovered -- which
-    # only happens on OpenAI, since Azure has nothing to discover. That is
-    # why an Azure-only .env with no POS_MODEL is an error rather than a
-    # guess: any name chosen here would be a deployment that exists on one
-    # resource and nowhere else.
-    default = config.MODEL_NAME or (out[0]["name"] if out else "")
-    missing_model = None
-    if not default and not config.CONFIG_ERROR:
-        missing_model = (
-            "Set POS_MODEL in .env. Azure deployment names are chosen when the deployment "
-            "is created and cannot be discovered from an API key."
-        )
+
+    default = config.MODEL_NAME if config.MODEL_NAME and any(m["name"] == config.MODEL_NAME for m in out) else (
+        out[0]["name"] if out else config.MODEL_NAME
+    )
+
+    config_error = None
+    if not out:
+        if loading_errors:
+            config_error = loading_errors[0]
+        elif other_errors:
+            config_error = other_errors[0]
+        elif offline_locals:
+            checked = ", ".join(offline_locals)
+            config_error = f"No local model server is running (checked {checked}). Start one and refresh, or configure a provider in Settings → Providers."
+        else:
+            config_error = config.CONFIG_ERROR or (
+                "No models available. Start LM Studio or llama.cpp, or add a provider in Settings → Providers."
+            )
 
     return {
-        "provider": config.PROVIDER,
+        "provider": config.split_model(default)[0] if default else config.PROVIDER,
         "default": default,
         "models": out,
-        # None when the app is usable; a sentence naming what to set otherwise.
-        "config_error": config.CONFIG_ERROR or missing_model or listing_error,
+        "config_error": config_error,
     }
 
 

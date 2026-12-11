@@ -19,6 +19,9 @@ export interface ServerInfo {
   builtin: boolean;
   status: string;
   url?: string;
+  command?: string;
+  args?: string[];
+  env_keys?: string[];
   auth?: "oauth" | "none";
   headers?: string[];
 }
@@ -45,6 +48,14 @@ export const addServer = (b: {
   client_secret?: string;
 }) =>
   send<{ name: string }>("POST", "/mcp/servers", b).then((d) => d.name);
+export const addLocalServer = (b: {
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}) =>
+  send<{ name: string }>("POST", "/mcp/servers", b).then((d) => d.name);
+
 export const removeServer = (name: string) => send<{ ok: boolean }>("DELETE", `/mcp/servers/${encodeURIComponent(name)}`);
 export const startLogin = (name: string) => send<{ url: string }>("POST", `/mcp/servers/${encodeURIComponent(name)}/login`).then((d) => d.url);
 
@@ -72,5 +83,35 @@ export interface Preset {
   added: boolean;
 }
 
+export interface LocalPresetEnvField {
+  key: string;
+  label: string;
+  placeholder: string;
+  secret?: boolean;
+  required?: boolean;
+}
+
+export interface LocalPresetArgField {
+  placeholder_token: string;
+  label: string;
+  placeholder: string;
+  required?: boolean;
+}
+
+export interface LocalPreset {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  args: string[];
+  env: LocalPresetEnvField[];
+  arg_fields?: LocalPresetArgField[];
+  category: string;
+  icon?: string;
+  docs: string;
+  note?: string;
+  added: boolean;
+}
+
 export const fetchPresets = () =>
-  send<{ presets: Preset[]; categories: string[]; redirect_uri: string }>("GET", "/mcp/presets");
+  send<{ presets: Preset[]; local_presets?: LocalPreset[]; categories: string[]; redirect_uri: string }>("GET", "/mcp/presets");

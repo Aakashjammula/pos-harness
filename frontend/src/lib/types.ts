@@ -79,12 +79,23 @@ export function latencyOf(usage?: { ttft_ms?: number | null; total_ms?: number }
   return usage?.total_ms != null ? { ttft: usage.ttft_ms ?? null, total: usage.total_ms } : undefined;
 }
 
+export interface TurnAttachment {
+  filename: string;
+  name: string;
+  mime: string;
+  kind: "image" | "file";
+  url: string;
+  path?: string;
+}
+
 export interface TranscriptLine {
   id: string;
   who: "you" | "bot" | "system" | "error";
   text: string;
-  /** Images sent with your message, as data: URLs for the thumbnails. */
+  /** Images sent with your message, as data: or /sessions/.../attachments/... URLs. */
   images?: string[];
+  /** Non-image file attachments (PDFs, docs, CSVs, etc.) saved in data/uploads/<thread_id>/. */
+  attachments?: TurnAttachment[];
   /** Tool calls seen while the reply is still streaming. Replaced by
    * `usage.tool_calls` once the turn finishes. */
   liveCalls?: ToolCall[];

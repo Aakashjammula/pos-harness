@@ -59,7 +59,7 @@ def test_builtins_load_without_a_file(data_dir):
     assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng", "tavily"}
 
 
-def test_user_file_adds_and_expands_env(data_dir, monkeypatch):
+def test_user_file_does_not_expand_parent_env(data_dir, monkeypatch):
     monkeypatch.setenv("MY_TOKEN", "abc")
     monkeypatch.delenv("NOPE", raising=False)
     (data_dir / "mcp.json").write_text(json.dumps({"mcpServers": {
@@ -67,8 +67,8 @@ def test_user_file_adds_and_expands_env(data_dir, monkeypatch):
         "h": {"url": "https://e.com/mcp", "headers": {"Authorization": "Bearer ${MY_TOKEN}"}},
     }}))
     by = {c.name: c for c in mcp.load_configs()}
-    assert by["x"].args == ("-y", "fallback") and by["x"].env == {"T": "abc"}
-    assert by["h"].headers == {"Authorization": "Bearer abc"}
+    assert by["x"].args == ("-y", "${NOPE:-fallback}") and by["x"].env == {"T": "${MY_TOKEN}"}
+    assert by["h"].headers == {"Authorization": "Bearer ${MY_TOKEN}"}
     assert not by["x"].builtin
 
 

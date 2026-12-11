@@ -14,7 +14,7 @@ import {
 } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
 import { fetchTools } from "@/lib/tools";
-import { Sidebar } from "@/components/Sidebar";
+import { Sidebar, type AppMode } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
 import { SettingsPage } from "@/components/SettingsPage";
 import { ScheduledPage } from "@/components/ScheduledPage";
@@ -29,6 +29,7 @@ import { FolderChooser } from "@/components/FolderChooser";
 import { PlanCard } from "@/components/PlanCard";
 import { PlanPanel } from "@/components/PlanPanel";
 import type { ImageAttachment } from "@/lib/chatStream";
+import type { TurnAttachment } from "@/lib/types";
 import type { PermissionMode } from "@/components/PermissionPicker";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
@@ -40,6 +41,18 @@ export default function Home() {
   // The level last picked. Shown only while the selected model has it; any
   // other model gets its own default (see `levels` below).
   const [level, setLevel] = useState("");
+  const [appMode, setAppModeState] = useState<AppMode>("code");
+  useEffect(() => {
+    const saved = localStorage.getItem("pos.appMode");
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
+    if (saved === "chat" || saved === "code") setAppModeState(saved);
+  }, []);
+  const setAppMode = useCallback((next: AppMode) => {
+    setAppModeState(next);
+    localStorage.setItem("pos.appMode", next);
+  }, []);
+  const isChatMode = appMode === "chat";
+
   // Kept across chats and reloads -- except Full auto, which is never the
   // remembered default: a reload falls back to the last safe mode.
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>("manual");
@@ -121,23 +134,22 @@ export default function Home() {
     refreshSessions();
   }, [refreshSessions]);
 
-  useEffect(() => {
-    let cancelled = false;
+  const refreshModels = useCallback(() => {
     fetchModels()
       .then((d) => {
-        if (cancelled) return;
-         
         setModels(d.models);
-        setModel(d.default);
+        setModel((cur) => (cur && d.models.some((m) => m.name === cur) ? cur : d.default));
         setConfigError(d.config_error);
       })
       .catch(() => {
-        if (!cancelled) setConfigError("Can't reach the backend. Is it running?");
+        setConfigError("Can't reach the backend. Is it running?");
       });
-    return () => {
-      cancelled = true;
-    };
   }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sets state only when the fetch completes
+    refreshModels();
+  }, [refreshModels]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- sets state only when the fetch completes
@@ -185,28 +197,38 @@ export default function Home() {
   const chatCostUsd = session.lines.reduce((sum, l) => sum + (l.usage?.cost_usd ?? 0), 0) || undefined;
 
   const handleSendText = useCallback(
-    (text: string, images?: ImageAttachment[], modelOverride?: string) =>
+    (
+      text: string,
+      images?: ImageAttachment[],
+      modelOverride?: string,
+      attachments?: TurnAttachment[],
+      threadIdOverride?: string,
+    ) =>
       session.sendText(text, {
-        folder: workspace.folderPath,
+        folder: isChatMode ? null : workspace.folderPath,
+        chatMode: isChatMode,
         reasoningEffort: modelOverride ? "" : effectiveLevel,
         model: modelOverride ?? model,
         images,
+        attachments,
+        threadIdOverride,
         permissionMode,
       }),
-    [session, workspace.folderPath, effectiveLevel, model, permissionMode]
+    [session, isChatMode, workspace.folderPath, effectiveLevel, model, permissionMode]
   );
 
   // Edit and Retry: the same message settings, as a new version of that message.
   const handleResend = useCallback(
     (turnId: number, text: string) =>
       session.sendText(text, {
-        folder: workspace.folderPath,
+        folder: isChatMode ? null : workspace.folderPath,
+        chatMode: isChatMode,
         reasoningEffort: effectiveLevel,
         model,
         permissionMode,
         editOf: turnId,
       }),
-    [session, workspace.folderPath, effectiveLevel, model, permissionMode]
+    [session, isChatMode, workspace.folderPath, effectiveLevel, model, permissionMode]
   );
 
   // The ◀ n/N ▶ arrows: the chat (and the folder) as that version left it.
@@ -232,6 +254,7 @@ export default function Home() {
     async (summary: SessionSummary) => {
       try {
         const { turns, pending_approval, pending_plan } = await fetchSession(summary.id);
+        setAppMode(summary.folder ? "code" : "chat");
         workspace.setFolder(summary.folder);
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setShowScheduled(false);
@@ -240,14 +263,14 @@ export default function Home() {
           await markSessionRead(summary.id);
           refreshSessions();
         }
-        setOpenedMissing(!summary.folder_exists);
+        setOpenedMissing(Boolean(summary.folder) && !summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
       } catch {
         // leave the current transcript alone if the reload fails
       }
     },
-    [session, workspace, refreshSessions]
+    [session, workspace, refreshSessions, setAppMode]
   );
 
   // "Open chat" in a task's history: the run's chat, wherever it is.
@@ -263,12 +286,13 @@ export default function Home() {
 
   const handleNewChatInFolder = useCallback(
     (folder: string) => {
+      setAppMode("code");
       workspace.setFolder(folder);
       session.newChat();
       setOpenedMissing(false);
       setShowScheduled(false);
     },
-    [session, workspace]
+    [session, workspace, setAppMode]
   );
 
   // Clicking a file in the chat opens the panel on it.
@@ -299,15 +323,31 @@ export default function Home() {
     }
   }, [pendingDelete, session, refreshSessions, workspace]);
 
-  // Every new chat asks for its folder: nothing carries over from the last
-  // one, so a chat never runs in a folder picked for another.
+  const handleAppModeChange = useCallback(
+    (next: AppMode) => {
+      if (next === appMode) return;
+      setAppMode(next);
+      session.newChat();
+      setOpenedMissing(false);
+      setShowScheduled(false);
+      if (next === "chat") {
+        setShowFiles(false);
+        setShowFeatures(false);
+      }
+    },
+    [appMode, setAppMode, session]
+  );
+
+  // Code mode: every new chat asks for its folder. Chat mode: starts fresh immediately.
   const handleNewChat = useCallback(() => {
     session.newChat();
     setOpenedMissing(false);
     setShowScheduled(false);
-    workspace.setFolder(null);
-    workspace.openFolder();
-  }, [session, workspace]);
+    if (!isChatMode) {
+      workspace.setFolder(null);
+      workspace.openFolder();
+    }
+  }, [session, workspace, isChatMode]);
 
   const handleRecreateFolder = useCallback(async () => {
     const id = session.threadId;
@@ -330,6 +370,8 @@ export default function Home() {
   return (
     <div className="flex h-dvh items-stretch overflow-hidden">
       <Sidebar
+        appMode={appMode}
+        onAppModeChange={handleAppModeChange}
         sessions={sessions}
         activeFolder={workspace.folderPath}
         activeSessionId={session.threadId}
@@ -369,6 +411,7 @@ export default function Home() {
           lines={session.lines}
           lineCountLabel={session.lineCountLabel}
           onSendText={handleSendText}
+          threadId={session.threadId}
           replying={session.replying}
           stopping={session.stopping}
           onStop={session.stop}
@@ -382,8 +425,9 @@ export default function Home() {
           levels={levels}
           level={effectiveLevel}
           onLevelChange={setLevel}
-          folderName={workspace.folderName}
-          folderPath={workspace.folderPath}
+          folderName={isChatMode ? null : workspace.folderName}
+          folderPath={isChatMode ? null : workspace.folderPath}
+          chatMode={isChatMode}
           onNewChat={handleNewChat}
           folderReady={workspace.ready}
           onOpenFolder={workspace.openFolder}
@@ -393,9 +437,9 @@ export default function Home() {
           onOpenTrace={() => setShowTrace(true)}
           onOpenSettings={() => setShowSettings(true)}
           onOpenFile={handleOpenFile}
-          filesOpen={showFiles}
+          filesOpen={!isChatMode && showFiles}
           onToggleFiles={() => setShowFiles((v) => !v)}
-          readOnly={readOnly}
+          readOnly={isChatMode ? false : readOnly}
           restoreDraft={session.refusedDraft}
           chatVersion={session.chatVersion}
           draftKey={session.threadId ?? "new"}
@@ -420,7 +464,8 @@ export default function Home() {
                   const mode = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "manual" : permissionMode;
                   if (mode !== permissionMode) setPermissionMode(mode);
                   session.sendText("", {
-                    folder: workspace.folderPath,
+                    folder: isChatMode ? null : workspace.folderPath,
+                    chatMode: isChatMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode: mode,
                     model,
@@ -433,7 +478,8 @@ export default function Home() {
                 approval={session.pendingApproval}
                 onAnswer={(decision, always) =>
                   session.sendText("", {
-                    folder: workspace.folderPath,
+                    folder: isChatMode ? null : workspace.folderPath,
+                    chatMode: isChatMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode,
                     model,
@@ -467,6 +513,7 @@ export default function Home() {
           levels={levels}
           level={effectiveLevel}
           onLevelChange={setLevel}
+          onProvidersChanged={refreshModels}
           onBack={() => setShowSettings(false)}
         />
       )}
@@ -480,7 +527,7 @@ export default function Home() {
           }}
         />
       )}
-      {!planInPanel && showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (
+      {!isChatMode && !planInPanel && showFiles && !showTrace && !showSettings && workspace.folderPath && !readOnly && (
         <FilePanel
           key={workspace.folderPath}
           folder={workspace.folderPath}

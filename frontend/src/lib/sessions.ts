@@ -1,6 +1,6 @@
 import { API_URL } from "./config";
 import type { Approval, PendingPlan } from "./chatStream";
-import type { ToolCall, Usage } from "./types";
+import type { ToolCall, TurnAttachment, Usage } from "./types";
 
 export interface SessionSummary {
   id: string;
@@ -38,6 +38,7 @@ export interface StoredTurn {
   // Stored alongside usage rather than inside it -- the API returns them as
   // a sibling field.
   tool_calls: ToolCall[] | null;
+  attachments?: TurnAttachment[];
   created_at: string;
   /** Your messages: ids of all its versions, this one included. */
   versions?: number[];

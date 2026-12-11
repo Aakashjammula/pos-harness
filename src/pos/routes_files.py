@@ -147,21 +147,32 @@ def fs_upload(body: UploadBody):
     copied in and then mentioned in the message. Never overwrites: a second
     report.pdf becomes report-2.pdf.
     """
-    root = Path(_open_folder(body.folder))
-    if is_secret_name(Path(body.name).name):
+    root = Path(_open_folder(body.folder)).resolve()
+    raw_name = Path(body.name.replace("\\", "/")).name
+    if is_secret_name(raw_name):
         raise HTTPException(status_code=400, detail="That looks like a secrets file; it isn't uploaded.")
     try:
         raw = base64.b64decode(body.data, validate=True)
     except (binascii.Error, ValueError) as e:
         raise HTTPException(status_code=400, detail="Not valid file data.") from e
     name = _safe_upload_name(body.name)
+    if is_secret_name(name):
+        raise HTTPException(status_code=400, detail="That looks like a secrets file; it isn't uploaded.")
     uploads = root / "uploads"
+    if uploads.is_symlink():
+        raise HTTPException(status_code=400, detail="The uploads folder cannot be a symbolic link.")
     uploads.mkdir(exist_ok=True)
+    uploads_real = uploads.resolve()
+    if uploads_real != root and root not in uploads_real.parents:
+        raise HTTPException(status_code=400, detail="The uploads folder resolves outside the open folder.")
     stem, suffix = Path(name).stem, Path(name).suffix
     target, n = uploads / name, 1
-    while target.exists():
+    while target.exists() or target.is_symlink():
         n += 1
         target = uploads / f"{stem}-{n}{suffix}"
+    target_real = target.resolve()
+    if target_real.parent != uploads_real or root not in target_real.parents:
+        raise HTTPException(status_code=400, detail="Upload destination escapes the open folder.")
     target.write_bytes(raw)
     return {"path": target.relative_to(root).as_posix()}
 

@@ -7,15 +7,40 @@ from `.env`, edited by hand. See `.env.example` for the full list.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
-from pos import lmstudio
+from langchain_openai import ChatOpenAI
+from pos import lmstudio, providers
 
-load_dotenv()
+_POS_REPO_RE = re.compile(r'^\s*name\s*=\s*["\']pos-harness["\']', re.MULTILINE)
+
+
+def _is_pos_repo(cwd: Path) -> bool:
+    pyproject = cwd / "pyproject.toml"
+    if not pyproject.is_file():
+        return False
+    try:
+        return bool(_POS_REPO_RE.search(pyproject.read_text(encoding="utf-8", errors="ignore")[:2048]))
+    except OSError:
+        return False
+
+
+def _load_env(cwd: Path | None = None) -> None:
+    """Loads `~/.config/pos/.env` first, then local `.env` only inside the pos-harness repo."""
+    load_dotenv(Path.home() / ".config" / "pos" / ".env")
+    base = cwd or Path.cwd()
+    if _is_pos_repo(base):
+        local_env = base / ".env"
+        if local_env.is_file():
+            load_dotenv(local_env)
+
+
+_load_env()
 
 
 def _int_env(name: str, default: int) -> int:
@@ -128,7 +153,7 @@ def split_model(spec: str) -> tuple[str, str]:
         (provider, model name).
     """
     provider, separator, name = spec.partition(":")
-    if separator and provider in KEY_VARIABLES:
+    if separator and (provider in KEY_VARIABLES or provider in providers.known_ids()):
         return provider, name
     return PROVIDER, spec
 
@@ -233,9 +258,21 @@ def model_error(spec: str) -> str | None:
     provider, _ = split_model(spec)
     if provider in AVAILABLE_PROVIDERS:
         return None
+    entry = providers.get(provider)
+    if entry is not None:
+        if entry.is_configured():
+            return None
+        if entry.protocol == "openai":
+            return f"{entry.name} needs an API key (Settings → Providers or OPENAI_API_KEY)."
+        if entry.protocol == "azure_openai":
+            return f"{entry.name} needs an endpoint and API key (Settings → Providers)."
+        return f"{entry.name} needs a Base URL (Settings → Providers)."
     if not AVAILABLE_PROVIDERS:
         return CONFIG_ERROR
-    return f"{spec} needs {KEY_VARIABLES[provider]} in .env."
+    key_var = KEY_VARIABLES.get(provider)
+    if key_var:
+        return f"{spec} needs {key_var} in .env."
+    return f"Unknown provider '{provider}'."
 
 
 def build_model(spec: str, **kwargs: Any) -> Any:
@@ -260,14 +297,52 @@ def build_model(spec: str, **kwargs: Any) -> Any:
         A LangChain chat model, ready to `.invoke(...)`.
     """
     provider, name = split_model(spec)
-    if provider == "lmstudio":
+    entry = providers.get(provider)
+    if entry is not None and entry.protocol == "openai_compatible":
+        base_url = entry.resolved_base_url()
+        api_key = entry.resolved_api_key() or None
+        if provider == "lmstudio":
+            # Respect tests or runtime overrides of config.LMSTUDIO_BASE_URL / API_KEY.
+            if LMSTUDIO_BASE_URL:
+                base_url = LMSTUDIO_BASE_URL
+            if LMSTUDIO_API_KEY and not api_key:
+                api_key = LMSTUDIO_API_KEY
+        if entry.local:
+            # A small model left unbounded can think or repeat itself until the
+            # window is full; a caller's own limit (titles) wins.
+            kwargs.setdefault("max_tokens", 8192)
+            # Small local models get several calls at once wrong (mixed-up
+            # arguments, a call answered twice); one at a time is reliable.
+            kwargs["model_kwargs"] = {"parallel_tool_calls": False, **kwargs.get("model_kwargs", {})}
+        if entry.wire_api == "responses":
+            kwargs.pop("use_responses_api", None)
+            kwargs.pop("output_version", None)
+            return lmstudio.chat_model(name, base_url=base_url, api_key=api_key, **kwargs)
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        # A small model left unbounded can think or repeat itself until the
-        # window is full; a caller's own limit (titles) wins.
-        kwargs.setdefault("max_tokens", 8192)
-        # Small local models get several calls at once wrong (mixed-up
-        # arguments, a call answered twice); one at a time is reliable.
-        kwargs["model_kwargs"] = {"parallel_tool_calls": False, **kwargs.get("model_kwargs", {})}
-        return lmstudio.chat_model(name, base_url=LMSTUDIO_BASE_URL, api_key=LMSTUDIO_API_KEY, **kwargs)
+        return ChatOpenAI(
+            model=name,
+            base_url=base_url,
+            api_key=api_key or "not-needed",
+            use_responses_api=False,
+            **kwargs,
+        )
+    if entry is not None and entry.protocol == "openai":
+        api_key = entry.resolved_api_key()
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
+        base_url = entry.resolved_base_url()
+        if base_url:
+            kwargs.setdefault("base_url", base_url)
+        return init_chat_model(f"openai:{name}", **kwargs)
+    if entry is not None and entry.protocol == "azure_openai":
+        endpoint = entry.resolved_base_url()
+        api_key = entry.resolved_api_key()
+        if endpoint:
+            kwargs.setdefault("azure_endpoint", endpoint)
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
+        if entry.api_version:
+            kwargs.setdefault("api_version", entry.api_version)
+        return init_chat_model(f"azure_openai:{name}", **kwargs)
     return init_chat_model(f"{provider}:{name}", **kwargs)

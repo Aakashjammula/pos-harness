@@ -102,3 +102,79 @@ def require_opened(folder: str | None) -> str:
     if not is_opened(folder):
         raise FolderError("not_opened", "That folder hasn't been opened in pos.")
     return folder
+
+
+def _chat_scratch_path(thread_id: str) -> Path:
+    import hashlib
+    import os
+
+    from pos import db
+
+    safe = "".join(c for c in thread_id if c.isalnum() or c in "-_")
+    if safe != thread_id or not safe:
+        digest = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:12]
+        safe = f"{safe[:48]}-{digest}" if safe else f"chat-{digest}"
+    base = Path(os.environ["POS_DATA_DIR"]) if os.environ.get("POS_DATA_DIR") else Path(db.DB_DIR)
+    return base / "chats" / safe
+
+
+def chat_scratch_dir(thread_id: str) -> str:
+    """Isolated scratch folder for a folderless Chat-mode session.
+
+    Lives under pos's data directory so general chats can still run skills,
+    create files/artifacts, or use tools without ever touching a project
+    folder or the user's home directory.
+    """
+    path = _chat_scratch_path(thread_id)
+    path.mkdir(parents=True, exist_ok=True)
+    return str(path.resolve())
+
+
+def delete_chat_scratch_dir(thread_id: str) -> None:
+    """Removes a Chat-mode session's scratch folder if it exists."""
+    import shutil
+
+    path = _chat_scratch_path(thread_id)
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _thread_uploads_path(thread_id: str) -> Path:
+    import hashlib
+    import os
+
+    from pos import db
+
+    safe = "".join(c for c in thread_id if c.isalnum() or c in "-_")
+    if safe != thread_id or not safe:
+        digest = hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:12]
+        safe = f"{safe[:48]}-{digest}" if safe else f"thread-{digest}"
+    base = Path(os.environ["POS_DATA_DIR"]) if os.environ.get("POS_DATA_DIR") else Path(db.DB_DIR)
+    return base / "uploads" / safe
+
+
+def thread_uploads_dir(thread_id: str) -> Path:
+    """Per-thread uploads folder (`data/uploads/<thread_id>/`), like Claude Code.
+
+    Stores images, PDFs and other attached documents without touching the
+    user's project folder (works in both Chat mode and Code mode).
+    """
+    import os
+
+    path = _thread_uploads_path(thread_id)
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path, 0o700)
+        except OSError:
+            pass
+    return path.resolve()
+
+
+def delete_thread_uploads(thread_id: str) -> None:
+    """Removes a session's uploaded attachments folder if it exists."""
+    import shutil
+
+    path = _thread_uploads_path(thread_id)
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)

@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from "react";
+import { API_URL } from "@/lib/config";
 import { stopChat, streamChat, type Approval, type PendingPlan, type Resume } from "@/lib/chatStream";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
-import { latencyOf, type TranscriptLine, type Usage } from "@/lib/types";
+import { latencyOf, type TranscriptLine, type TurnAttachment, type Usage } from "@/lib/types";
 import type { ImageAttachment } from "@/lib/chatStream";
 
 // What the status line says while a call is still being written.
@@ -22,10 +23,16 @@ interface SendOptions {
   resume?: Resume;
   /** Images to send with the message (vision models only). */
   images?: ImageAttachment[];
+  /** Uploaded document attachments saved in data/uploads/<thread_id>/. */
+  attachments?: TurnAttachment[];
+  /** Thread ID allocated during pre-upload for a new chat. */
+  threadIdOverride?: string;
   permissionMode?: "manual" | "auto" | "full" | "plan";
   /** A new version of this earlier message of yours (Edit or Retry): the
    * transcript drops it and everything after, and the reply starts again. */
   editOf?: number;
+  /** General Chat mode (no project folder required). */
+  chatMode?: boolean;
 }
 
 /**
@@ -116,11 +123,23 @@ export function useChatSession() {
               ? `Keep planning: ${options.resume.feedback ?? ""}`.trim()
               : "";
       if (planLine) addLine("you", planLine, undefined, youId);
-      if (value || images.length) {
+      const attachments = options.attachments ?? [];
+      if (value || images.length || attachments.length) {
         addLine("you", value, undefined, youId);
-        if (images.length) {
+        if (images.length || attachments.length) {
           const urls = images.map((im) => `data:${im.mime};base64,${im.data}`);
-          setLines((prev) => prev.map((l) => (l.id === youId ? { ...l, images: urls } : l)));
+          const docAtts = attachments.filter((a) => a.kind !== "image");
+          setLines((prev) =>
+            prev.map((l) =>
+              l.id === youId
+                ? {
+                    ...l,
+                    ...(urls.length ? { images: urls } : {}),
+                    ...(docAtts.length ? { attachments: docAtts } : {}),
+                  }
+                : l,
+            ),
+          );
         }
       }
       const botId = nextLineId();
@@ -156,13 +175,15 @@ export function useChatSession() {
       streamChat(
         {
           message: value,
-          thread_id: threadIdRef.current,
+          thread_id: threadIdRef.current ?? options.threadIdOverride ?? null,
           folder: options.folder ?? null,
           reasoning_effort: options.reasoningEffort ?? "",
           model: options.model ?? null,
           ...(options.resume ? { resume: options.resume } : {}),
           ...(options.editOf != null ? { edit_of: options.editOf } : {}),
+          ...(options.chatMode ? { chat_mode: true } : {}),
           ...(images.length ? { images } : {}),
+          ...(attachments.length ? { attachments } : {}),
           permission_mode: options.permissionMode ?? "manual",
         },
         {
@@ -353,12 +374,19 @@ export function useChatSession() {
           // branch moves on past it; show it as the error it was, not as an
           // empty bubble.
           const failed = turn.role !== "user" && turn.finish_reason === "error" && !turn.text.trim();
+          const storedAtts = turn.attachments ?? [];
+          const storedImages = storedAtts
+            .filter((a) => a.kind === "image")
+            .map((a) => `${API_URL}${a.url}`);
+          const storedFiles = storedAtts.filter((a) => a.kind !== "image");
           return failed
             ? { id: nextLineId(), who: "error", text: "This reply failed before it finished." }
             : {
           id: nextLineId(),
           who: turn.role === "user" ? "you" : "bot",
           text: turn.text,
+          ...(storedImages.length ? { images: storedImages } : {}),
+          ...(storedFiles.length ? { attachments: storedFiles } : {}),
           usage: turn.usage
             ? {
                 ...turn.usage,

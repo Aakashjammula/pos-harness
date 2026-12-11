@@ -14,7 +14,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 
-from pos import config, models
+from pos import config, models, providers
 
 # Used only when neither the catalogue nor `.env` says anything -- an
 # unrecognised deployment on an unreachable network. Zero rather than a
@@ -66,7 +66,9 @@ def plan_for(spec: str, reported: str | None = None) -> Plan:
     Returns:
         A Plan.
     """
-    if config.split_model(spec)[0] == "lmstudio":
+    prov_id = config.split_model(spec)[0]
+    prov = providers.get(prov_id)
+    if prov_id == "lmstudio" or (prov is not None and prov.local):
         return _plan(spec, reported)
     return _catalogue_plan(spec, reported)
 

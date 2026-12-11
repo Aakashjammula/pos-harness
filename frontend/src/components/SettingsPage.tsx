@@ -10,7 +10,9 @@ import {
   type UiSettings,
 } from "@/lib/tools";
 import { AddConnector } from "./AddConnector";
-import { fetchPresets, listServers, removeServer, startLogin, type Preset, type ServerInfo } from "@/lib/mcp";
+import { AddLocalConnector } from "./AddLocalConnector";
+import { ProvidersSettings } from "./ProvidersSettings";
+import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, type Preset, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph, shortName } from "./ToolGraph";
@@ -23,10 +25,11 @@ interface SettingsPageProps {
   levels: string[];
   level: string;
   onLevelChange: (level: string) => void;
+  onProvidersChanged: () => void;
   onBack: () => void;
 }
 
-type Tab = "general" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
+type Tab = "general" | "providers" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
 /** Where you are in Settings: a page, plus what is open inside it. */
 interface View {
   tab: Tab;
@@ -34,9 +37,10 @@ interface View {
   group?: string; // a tool group, on the Tools page
 }
 
-const NAV: (Tab | "-")[] = ["general", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
+const NAV: (Tab | "-")[] = ["general", "providers", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
 const LABELS: Record<Tab, string> = {
   general: "General",
+  providers: "Providers",
   usage: "Usage",
   prompt: "System prompt",
   safety: "Safety",
@@ -124,7 +128,7 @@ function Initial({ name }: { name: string }) {
 
 /** Settings as a window over the chat, menu on the left (like claude.ai),
  * with back/forward through everything opened inside it. */
-export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onBack }: SettingsPageProps) {
+export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onBack }: SettingsPageProps) {
   const [history, setHistory] = useState<View[]>([{ tab: "general" }]);
   const [at, setAt] = useState(0);
   const view = history[at];
@@ -220,6 +224,7 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 onVisionModelChange={(m) => update({ vision_model: m })}
               />
             )}
+            {view.tab === "providers" && <ProvidersSettings onProvidersChanged={onProvidersChanged} />}
             {view.tab === "usage" && (
               <>
                 <Title sub="Tokens, cost and activity, from your own stored chats.">Usage</Title>
@@ -290,7 +295,7 @@ function General({
   onLevelChange,
   visionModel,
   onVisionModelChange,
-}: Omit<SettingsPageProps, "onBack"> & { visionModel: string; onVisionModelChange: (m: string) => void }) {
+}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged"> & { visionModel: string; onVisionModelChange: (m: string) => void }) {
   const usable = models.filter((m) => !m.error);
   const seeing = usable.filter((m) => m.vision).map((m) => m.name);
   const selected = models.find((m) => m.name === model);
@@ -512,22 +517,31 @@ function Plugins({
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<Kind>(initialKind);
   const [adding, setAdding] = useState<{ preset?: Preset } | null>(null);
+  const [addingLocal, setAddingLocal] = useState<{ preset?: LocalPreset } | null>(null);
   const [menu, setMenu] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [catalog, setCatalog] = useState<{ presets: Preset[]; categories: string[] } | null>(null);
+  const [catalog, setCatalog] = useState<{ presets: Preset[]; local_presets?: LocalPreset[]; categories: string[] } | null>(null);
   const servers = useServers(data);
   useEffect(() => {
-    fetchPresets().then(setCatalog).catch(() => setCatalog({ presets: [], categories: [] }));
+    fetchPresets().then(setCatalog).catch(() => setCatalog({ presets: [], local_presets: [], categories: [] }));
   }, [data]);
 
-  const custom = new Map(servers.filter((s) => s.url).map((s) => [s.name, s]));
+  const custom = new Map(servers.filter((s) => s.url || s.command).map((s) => [s.name, s]));
   const presetByUrl = new Map((catalog?.presets ?? []).map((p) => [p.url.replace(/\/$/, ""), p]));
+  const localPresetByName = new Map(
+    (catalog?.local_presets ?? []).flatMap((p) => [
+      [p.id, p],
+      [p.name.toLowerCase().replace(/[^a-z0-9]+/g, "_"), p],
+    ]),
+  );
   const connectorIcon = (name: string) => {
     const url = custom.get(name)?.url;
     if (url) {
       const icon = presetByUrl.get(url.replace(/\/$/, ""))?.icon;
       return icon ? `/${icon}` : null;
     }
+    const localIcon = localPresetByName.get(name)?.icon;
+    if (localIcon) return `/${localIcon}`;
     return BUILTIN_ICONS.has(name) ? `/icons/connectors/${name}.png` : null;
   };
   const overrides = settings?.skills ?? {};
@@ -539,6 +553,9 @@ function Plugins({
   const yourSkills = skills.filter(skillOn);
   const moreSkills = skills.filter((s) => !skillOn(s));
   const presets = (catalog?.presets ?? []).filter((p) => !p.added && matches(q, p.name, p.description, p.category, CATEGORY_TITLES[p.category] ?? ""));
+  const localPresets = (catalog?.local_presets ?? []).filter(
+    (p) => !p.added && matches(q, p.name, p.description, p.category, "local", "uvx", "stdio", "database"),
+  );
   const showConnectors = kind !== "skills";
   const showSkills = kind !== "connectors";
   type Mine = { kind: "connector"; c: Connector } | { kind: "skill"; s: SkillInfo };
@@ -589,7 +606,17 @@ function Plugins({
                 }}
                 className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
               >
-                Custom connector
+                Custom connector (URL)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenu(false);
+                  setAddingLocal({});
+                }}
+                className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
+              >
+                Local command (uvx / stdio)
               </button>
             </div>
           )}
@@ -599,6 +626,13 @@ function Plugins({
         <AddConnector
           preset={adding.preset}
           onClose={() => setAdding(null)}
+          onAdded={onReload}
+        />
+      )}
+      {addingLocal && (
+        <AddLocalConnector
+          preset={addingLocal.preset}
+          onClose={() => setAddingLocal(null)}
           onAdded={onReload}
         />
       )}
@@ -660,6 +694,24 @@ function Plugins({
           )}
         </div>
       </Section>
+
+      {showConnectors && localPresets.length > 0 && (
+        <Section title="Local & Databases (uvx)" action={!q && showAll("local", localPresets.length)}>
+          <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
+            {limit("local", localPresets).map((p) => (
+              <CatalogCard
+                key={p.id}
+                icon={p.icon ? `/${p.icon}` : undefined}
+                name={p.name}
+                description={p.description}
+                byline={`Local · ${p.command} ${p.args[0] ?? ""}`}
+                label={`Add ${p.name}`}
+                onAdd={() => setAddingLocal({ preset: p })}
+              />
+            ))}
+          </div>
+        </Section>
+      )}
 
       {showConnectors &&
         (catalog?.categories ?? []).map((cat) => {

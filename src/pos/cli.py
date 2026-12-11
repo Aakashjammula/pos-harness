@@ -8,10 +8,104 @@ plus uvicorn) still works and is unaffected by anything here.
 from __future__ import annotations
 
 import argparse
+import os
 import threading
+import urllib.error
+import urllib.request
 import webbrowser
+from pathlib import Path
 
 import uvicorn
+
+LLAMA_CPP_URL = "http://127.0.0.1:8080/v1"
+LMSTUDIO_URL = "http://127.0.0.1:1234/v1"
+LOCAL_SERVERS: tuple[tuple[str, str], ...] = (
+    ("LM Studio", LMSTUDIO_URL),
+    ("llama.cpp", LLAMA_CPP_URL),
+)
+
+
+def _probe_local_server(base_url: str, timeout: float = 0.4) -> bool:
+    """Returns True if an OpenAI-compatible server is responding at `base_url`."""
+    url = base_url.rstrip("/") + "/models"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- local probe
+            return 200 <= resp.status < 500
+    except urllib.error.HTTPError as e:
+        # 401/403 means a server is listening with an API key; 503 means llama.cpp is loading a model.
+        return e.code in (401, 403, 503)
+    except (OSError, ValueError):
+        return False
+
+
+def _is_pos_repo(cwd: Path) -> bool:
+    import re
+
+    pyproject = cwd / "pyproject.toml"
+    if not pyproject.is_file():
+        return False
+    try:
+        text = pyproject.read_text(encoding="utf-8", errors="ignore")[:2048]
+        return bool(re.search(r'^\s*name\s*=\s*["\']pos-harness["\']', text, re.MULTILINE))
+    except OSError:
+        return False
+
+
+def _dotenv_merged(cwd: Path | None = None) -> dict[str, str | None]:
+    """Reads `~/.config/pos/.env` and (only inside the pos-harness repo) cwd `.env` without mutating `os.environ`."""
+    from dotenv import dotenv_values
+
+    base = cwd or Path.cwd()
+    global_env = Path.home() / ".config" / "pos" / ".env"
+    local_env = base / ".env"
+    merged: dict[str, str | None] = {}
+    if _is_pos_repo(base) and local_env.is_file():
+        merged.update(dotenv_values(local_env))
+    if global_env.is_file():
+        merged.update({k: v for k, v in dotenv_values(global_env).items() if v is not None})
+    return merged
+
+
+def _resolve_local_url(
+    args: argparse.Namespace,
+    env: dict[str, str] | None = None,
+    file_env: dict[str, str | None] | None = None,
+    probe=_probe_local_server,
+) -> tuple[str | None, str | None]:
+    """Determines an override for `LMSTUDIO_BASE_URL` from CLI flags or auto-detection."""
+    if args.url:
+        return args.url.strip(), "from --url"
+    if args.llama:
+        return LLAMA_CPP_URL, "llama.cpp (--llama)"
+    if args.lmstudio:
+        return LMSTUDIO_URL, "LM Studio (--lmstudio)"
+
+    cur_env = os.environ if env is None else env
+    # Explicit shell env var wins without probing.
+    if cur_env.get("LMSTUDIO_BASE_URL"):
+        return None, None
+
+    cfg = _dotenv_merged() if file_env is None else file_env
+    has_cloud = bool(
+        cur_env.get("OPENAI_API_KEY")
+        or cfg.get("OPENAI_API_KEY")
+        or (
+            (cur_env.get("AZURE_OPENAI_API_KEY") or cfg.get("AZURE_OPENAI_API_KEY"))
+            and (cur_env.get("AZURE_OPENAI_ENDPOINT") or cfg.get("AZURE_OPENAI_ENDPOINT"))
+        )
+    )
+    configured_local = cfg.get("LMSTUDIO_BASE_URL")
+    if has_cloud and not configured_local:
+        return None, None
+
+    if configured_local and probe(configured_local):
+        return None, None
+
+    for label, url in LOCAL_SERVERS:
+        if probe(url):
+            return url, f"auto-detected {label}"
+    return None, None
 
 
 def _password() -> None:
@@ -54,14 +148,7 @@ def _autostart() -> None:
     autostart.main(sys.argv[2:])
 
 
-def main() -> None:
-    """Starts the server and opens a browser at it."""
-    import sys
-
-    commands = {"password": _password, "link": _link, "autostart": _autostart}
-    if len(sys.argv) > 1 and sys.argv[1] in commands:
-        commands[sys.argv[1]]()
-        return
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pos",
         description="Run the pos agent locally.",
@@ -70,6 +157,11 @@ def main() -> None:
             "`pos autostart [--off|--print]` starts pos when you sign in, so scheduled tasks run."
         ),
     )
+    parser.add_argument(
+        "folder",
+        nargs="?",
+        help="project folder to open (default: current directory)",
+    )
     parser.add_argument("--port", type=int, default=8000, help="port to serve on (default: 8000)")
     parser.add_argument(
         "--host",
@@ -77,7 +169,51 @@ def main() -> None:
         help="address to bind (default: 127.0.0.1 -- this machine only)",
     )
     parser.add_argument("--no-browser", action="store_true", help="don't open a browser")
+    parser.add_argument("-m", "--model", help="default model spec (e.g. llamacpp:qwen4-35b-a3b, openai:gpt-5)")
+    server = parser.add_mutually_exclusive_group()
+    server.add_argument(
+        "--llama",
+        action="store_true",
+        help=f"use llama.cpp server ({LLAMA_CPP_URL})",
+    )
+    server.add_argument(
+        "--lmstudio",
+        action="store_true",
+        help=f"use LM Studio server ({LMSTUDIO_URL})",
+    )
+    server.add_argument(
+        "--url",
+        help="OpenAI-compatible local server base URL (e.g. http://127.0.0.1:8080/v1)",
+    )
+    return parser
+
+
+def main() -> None:
+    """Starts the server and opens a browser at it."""
+    import sys
+
+    commands = {"password": _password, "link": _link, "autostart": _autostart}
+    if len(sys.argv) > 1 and sys.argv[1] in commands:
+        commands[sys.argv[1]]()
+        return
+    parser = _build_parser()
     args = parser.parse_args()
+
+    if args.folder:
+        folder_path = Path(args.folder).expanduser().resolve()
+        if not folder_path.is_dir():
+            sys.exit(f"Not a directory: {folder_path}")
+        os.environ["POS_ROOT_DIR"] = str(folder_path)
+    elif not os.environ.get("POS_ROOT_DIR"):
+        os.environ["POS_ROOT_DIR"] = str(Path.cwd().resolve())
+
+    if args.model:
+        os.environ["POS_MODEL"] = args.model.strip()
+
+    local_url, reason = _resolve_local_url(args)
+    if local_url:
+        os.environ["LMSTUDIO_BASE_URL"] = local_url
+        print(f"Using local server: {local_url} ({reason})")
 
     from pos import http_headers
 

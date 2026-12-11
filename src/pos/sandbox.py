@@ -173,6 +173,19 @@ def bwrap_args(folder: str, network: bool, read_only: list[str] | None = None) -
         args += ["--ro-bind", "/dev/null", str(secret)]
     for secret in secret_dirs:
         args += ["--tmpfs", str(secret)]
+    from pos import providers as providers_mod
+
+    try:
+        pfile = providers_mod.providers_path().resolve()
+    except (OSError, RuntimeError):
+        pfile = None
+    if (
+        pfile is not None
+        and pfile.is_file()
+        and (pfile == root or root in pfile.parents)
+        and pfile not in {s.resolve() for s in secret_files}
+    ):
+        args += ["--ro-bind", "/dev/null", str(pfile)]
     cargo_credentials = home / ".cargo" / "credentials.toml"
     if cargo_credentials.is_file():
         args += ["--ro-bind", "/dev/null", str(cargo_credentials)]

@@ -60,14 +60,23 @@ def _presets() -> tuple[dict, ...]:
     return tuple(json.loads(text))
 
 
+@functools.cache
+def _local_presets() -> tuple[dict, ...]:
+    text = resources.files("pos").joinpath("local_connector_presets.json").read_text(encoding="utf-8")
+    return tuple(json.loads(text))
+
+
 @router.get("/mcp/presets")
 def presets():
-    """Ready-made connectors for Add connector; `added` when one with the same URL exists."""
-    urls = {s["url"].rstrip("/") for s in mcp.user_servers().values()}
+    """Ready-made connectors for Add connector; `added` when one with the same URL or name exists."""
+    user = mcp.user_servers()
+    urls = {s["url"].rstrip("/") for s in user.values() if s.get("url")}
+    names = set(user.keys())
     return {
         "categories": PRESET_CATEGORIES,
         "redirect_uri": mcp_auth.redirect_uri(),  # for "create your own OAuth app"
         "presets": [{**p, "added": p["url"].rstrip("/") in urls} for p in _presets()],
+        "local_presets": [{**p, "added": mcp.server_name(p["name"]) in names or p["id"] in names} for p in _local_presets()],
     }
 
 
@@ -83,7 +92,18 @@ def servers():
                 "name": n,
                 "builtin": n in builtins and n not in user,
                 "status": statuses.get(n, "not started"),
-                **({"url": user[n]["url"], "auth": user[n]["auth"], "headers": user[n]["headers"]} if n in user else {}),
+                **(
+                    {
+                        "url": user[n]["url"],
+                        "command": user[n]["command"],
+                        "args": user[n]["args"],
+                        "env_keys": user[n]["env_keys"],
+                        "auth": user[n]["auth"],
+                        "headers": user[n]["headers"],
+                    }
+                    if n in user
+                    else {}
+                ),
             }
             for n in names
         ]
@@ -92,7 +112,10 @@ def servers():
 
 class AddBody(BaseModel):
     name: str = Field(min_length=1, max_length=60)
-    url: str
+    url: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list, max_length=32)
+    env: dict[str, str] = Field(default_factory=dict, max_length=16)
     auth: str = "none"  # "oauth" | "none"
     headers: dict[str, str] = Field(default_factory=dict, max_length=4)
     # For servers without dynamic registration: the user's own OAuth app.
@@ -102,6 +125,16 @@ class AddBody(BaseModel):
 
 @router.post("/mcp/servers")
 async def add(body: AddBody):
+    if body.command and body.command.strip():
+        try:
+            key = mcp.add_stdio_server(body.name, body.command, body.args, body.env or None)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        _restart_soon()
+        return {"name": key}
+
+    if not body.url or not body.url.strip():
+        raise HTTPException(status_code=400, detail="Provide either a server URL or a local command.")
     oauth = body.auth == "oauth"
     body.client_id = (body.client_id or "").strip() or None
     body.client_secret = (body.client_secret or "").strip() or None

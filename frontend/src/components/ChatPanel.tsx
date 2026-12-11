@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { TranscriptLine } from "@/lib/types";
+import type { TranscriptLine, TurnAttachment } from "@/lib/types";
 import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
@@ -8,14 +8,22 @@ import { ContextMeter } from "./ContextMeter";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
-import { readBase64, searchFiles, uploadDocument } from "@/lib/files";
+import { readBase64, searchFiles, uploadThreadAttachment } from "@/lib/files";
 import { fetchSettings, fetchTools } from "@/lib/tools";
 import type { ImageAttachment } from "@/lib/chatStream";
 
 interface ChatPanelProps {
   lines: TranscriptLine[];
   lineCountLabel: string;
-  onSendText: (text: string, images?: ImageAttachment[], modelOverride?: string) => void;
+  onSendText: (
+    text: string,
+    images?: ImageAttachment[],
+    modelOverride?: string,
+    attachments?: TurnAttachment[],
+    threadIdOverride?: string,
+  ) => void;
+  /** Current thread ID (used to group uploaded files in data/uploads/<thread_id>/). */
+  threadId?: string | null;
   /** Models that can see images, for the 👁 mark and the switch offer. */
   visionModels: string[];
   /** The selected model accepts images. */
@@ -51,6 +59,8 @@ interface ChatPanelProps {
   onToggleFiles: () => void;
   /** Opens the folder's features (plans, their docs, files changed). */
   onOpenFeatures?: () => void;
+  /** General Chat mode (no project folder required). */
+  chatMode?: boolean;
   /** The chat's folder is gone: show the transcript, refuse new messages. */
   readOnly: boolean;
   /** Shown above the composer, e.g. the missing-folder notice. */
@@ -138,6 +148,7 @@ export function ChatPanel({
   lines,
   lineCountLabel,
   onSendText,
+  threadId = null,
   vision,
   visionModels,
   onOpenSettings,
@@ -169,6 +180,7 @@ export function ChatPanel({
   filesOpen,
   onToggleFiles,
   onOpenFeatures,
+  chatMode = false,
   readOnly,
   notice,
   restoreDraft,
@@ -341,11 +353,9 @@ export function ChatPanel({
     if (next !== level && started) setLevelChanged(true);
     onLevelChange(next);
   }
-  // Locked until a folder is open. While the saved folder is still being
-  // restored we lock too, but stay quiet about it -- otherwise every reload
-  // flashes "open a folder" for a moment before the real one appears.
-  const locked = !folderName || readOnly;
-  const settled = folderReady;
+  // In Code mode, locked until a folder is open. In Chat mode, always ready.
+  const locked = (!chatMode && !folderName) || readOnly;
+  const settled = chatMode || folderReady;
 
   // Ctrl+U opens the file chooser, as in Claude.
   useEffect(() => {
@@ -441,24 +451,37 @@ export function ChatPanel({
         setAttachError("Wait for the reply to finish before sending attachments.");
         return;
       }
-      if (docs.length && !folderPath) {
-        setAttachError("Open a folder first: documents are copied into it for the agent to read.");
-        return;
-      }
       setSending(true);
       try {
-        const paths = await Promise.all(docs.map((d) => uploadDocument(folderPath!, d.file)));
+        // Upload documents to data/uploads/<thread_id>/ (works in Chat and Code mode
+        // without touching the project repo). First upload allocates thread_id if new.
+        let targetThreadId = threadId ?? undefined;
+        const uploadedDocs: TurnAttachment[] = [];
+        for (const d of docs) {
+          const saved = await uploadThreadAttachment(d.file, targetThreadId);
+          targetThreadId = saved.thread_id;
+          uploadedDocs.push({
+            filename: saved.filename,
+            name: saved.name,
+            mime: saved.mime,
+            kind: saved.kind,
+            url: saved.url,
+            path: saved.path,
+          });
+        }
         const imageData: ImageAttachment[] = await Promise.all(
           images.map(async (im) => ({ name: im.file.name || "image.png", mime: im.file.type, data: await readBase64(im.file) }))
         );
-        const mentions = paths.map((p) => `@${p}`).join(" ");
-        const message = [value || (docs.length ? "I've attached these files." : ""), mentions].filter(Boolean).join("\n\n");
+        const docNotes = uploadedDocs
+          .map((d) => (d.path ? `[attached file: ${d.name} (${d.path})]` : `[attached file: ${d.name}]`))
+          .join("\n");
+        const message = [value || (uploadedDocs.length ? "I've attached these files." : ""), docNotes].filter(Boolean).join("\n\n");
         setTextValue("");
         attachments.forEach((a) => a.url && URL.revokeObjectURL(a.url));
         setAttachments([]);
         setAttachError(null);
         setVisionOffer(null);
-        onSendText(message, imageData, useModel);
+        onSendText(message, imageData, useModel, uploadedDocs, targetThreadId);
         setLevelChanged(false);
       } catch (e) {
         setAttachError(e instanceof Error ? e.message : "Upload failed.");
@@ -564,7 +587,7 @@ export function ChatPanel({
             <div className="mx-auto max-w-[720px] pt-8 pb-4">
               {lines.length === 0 && settled && (
                 <div className="pt-[20vh] text-center text-sm text-text-faint">
-                  {locked ? "Open a folder to start chatting." : "Ask something."}
+                  {locked ? "Open a folder to start chatting." : chatMode ? "How can I help you today?" : "Ask something."}
                 </div>
               )}
               {items.map((item, index) => {
@@ -655,32 +678,36 @@ export function ChatPanel({
             Clicking this opens the real native OS folder dialog (backend-driven,
             via POST /fs/pick) -- not a browser picker, which can't give a real path. */}
         {notice && <div className="mx-auto max-w-[720px]">{notice}</div>}
-        <div className="mx-auto mb-2 flex max-w-[720px] flex-wrap items-center gap-x-2 gap-y-1">
-          <button
-            type="button"
-            onClick={onOpenFolder}
-            disabled={folderPicking || readOnly}
-            title={folderName ?? "Open a folder to start chatting"}
-            className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors disabled:cursor-wait ${
-              locked && settled
-                ? "border-accent-tint bg-accent-tint text-accent hover:opacity-85"
-                : "border-border bg-surface-sunken text-text-muted hover:border-text-muted hover:text-text"
-            }`}
-          >
-            <FolderIcon className="h-3.5 w-3.5" />
-            {folderPicking ? "Waiting for folder…" : (folderName ?? (settled ? "Open folder" : "…"))}
-          </button>
-          {folderError && (
-            <span role="alert" className="text-[12px] text-danger">
-              {folderError}
-            </span>
-          )}
-          {configError && (
-            <span role="alert" className="text-[12px] text-danger">
-              {configError}
-            </span>
-          )}
-        </div>
+        {(!chatMode || configError) && (
+          <div className="mx-auto mb-2 flex max-w-[720px] flex-wrap items-center gap-x-2 gap-y-1">
+            {!chatMode && (
+              <button
+                type="button"
+                onClick={onOpenFolder}
+                disabled={folderPicking || readOnly}
+                title={folderName ?? "Open a folder to start chatting"}
+                className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-medium transition-colors disabled:cursor-wait ${
+                  locked && settled
+                    ? "border-accent-tint bg-accent-tint text-accent hover:opacity-85"
+                    : "border-border bg-surface-sunken text-text-muted hover:border-text-muted hover:text-text"
+                }`}
+              >
+                <FolderIcon className="h-3.5 w-3.5" />
+                {folderPicking ? "Waiting for folder…" : (folderName ?? (settled ? "Open folder" : "…"))}
+              </button>
+            )}
+            {!chatMode && folderError && (
+              <span role="alert" className="text-[12px] text-danger">
+                {folderError}
+              </span>
+            )}
+            {configError && (
+              <span role="alert" className="text-[12px] text-danger">
+                {configError}
+              </span>
+            )}
+          </div>
+        )}
         {sandboxWarning && (
           <div
             role="note"

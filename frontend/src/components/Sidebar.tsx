@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import type { SessionSummary } from "@/lib/sessions";
-import { BrandMark, ClockIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+
+export type AppMode = "chat" | "code";
 
 interface SidebarProps {
+  appMode: AppMode;
+  onAppModeChange: (mode: AppMode) => void;
   sessions: SessionSummary[] | null; // null = still loading / failed
   activeFolder: string | null;
   activeSessionId: string | null;
@@ -34,6 +38,8 @@ function basename(path: string): string {
  * with no folder are grouped under "Other".
  */
 export function Sidebar({
+  appMode,
+  onAppModeChange,
   sessions,
   activeFolder,
   activeSessionId,
@@ -69,14 +75,19 @@ export function Sidebar({
     }
   };
 
-  // Folders in most-recent-chat-first order, since `sessions` arrives newest first.
+  // Code mode: folder-grouped chats (only chats that belong to a folder).
+  // Chat mode: flat Recents list (chats with no folder).
+  const chatSessions = useMemo(
+    () => (sessions ?? []).filter((s) => !s.folder),
+    [sessions],
+  );
   const groups = useMemo(() => {
     const byFolder = new Map<string, SessionSummary[]>();
     for (const s of sessions ?? []) {
-      const key = s.folder ?? "";
-      const existing = byFolder.get(key);
+      if (!s.folder) continue;
+      const existing = byFolder.get(s.folder);
       if (existing) existing.push(s);
-      else byFolder.set(key, [s]);
+      else byFolder.set(s.folder, [s]);
     }
     return [...byFolder.entries()];
   }, [sessions]);
@@ -117,9 +128,41 @@ export function Sidebar({
       }`}
       aria-label="Chats"
     >
-      <div className="flex items-center gap-2 px-2 pt-2 pb-3.5">
-        <BrandMark className="h-5 w-auto shrink-0" />
-        <span className="font-mono text-sm font-semibold tracking-tight">pos</span>
+      <div className="flex items-center justify-between gap-2 px-2 pt-2 pb-3.5">
+        <div className="flex items-center gap-2">
+          <BrandMark className="h-5 w-auto shrink-0" />
+          <span className="font-mono text-sm font-semibold tracking-tight">pos</span>
+        </div>
+        <div
+          role="tablist"
+          aria-label="Workspace mode"
+          className="flex items-center rounded-lg border border-border bg-surface-sunken p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appMode === "chat"}
+            title="Chat (no folder)"
+            onClick={() => onAppModeChange("chat")}
+            className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
+              appMode === "chat" ? "bg-surface text-text shadow-xs" : "text-text-faint hover:text-text"
+            }`}
+          >
+            <ChatBubbleIcon className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appMode === "code"}
+            title="Code (project folder)"
+            onClick={() => onAppModeChange("code")}
+            className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
+              appMode === "code" ? "bg-surface text-text shadow-xs" : "text-text-faint hover:text-text"
+            }`}
+          >
+            <CodeIcon className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       <button
@@ -130,20 +173,22 @@ export function Sidebar({
         + New chat
       </button>
 
-      <button
-        type="button"
-        onClick={close(onOpenFolder)}
-        className="mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
-      >
-        <FolderIcon className="h-4 w-4 shrink-0" />
-        Open folder
-      </button>
+      {appMode === "code" && (
+        <button
+          type="button"
+          onClick={close(onOpenFolder)}
+          className="mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
+        >
+          <FolderIcon className="h-4 w-4 shrink-0" />
+          Open folder
+        </button>
+      )}
 
       <button
         type="button"
         onClick={close(onOpenScheduled)}
         aria-current={scheduledOpen ? "page" : undefined}
-        className={`mx-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+        className={`mx-2 ${appMode === "chat" ? "mt-1.5 " : ""}flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
           scheduledOpen ? "bg-surface-sunken text-text" : "text-text-muted"
         }`}
       >
@@ -154,6 +199,70 @@ export function Sidebar({
       <div className="mt-2 flex flex-col gap-0.5">
         {sessions === null ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">Loading…</div>
+        ) : appMode === "chat" ? (
+          chatSessions.length === 0 ? (
+            <div className="px-2 py-1 text-[12.5px] text-text-faint">No chats yet. Start typing to begin.</div>
+          ) : (
+            <>
+              <div className="px-2 pt-1 pb-0.5 text-[11.5px] font-medium text-text-faint">Recents</div>
+              {chatSessions.map((s) => (
+                <div
+                  key={s.id}
+                  className={`group flex items-center rounded-lg pr-1 pl-2.5 transition-colors hover:bg-surface-sunken ${
+                    s.id === activeSessionId ? "bg-surface-sunken" : ""
+                  }`}
+                >
+                  {renaming === s.id ? (
+                    <input
+                      autoFocus
+                      value={draft}
+                      maxLength={100}
+                      aria-label="Chat title"
+                      onChange={(e) => setDraft(e.target.value)}
+                      onBlur={() => finishRename(s)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) finishRename(s);
+                        else if (e.key === "Escape") setRenaming(null);
+                      }}
+                      className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-1 text-[13px] text-text outline-none focus:border-accent"
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={close(() => onSelectSession(s))}
+                      onDoubleClick={() => startRename(s)}
+                      aria-current={s.id === activeSessionId ? "true" : undefined}
+                      className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] ${
+                        s.id === activeSessionId || s.unread ? "text-text" : "text-text-muted"
+                      } ${s.unread ? "font-medium" : ""}`}
+                    >
+                      {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
+                      <span className="truncate">{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
+                      {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => startRename(s)}
+                    aria-label={`Rename ${s.title || "Untitled chat"}`}
+                    title="Rename chat"
+                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
+                  >
+                    <PencilIcon className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteSession(s)}
+                    aria-label={`Delete ${s.title || "Untitled chat"}`}
+                    title="Delete chat"
+                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger focus-visible:opacity-100"
+                  >
+                    <TrashIcon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </>
+          )
         ) : groups.length === 0 ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">No chats yet. Open a folder to start one.</div>
         ) : (
