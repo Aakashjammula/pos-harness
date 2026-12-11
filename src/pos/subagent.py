@@ -19,6 +19,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 
+from pos import meter
 from pos.guards import is_secret_path
 
 IGNORED_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__"})
@@ -271,6 +272,13 @@ def _run_tool_call(tool_map: dict[str, BaseTool], call: dict[str, Any]) -> ToolM
     return ToolMessage(content=str(output), tool_call_id=call_id, name=name)
 
 
+# Tags the explorer's model calls so the turn's usage meter files them under
+# "explore" rather than "chat": they still count toward the turn's totals
+# (the run's callbacks reach them as usual), but the Usage page can show
+# what exploring cost on its own.
+_METERED = {"metadata": {meter.KIND_KEY: meter.EXPLORE}}
+
+
 def make_explore_tool(
     model: Any,
     root_dir: str | Path,
@@ -325,7 +333,7 @@ def make_explore_tool(
             for _ in range(steps_limit):
                 if _stopped():
                     return _STOPPED
-                response = bound.invoke(messages)
+                response = bound.invoke(messages, config=_METERED)
                 last_response = response
                 messages.append(response)
                 tool_calls = getattr(response, "tool_calls", None) or []
@@ -354,9 +362,9 @@ def make_explore_tool(
                 if _stopped():
                     return _STOPPED
                 if hasattr(bound, "ainvoke"):
-                    response = await bound.ainvoke(messages)
+                    response = await bound.ainvoke(messages, config=_METERED)
                 else:
-                    response = await asyncio.to_thread(bound.invoke, messages)
+                    response = await asyncio.to_thread(bound.invoke, messages, config=_METERED)
                 last_response = response
                 messages.append(response)
                 tool_calls = getattr(response, "tool_calls", None) or []

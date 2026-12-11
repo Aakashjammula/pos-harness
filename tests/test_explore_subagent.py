@@ -6,6 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 
 from pos.subagent import (
@@ -34,15 +35,15 @@ class _FakeExploreModel:
         self.bound_tools = list(tools)
         return self
 
-    def invoke(self, messages: list[Any]) -> AIMessage:
+    def invoke(self, messages: list[Any], config: Any = None) -> AIMessage:
         self.calls.append(list(messages))
         if self._raise is not None:
             raise self._raise
         idx = min(len(self.calls) - 1, len(self._responses) - 1)
         return self._responses[idx]
 
-    async def ainvoke(self, messages: list[Any]) -> AIMessage:
-        return self.invoke(messages)
+    async def ainvoke(self, messages: list[Any], config: Any = None) -> AIMessage:
+        return self.invoke(messages, config)
 
 
 def test_path_traversal_rejected(tmp_path: Path) -> None:
@@ -255,3 +256,57 @@ def test_search_text_stops_after_the_file_cap(tmp_path: Path, monkeypatch) -> No
     out = _tool_map(tmp_path)["search_text"].invoke({"query": "needle"})
     assert out.startswith("No matches found.")
     assert "stopped after 3 files" in out
+
+
+class _ToolCallingFake(FakeMessagesListChatModel):
+    """A real chat model (so callbacks fire) that accepts bind_tools."""
+
+    def bind_tools(self, tools: list[Any], **_: Any) -> Any:
+        return self
+
+
+def _explore_reply(tokens_in: int, tokens_out: int) -> AIMessage:
+    return AIMessage(
+        content="It lives in a.py:1.",
+        usage_metadata={"input_tokens": tokens_in, "output_tokens": tokens_out, "total_tokens": tokens_in + tokens_out},
+    )
+
+
+def test_explore_calls_metered_as_explore_not_chat(tmp_path: Path) -> None:
+    """The explorer's rounds reach the run's meter under their own kind, so
+    the Usage page can show them; the turn's totals still include them."""
+    from langchain_core.runnables import RunnableLambda
+
+    from pos import meter
+    from pos.subagent import make_explore_tool
+
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    model = _ToolCallingFake(responses=[_explore_reply(100, 20)])
+    tool = make_explore_tool(model, tmp_path)
+    m = meter.UsageMeter("openai:x")
+
+    # As in a turn: the tool runs inside a run whose callbacks hold the meter.
+    RunnableLambda(lambda q: tool.invoke({"question": q})).invoke("where?", config={"callbacks": [m]})
+
+    summary = m.summary()
+    assert set(summary["breakdown"]) == {meter.EXPLORE}
+    assert summary["breakdown"][meter.EXPLORE]["input_tokens"] == 100
+    assert summary["input_tokens"] == 100 and summary["output_tokens"] == 20
+
+
+def test_explore_async_calls_metered_as_explore(tmp_path: Path) -> None:
+    from langchain_core.runnables import RunnableLambda
+
+    from pos import meter
+    from pos.subagent import make_explore_tool
+
+    model = _ToolCallingFake(responses=[_explore_reply(50, 5)])
+    tool = make_explore_tool(model, tmp_path)
+    m = meter.UsageMeter("openai:x")
+
+    async def run(q: str) -> str:
+        return await tool.ainvoke({"question": q})
+
+    asyncio.run(RunnableLambda(run).ainvoke("where?", config={"callbacks": [m]}))
+
+    assert set(m.summary()["breakdown"]) == {meter.EXPLORE}

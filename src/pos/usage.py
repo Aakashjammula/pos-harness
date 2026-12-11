@@ -11,11 +11,36 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
+from datetime import UTC, datetime, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pos import db
 
 # How far back each range goes, as a SQLite datetime modifier. None = everything.
 RANGES: dict[str, str | None] = {"all": None, "30d": "-30 days", "7d": "-7 days"}
+
+
+def zone(name: str | None) -> tzinfo:
+    """The user's time zone from an IANA name (e.g. "Asia/Kolkata"), which
+    the browser sends so days and the peak hour are its own, not UTC's.
+
+    No name, or one this machine doesn't know, is UTC: what the page showed
+    before it sent one, and better than refusing to show anything.
+    """
+    if not name:
+        return UTC
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return UTC
+
+
+def _local(created_at: str | None, tz: tzinfo) -> datetime | None:
+    """A stored UTC timestamp (SQLite's "YYYY-MM-DD HH:MM:SS") in `tz`."""
+    try:
+        return datetime.fromisoformat(created_at or "").replace(tzinfo=UTC).astimezone(tz)
+    except ValueError:
+        return None
 
 
 def _usage_rows(conn, since: str | None) -> list[dict]:
@@ -52,18 +77,29 @@ def _ledger_rows(conn, since: str | None) -> list[dict]:
     return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-def summary(range_key: str = "all") -> dict:
+def summary(range_key: str = "all", tz: str | None = None) -> dict:
     """Aggregate usage for one time range.
+
+    The ranges are rolling windows back from now (the last 7 x 24 hours),
+    the same instant wherever you are, so they need no time zone; the days
+    and the hour each message is put in do, and use `tz`.
+
+    Deleted chats' ledger rows keep only their UTC day, so with a `tz` they
+    stay on that day rather than move: the hour that would say which local
+    day they belong to wasn't kept. Off by a day at most, for activity near
+    UTC midnight in chats since deleted.
 
     Args:
         range_key: One of `RANGES` ("all", "30d", "7d"). Unknown values
             fall back to "all".
+        tz: The user's IANA time zone; see `zone`. None means UTC.
 
     Returns:
         Totals, a per-day series (for the heatmap and bar chart), a
         per-model breakdown, and the peak hour of day.
     """
     since = RANGES.get(range_key, None)
+    local_tz = zone(tz)
     conn = db.connect()
     try:
         rows = _usage_rows(conn, since)
@@ -83,14 +119,15 @@ def summary(range_key: str = "all") -> dict:
     hours: Counter = Counter()
     # `unpriced`: messages whose cost was unknown or only partly known, so
     # `cost` leaves (some of) them out. `compaction_cost`: the part of `cost`
-    # spent summarizing long chats.
+    # spent summarizing long chats; `explore_cost`, the part the
+    # explore_codebase subagent's own model calls took.
     totals = {"input": 0, "output": 0, "total": 0, "cost": 0.0, "cache_read": 0, "cache_creation": 0,
-              "unpriced": 0, "compaction_cost": 0.0}
+              "unpriced": 0, "compaction_cost": 0.0, "explore_cost": 0.0}
 
     for row in rows:
         u = row["usage"]
-        day = (row["created_at"] or "")[:10]
-        hour = (row["created_at"] or "")[11:13]
+        when = _local(row["created_at"], local_tz)
+        day = when.date().isoformat() if when else (row["created_at"] or "")[:10]
         model = row["model"] or "unknown"
 
         inp = u.get("input_tokens") or 0
@@ -105,7 +142,9 @@ def summary(range_key: str = "all") -> dict:
         totals["cache_creation"] += u.get("cache_creation") or 0
         if not db.cost_known(u):
             totals["unpriced"] += 1
-        totals["compaction_cost"] += ((u.get("breakdown") or {}).get("compaction") or {}).get("cost_usd") or 0.0
+        breakdown = u.get("breakdown") or {}
+        totals["compaction_cost"] += (breakdown.get("compaction") or {}).get("cost_usd") or 0.0
+        totals["explore_cost"] += (breakdown.get("explore") or {}).get("cost_usd") or 0.0
 
         for bucket in (by_day[day], by_model[model]):
             bucket["input"] += inp
@@ -113,12 +152,12 @@ def summary(range_key: str = "all") -> dict:
             bucket["messages"] += 1
             bucket["cost"] += cost
 
-        if hour.isdigit():
-            hours[int(hour)] += 1
+        if when is not None:
+            hours[when.hour] += 1
 
     # Deleted chats. Counted in the totals, the day series and the per-model
     # breakdown -- the money was spent -- but they contribute no hour, since
-    # the ledger keeps only the day.
+    # the ledger keeps only the day (a UTC one; see the docstring).
     deleted = {"turns": 0, "input": 0, "output": 0, "cost": 0.0}
     for row in ledger:
         inp, out = row["input_tokens"], row["output_tokens"]

@@ -35,6 +35,12 @@ CHAT = "chat"  # a round of the conversation
 COMPACTION = "compaction"  # summarizing a long chat to fit the window
 RETRY = "retry"  # EmptyReplyMiddleware asking again after an empty reply
 TITLE = "title"  # naming a new chat (see app._add_title_usage)
+EXPLORE = "explore"  # the explore_codebase subagent's own rounds (subagent.py)
+
+# Run metadata naming a call's kind outright, for callers whose calls look
+# like chat rounds from here: the explorer's are ordinary tool-calling
+# requests, told apart only by who made them.
+KIND_KEY = "pos_usage_kind"
 
 # About this many characters to a token, for a stopped call's partial reply.
 _CHARS_PER_TOKEN = 4
@@ -45,7 +51,7 @@ class Call:
     """One model call's usage and price.
 
     Attributes:
-        kind: CHAT, COMPACTION, RETRY or TITLE.
+        kind: CHAT, COMPACTION, RETRY, TITLE or EXPLORE.
         cost_usd: None when the model has no known price.
         estimated: True when the provider reported no usage (a call stopped
             or failed mid-way) and the tokens were counted here instead.
@@ -163,7 +169,9 @@ class UsageMeter(BaseCallbackHandler):
         self, serialized: Any, messages: list[list[Any]], *, run_id: UUID, metadata: dict | None = None, **_: Any
     ) -> None:
         request = messages[0] if messages else []
-        if (metadata or {}).get("lc_source") == "summarization":
+        if (metadata or {}).get(KIND_KEY) == EXPLORE:
+            kind = EXPLORE
+        elif (metadata or {}).get("lc_source") == "summarization":
             kind = COMPACTION
         elif _is_retry(request):
             kind = RETRY

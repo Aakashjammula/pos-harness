@@ -47,6 +47,8 @@ export interface UsageSummary {
     unpriced?: number;
     /** The part of `cost` spent summarizing long chats to fit the window. */
     compaction_cost?: number;
+    /** The part of `cost` the explore_codebase subagent's own model calls took. */
+    explore_cost?: number;
   };
   /** Where the prices behind `cost` came from. */
   prices?: PriceSource;
@@ -63,8 +65,21 @@ export async function clearDeletedUsage(): Promise<number> {
   return (await res.json()).cleared;
 }
 
+/** The browser's IANA time zone, so the server buckets days and the peak
+ * hour in local time rather than UTC. "" when the browser won't say. */
+function timeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
 export async function fetchUsage(range: string): Promise<UsageSummary> {
-  const res = await fetch(`${API_URL}/usage?range=${encodeURIComponent(range)}`);
+  const params = new URLSearchParams({ range });
+  const tz = timeZone();
+  if (tz) params.set("tz", tz);
+  const res = await fetch(`${API_URL}/usage?${params}`);
   if (!res.ok) throw new Error(`GET /usage failed: ${res.status}`);
   return res.json();
 }

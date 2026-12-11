@@ -136,6 +136,9 @@ function CostNotes({ data }: { data: UsageSummary }) {
       {!!data.totals.compaction_cost && (
         <div>Includes ${data.totals.compaction_cost.toFixed(4)} spent summarizing long chats (compaction).</div>
       )}
+      {!!data.totals.explore_cost && (
+        <div>Includes ${data.totals.explore_cost.toFixed(4)} spent by the explore subagent searching codebases.</div>
+      )}
     </div>
   );
 }

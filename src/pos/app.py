@@ -1786,10 +1786,14 @@ def recreate_session_folder(session_id: str):
 
 
 @app.get("/usage")
-def get_usage(range: str = "all"):  # noqa: A002 -- matches the query param's name
+def get_usage(range: str = "all", tz: str | None = None):  # noqa: A002 -- matches the query param's name
     """Aggregated usage stats for the settings dashboard, and where the
-    prices behind its costs came from (models.source)."""
-    return {**usage.summary(range), "prices": models_mod.source()}
+    prices behind its costs came from (models.source).
+
+    `tz` is the browser's IANA time zone, so days and the peak hour are the
+    user's; left out, they are UTC's (see usage.summary).
+    """
+    return {**usage.summary(range, tz), "prices": models_mod.source()}
 
 
 @app.delete("/usage/deleted")
