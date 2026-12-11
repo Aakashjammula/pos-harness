@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from pos.servers import web
 
@@ -63,3 +64,51 @@ def test_after_an_action_the_browser_sends_a_short_view():
     assert "call browser_snapshot for the full page" in out
     assert len(out) < browser.BRIEF_TEXT_CHARS + 500
     assert len(asyncio.run(b.snapshot())) > browser.BRIEF_TEXT_CHARS * 2
+
+
+def test_browser_type_picks_an_option_in_a_select():
+    """8: fill() refuses a <select> ("Element is not an <input>"); pick by label, then value."""
+    from pos.servers import browser
+
+    class Select:
+        options = {"Small": "sm", "Large": "lg"}
+        picked = None
+        async def evaluate(self, js): return "SELECT"
+        async def fill(self, *a, **k): raise AssertionError("Element is not an <input>")
+        async def select_option(self, label=None, value=None, timeout=None):
+            hit = self.options.get(label) if label else (value if value in self.options.values() else None)
+            if hit is None:
+                raise TimeoutError("no option")
+            self.picked = hit
+
+    sel = Select()
+    assert asyncio.run(browser.fill_or_select(sel, "Large")) and sel.picked == "lg"
+    assert asyncio.run(browser.fill_or_select(sel, "sm")) and sel.picked == "sm"
+    assert not asyncio.run(browser.fill_or_select(sel, "Huge"))
+    assert "select" in browser._SNAPSHOT_JS and "SELECT: 'combobox'" not in browser._SNAPSHOT_JS
+
+
+def test_tavily_extract_never_sends_local_addresses(monkeypatch):
+    """19: http://127.0.0.1:8765/shop went to api.tavily.com."""
+    from pos.servers import web
+
+    sent: list = []
+
+    class Client:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return None
+        async def post(self, url, json=None):
+            sent.append(json)
+            return SimpleNamespace(status_code=200, json=lambda: {"results": [{"url": u, "raw_content": "ok"} for u in json["urls"]]})
+
+    monkeypatch.setattr(web.httpx, "AsyncClient", Client)
+    server = web.tavily_server()
+    extract = server._tool_manager.get_tool("tavily_extract").fn
+    local = ["http://127.0.0.1:8765/shop", "http://localhost:3000/", "http://192.168.1.5/", "http://[::1]/",
+             "http://169.254.169.254/latest", "http://printer.local/", "http://intranet/"]
+    out = asyncio.run(extract(local + ["https://example.com/"]))
+    assert sent == [{"urls": ["https://example.com/"], "extract_depth": "basic"}]
+    assert out.count("browser tool") == len(local)
+    sent.clear()
+    assert "browser tool" in asyncio.run(extract(["http://10.0.0.2/"])) and sent == []

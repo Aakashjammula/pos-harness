@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { toolPath } from "@/lib/files";
 import { Background, Controls, ReactFlow, type Edge, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import type { TranscriptLine } from "@/lib/types";
+import type { TranscriptLine, Usage } from "@/lib/types";
+import { costKnown, costText, usd } from "@/lib/format";
 
 interface TracePageProps {
   lines: TranscriptLine[]; // the whole transcript, in order
@@ -57,6 +58,22 @@ function fmt(n: number | undefined): string {
  * the side panel shows the rest. */
 /** A call's arguments with real paths under the open folder shortened to
  * the tools' own ("/home/me/proj/a.html" -> "/a.html"), as the trail does. */
+/** A turn's cost: "unknown" or "$x + unknown" when a call had no price. */
+function turnCost(usage?: Usage): string {
+  if (!usage) return "—";
+  return costText(usage.cost_usd ?? null, costKnown(usage));
+}
+
+/** The calls besides the reply's own rounds -- compaction above all. */
+function breakdownRows(usage?: Usage): [string, string][] {
+  return Object.entries(usage?.breakdown ?? {})
+    .filter(([kind]) => kind !== "chat")
+    .map(([kind, b]) => [
+      `incl. ${kind}${b.calls > 1 ? ` (${b.calls} calls)` : ""}`,
+      `${fmt(b.input_tokens + b.output_tokens)} tokens · ${b.cost_usd == null ? "unknown" : usd(b.cost_usd)}`,
+    ]);
+}
+
 function shortArgs(args: unknown, root?: string | null): unknown {
   if (!root || !args || typeof args !== "object") return args;
   return Object.fromEntries(
@@ -124,6 +141,7 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
     cacheRead: sum((u) => u.cache_read),
     cacheWrite: sum((u) => u.cache_creation),
     cost: traced.reduce((n, l) => n + (l.usage?.cost_usd ?? 0), 0),
+    costKnown: traced.every((l) => costKnown(l.usage)),
     calls: traced.reduce((n, l) => n + (l.usage?.tool_calls?.length ?? 0), 0),
   };
   // The thread as it now stands: the newest turn's last-round input.
@@ -139,7 +157,7 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
         {totals.calls === 1 ? "" : "s"}
       </div>
       <div className="mt-1 font-mono text-[10.5px] text-text-faint">
-        {fmt(totals.total)} tokens · ${totals.cost.toFixed(4)}
+        {fmt(totals.total)} tokens · {costText(totals.cost, totals.costKnown)} est.
       </div>
     </div>
   );
@@ -200,7 +218,7 @@ function buildGraph(lines: TranscriptLine[], root?: string | null): {
     title: "Whole conversation",
     rows: [
       ["context now", fmt(contextNow)],
-      ["total cost", `$${totals.cost.toFixed(4)}`],
+      ["total cost (estimated)", costText(totals.cost, totals.costKnown)],
     ],
     table: usageRows,
   };
@@ -307,7 +325,8 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
               ["billed input (all rounds)", fmt(usage?.input_tokens)],
               ["context after this turn", fmt(usage?.context_tokens)],
               ["context window", fmt(usage?.context_window)],
-              ["cost", usage?.cost_usd != null ? `$${usage.cost_usd.toFixed(4)}` : "—"],
+              ["cost (estimated)", turnCost(usage)],
+              ...breakdownRows(usage),
               ["time to first token", line.latency?.ttft != null ? `${Math.round(line.latency.ttft)} ms` : "—"],
               ["total time", line.latency ? `${Math.round(line.latency.total)} ms` : "—"],
             ] as [string, string][])
@@ -394,7 +413,8 @@ function buildTurn({ line, prompt, t, y, place, link, details, root }: TurnArgs)
       ["finish_reason", usage?.finish_reason ?? "—"],
       ["billed input (all rounds)", fmt(usage?.input_tokens)],
       ["context after this turn", fmt(usage?.context_tokens)],
-      ["cost", usage?.cost_usd != null ? `$${usage.cost_usd.toFixed(4)}` : "—"],
+      ["cost (estimated)", turnCost(usage)],
+      ...breakdownRows(usage),
     ],
     block: line.text,
   };
@@ -420,8 +440,8 @@ export function TracePage({ lines, onBack, root }: TracePageProps) {
         </button>
         <div className="text-[14.5px] font-semibold">Trace</div>
         <div className="text-[12.5px] text-text-faint">
-          {turns} turn{turns === 1 ? "" : "s"} · {toolCalls} tool call{toolCalls === 1 ? "" : "s"} · $
-          {cost.toFixed(4)}
+          {turns} turn{turns === 1 ? "" : "s"} · {toolCalls} tool call{toolCalls === 1 ? "" : "s"} ·{" "}
+          {costText(cost, lines.every((l) => costKnown(l.usage)))} estimated
         </div>
       </div>
 

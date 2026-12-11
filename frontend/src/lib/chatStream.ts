@@ -69,11 +69,16 @@ export interface ChatRequest {
   /** Uploaded document attachments saved in data/uploads/<thread_id>/. */
   attachments?: TurnAttachment[];
   permission_mode?: "manual" | "auto" | "full" | "plan";
+  /** The chat's sandbox level; left out, the chat keeps its saved one. */
+  sandbox_level?: SandboxLevel;
   /** Sent as a new version of this earlier message (Edit or Retry). */
   edit_of?: number;
   /** General Chat mode (no project folder required). */
   chat_mode?: boolean;
 }
+
+/** The sandbox levels a chat can pick. `off` is only ever set in pos's .env. */
+export type SandboxLevel = "strict" | "local" | "packages" | "network";
 
 export interface ImageAttachment {
   name: string;

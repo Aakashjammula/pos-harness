@@ -330,7 +330,7 @@ function General({
       {selected && (
         <>
           <Row label="Context window">{selected.context_window?.toLocaleString("en-US") ?? "unknown"}</Row>
-          <Row label="Price per 1M tokens" hint={selected.known ? undefined : "No rates found: costs show as $0."}>
+          <Row label="Price per 1M tokens" hint={selected.known ? undefined : "No rates found: its cost shows as unknown. Map an Azure deployment to its model in .env (POS_MODELS=prod-chat=gpt-5)."}>
             ${selected.rates.short.input} in · ${selected.rates.short.output} out
           </Row>
         </>
@@ -353,8 +353,13 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
     <>
       <Title>Safety</Title>
       <Row label="Shell sandbox" hint={sandbox && !sandbox.ok ? sandbox.reason : "Only the open folder is writable; secrets and other folders are hidden."}>
-        {sandbox ? sandbox.ok ? <Badge tone="ok">On</Badge> : <Badge tone="warn">{sandbox.required ? "Off · refused" : "Off · asks"}</Badge> : "—"}
+        {sandbox ? sandbox.ok ? <Badge tone="ok">On · {sandbox.level ?? "strict"}</Badge> : <Badge tone="warn">{sandbox.required ? "Off · refused" : "Off · asks"}</Badge> : "—"}
       </Row>
+      {sandbox?.ok && (
+        <Row label="Shell network" hint="Set with POS_SANDBOX in .env: strict, local, packages, network or off.">
+          {sandbox.network ?? "none"}
+        </Row>
+      )}
       <Row label="Asks before" hint="“Always allow in this chat” skips the question for that chat.">
         shell commands, deletes, browser actions
       </Row>

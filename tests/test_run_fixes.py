@@ -73,7 +73,7 @@ def test_shell_output_cap_is_smaller_for_small_windows():
 
 def test_network_hint_middleware_appends_to_failed_install(monkeypatch):
     # A sandbox with no network; unsandboxed (Windows) commands have one.
-    monkeypatch.setattr(agent, "shell_has_network", lambda: False)
+    monkeypatch.setattr(agent, "shell_has_network", lambda level=None: False)
     mw = agent.NetworkHintMiddleware()
     req = _req("execute", command="uv sync")
     out = mw.wrap_tool_call(req, lambda r: ToolMessage(content="error: Failed to fetch: https://pypi.org", tool_call_id="c1"))
@@ -113,3 +113,15 @@ def test_images_reach_only_models_that_can_see():
     text = agent.NoImagesMiddleware(vision=False).wrap_tool_call(req, lambda r: ToolMessage(content="plain", tool_call_id="c1"))
     assert text.content == "plain"
 
+
+
+def test_network_hint_ignores_not_found_errors():
+    """A missing module or file is not a network failure (ENOTFOUND matched case-blind)."""
+    hint = agent._network_hint
+    for out in ("ModuleNotFoundError: No module named 'foo'",
+                "FileNotFoundError: [Errno 2] No such file or directory: '/logs/a.txt'",
+                "fatal: cannot change to '/': No such file or directory"):
+        assert hint(out, network=False) == ""
+    for out in ("npm ERR! code ENOTFOUND", "Error: getaddrinfo EAI_AGAIN registry.npmjs.org",
+                "ssh: Could not resolve hostname github.com: Name or service not known"):
+        assert "no network" in hint(out, network=False)

@@ -74,7 +74,7 @@ def _hostname(value: str) -> str:
 #
 # Host and Origin checks stop other *web pages*; they do nothing against a
 # program on this machine. The agent's own shell can be one: with
-# POS_SHELL_NETWORK=1 it shares the network, so `curl localhost:8000` could
+# POS_SANDBOX=network it shares the network, so `curl localhost:8000` could
 # approve its own tool calls, add a connector or read any file. So every API
 # route also needs a random token, held by the user's browser as an
 # HttpOnly, SameSite=Strict cookie.

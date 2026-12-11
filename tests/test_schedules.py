@@ -16,7 +16,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import app as app_mod
-from pos import config, db, folders, schedules
+from pos import config, db, folders, sandbox, schedules
 from pos import when as w
 
 UTC = timezone.utc
@@ -350,3 +350,18 @@ def test_schedule_task_tool_asks_first_even_in_full_mode(env):
     assert any(r.startswith("Scheduled ✓ next run") for r in results)
     assert after["done"]["finish_reason"] != "approval"
     assert "schedule_task" not in db.allowed_tools(first["session"]["id"])  # "always" never sticks
+
+
+@pytest.mark.skipif(not sandbox.status().ok, reason="no shell sandbox here")
+def test_read_only_runs_commands_on_a_read_only_folder(env):
+    """21: a read-only task may run tests; its commands can't change the folder."""
+    (env["folder"] / "keep.txt").write_text("same")
+    command = "cat keep.txt; echo changed > keep.txt; echo x > new.txt; echo tmp > /tmp/t && cat /tmp/t"
+    env["model"].call = {"name": "execute", "args": {"command": command}}
+    s = make(env, permission="read_only")
+    go(env, lambda sched: sched.run_now(s["id"]))
+    [run] = run_rows(s["id"])
+    assert run["status"] == "done", run["error"]
+    results = [str(m.content) for m in Reply.seen[-1] if isinstance(m, ToolMessage)]
+    assert any("same" in r and "Read-only file system" in r and "tmp" in r for r in results), results
+    assert (env["folder"] / "keep.txt").read_text() == "same" and not (env["folder"] / "new.txt").exists()

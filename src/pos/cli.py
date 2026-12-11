@@ -227,5 +227,8 @@ def main() -> None:
         # before the first request arrives.
         threading.Timer(1.0, webbrowser.open, args=(link,)).start()
 
+    # The rest of pos reads its port from here: the sign-in link, OAuth
+    # callbacks, and the shell sandbox, which keeps this port closed.
+    os.environ["POS_PORT"] = str(args.port)
     print(f"pos is running at {url}\nOpen it in another browser with {link}")
     uvicorn.run("pos.app:app", host=args.host, port=args.port, log_level="info")

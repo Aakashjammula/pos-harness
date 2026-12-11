@@ -3,6 +3,8 @@ import type { TranscriptLine, TurnAttachment } from "@/lib/types";
 import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
+import { SandboxPicker } from "./SandboxPicker";
+import type { SandboxLevel } from "@/lib/chatStream";
 import { ArrowDownIcon, FolderIcon, MenuIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { AssistantMessage } from "./AssistantMessage";
@@ -36,6 +38,8 @@ interface ChatPanelProps {
   contextUsed?: number;
   contextWindow?: number;
   chatCostUsd?: number;
+  chatCostKnown?: boolean;
+  chatCompactionUsd?: number;
   model: string;
   models: string[]; // what the backend offers; one entry means no picker
   onModelChange: (model: string) => void;
@@ -43,6 +47,11 @@ interface ChatPanelProps {
   level: string;
   permissionMode: PermissionMode;
   onPermissionModeChange: (m: PermissionMode) => void;
+  /** The chat's sandbox level (picked, else pos's default), and whether
+   * commands are sandboxed here at all. */
+  sandboxLevel: string;
+  sandboxAvailable: boolean;
+  onSandboxLevelChange: (l: SandboxLevel) => void;
   onLevelChange: (level: string) => void;
   folderName: string | null; // null = no folder open yet -- chat is locked until then
   folderPath: string | null; // the same folder's real path, for @-mention search
@@ -159,6 +168,8 @@ export function ChatPanel({
   contextUsed,
   contextWindow,
   chatCostUsd,
+  chatCostKnown,
+  chatCompactionUsd,
   model,
   models,
   onModelChange,
@@ -166,6 +177,9 @@ export function ChatPanel({
   level,
   permissionMode,
   onPermissionModeChange,
+  sandboxLevel,
+  sandboxAvailable,
+  onSandboxLevelChange,
   onLevelChange,
   folderName,
   folderPath,
@@ -912,7 +926,14 @@ export function ChatPanel({
                 <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
               )}
               <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
-              <ContextMeter used={contextUsed} window={contextWindow} costUsd={chatCostUsd} />
+              <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+              <ContextMeter
+                used={contextUsed}
+                window={contextWindow}
+                costUsd={chatCostUsd}
+                costKnown={chatCostKnown}
+                compactionUsd={chatCompactionUsd}
+              />
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where
                   Send was a moment ago can't cut the reply short. */}

@@ -137,3 +137,59 @@ def test_chat_sends_the_resolved_level(tmp_path, lmstudio, monkeypatch):
         headers={"host": "localhost:8000", "origin": "http://localhost:8000"},
     )
     assert seen["reasoning_effort"] == "none"
+
+
+def _not_found():
+    return urllib.error.HTTPError("u", 404, "nf", {}, None)
+
+
+LLAMA_PROPS = {
+    "default_generation_settings": {"n_ctx": 65536},
+    "modalities": {"vision": False},
+    "chat_template": "{% if enable_thinking %}<think>{% endif %}",
+}
+
+
+def test_llama_server_window_comes_from_props(lmstudio, monkeypatch):
+    """7: llama-server has no LM Studio API; its /props has the loaded context."""
+    routes = {"/api/v1/models": _not_found(), "/api/v0/models": _not_found(), "/props": LLAMA_PROPS}
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", _urlopen_for(routes))
+    info = models_mod.lmstudio_info("qwen4-35b-a3b")
+    assert info.context_window == 65536
+    assert info.reasoning and not info.vision
+
+
+def test_llama_server_falls_back_to_trained_context(lmstudio, monkeypatch):
+    models = {"data": [{"id": "qwen4-35b-a3b", "meta": {"n_ctx_train": 262144}}]}
+    routes = {"/api/v1/models": _not_found(), "/api/v0/models": _not_found(), "/props": _not_found(),
+              "/v1/models": models}
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", _urlopen_for(routes))
+    assert models_mod.lmstudio_info("qwen4-35b-a3b").context_window == 262144
+
+
+def test_missing_lmstudio_api_is_not_asked_for_every_turn(lmstudio, monkeypatch):
+    """qserver.log had 850 404s: one per turn per endpoint."""
+    asked: list[str] = []
+    fake = _urlopen_for({"/api/v1/models": _not_found(), "/api/v0/models": _not_found(), "/props": LLAMA_PROPS})
+
+    def counting(request, timeout=5):
+        asked.append(request.full_url)
+        return fake(request, timeout)
+
+    monkeypatch.setattr(models_mod.urllib.request, "urlopen", counting)
+    for _ in range(5):
+        assert models_mod.lmstudio_info("qwen4-35b-a3b").context_window == 65536
+    assert sum(u.endswith("/api/v1/models") for u in asked) == 1
+    assert sum(u.endswith("/api/v0/models") for u in asked) == 1
+
+
+def test_context_window_env_override(monkeypatch):
+    import importlib
+
+    monkeypatch.setenv("POS_CONTEXT_WINDOW", "40000")
+    try:
+        importlib.reload(config)
+        assert config.CONTEXT_WINDOW_OVERRIDE == 40000
+    finally:
+        monkeypatch.delenv("POS_CONTEXT_WINDOW")
+        importlib.reload(config)

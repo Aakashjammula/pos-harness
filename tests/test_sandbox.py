@@ -167,7 +167,7 @@ def test_read_only_folders_stay_read_only_inside_the_open_folder(folder):
     assert (memory / "AGENTS.md").read_text() == "be nice\n"
 
 
-def test_the_agent_mounts_global_memory_read_only(monkeypatch, tmp_path):
+def test_the_agent_does_not_mount_global_memory(monkeypatch, tmp_path):
     from langgraph.checkpoint.memory import InMemorySaver
 
     from pos import agent, config
@@ -183,8 +183,7 @@ def test_the_agent_mounts_global_memory_read_only(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "build_model", lambda *a, **k: object())
     with __import__("contextlib").suppress(Exception):
         agent.build_agent(InMemorySaver(), str(tmp_path), "lmstudio:x")
-    if agent.MEMORY_DIR.is_dir():
-        assert str(agent.MEMORY_DIR) in seen["read_only"]
+    assert str(agent.MEMORY_DIR) not in seen["read_only"]
 
 
 def test_skill_libraries_are_importable_in_the_sandbox(tmp_path):
@@ -200,3 +199,38 @@ def test_skill_libraries_are_importable_in_the_sandbox(tmp_path):
     # read-only: the agent can't install into or change pos's environment
     venv = agent.skill_runtime_dirs()[0]
     assert backend.execute(f"touch {venv}/x").exit_code != 0
+
+
+def test_a_chats_tmp_lasts_between_commands(folder, tmp_path):
+    """10: /tmp was a fresh tmpfs per command, so files left there vanished."""
+    tmp = tmp_path / "chat-tmp"
+    backend = SandboxedShellBackend(root_dir=str(folder), env={"PATH": os.environ["PATH"]}, tmp_dir=str(tmp))
+    backend.execute("echo kept > /tmp/out.txt")
+    assert backend.execute("cat /tmp/out.txt").output.strip() == "kept"
+    assert (tmp / "out.txt").read_text().strip() == "kept"
+    # Without one, /tmp still starts empty each time.
+    assert "kept" not in sh(folder, "cat /tmp/out.txt 2>&1")
+
+
+def test_tmp_folders_are_removed_with_the_chat_and_when_unused(tmp_path, monkeypatch):
+    from pos import db, sandbox
+
+    monkeypatch.setattr(db, "DB_DIR", tmp_path / "data")
+    a, b = sandbox.chat_tmp("chat-a"), sandbox.chat_tmp("chat-b")
+    for d in (a, b):
+        d.mkdir(parents=True)
+    old = 1_000_000_000
+    os.utime(a, (old, old))
+    sandbox.prune_tmp()
+    assert not a.exists() and b.exists()
+    sandbox.remove_tmp("chat-b")
+    assert not b.exists()
+
+
+def test_read_only_folder_for_commands(folder):
+    """21: a read-only scheduled task's commands can read but not write the folder."""
+    backend = SandboxedShellBackend(root_dir=str(folder), env={"PATH": os.environ["PATH"]}, folder_writable=False,
+                                    write=[str(folder.parent)])
+    out = backend.execute("python3 app.py; echo x > new.txt; echo y > ../evil.txt; echo t > /tmp/t && cat /tmp/t").output
+    assert "hi" in out and "t" in out.split()
+    assert not (folder / "new.txt").exists() and not (folder.parent / "evil.txt").exists()

@@ -97,6 +97,12 @@ only if you turned on **Require API token** in LM Studio's server settings.
 
 Local models cost $0; pos still shows token counts.
 
+**llama.cpp and other OpenAI-compatible servers** work the same way: point
+`LMSTUDIO_BASE_URL` at them (e.g. `http://localhost:8080/v1` for
+`llama-server`). pos reads the context size from llama-server's `/props`. For
+a server that doesn't report it, set `POS_CONTEXT_WINDOW=<tokens>` -- without
+it pos can't summarize long chats before they overflow the model.
+
 ### OpenAI
 
 ```env
@@ -254,14 +260,45 @@ On Linux, every shell command the agent runs goes through bubblewrap:
 
 - only the open folder is writable;
 - your home folder, `.env` files and other secrets are hidden;
-- **no network** — so `uv sync`, `pip install`, `npm install` fail inside it.
-  The agent is told to give you the command instead: run it yourself in the
-  project folder, then let the agent continue.
+- **no network** by default — so `uv sync`, `pip install`, `npm install`
+  fail inside it. The agent is told to give you the command instead: run it
+  yourself in the project folder, then let the agent continue.
 - pos's own Python (with the libraries skills use) is available read-only.
 
-Settings: `POS_SHELL_NETWORK=1` gives the sandbox network (turn it off again
-when you don't need it); `POS_REQUIRE_SANDBOX=1` refuses to run commands at
-all if bubblewrap is missing.
+`POS_SANDBOX` sets how much network commands get:
+
+| Level | Shell commands can reach |
+|---|---|
+| `strict` (default) | nothing |
+| `local` | only this machine's ports in `POS_SANDBOX_PORTS` (default: LM Studio's) |
+| `packages` | PyPI, npm, crates.io, GitHub, and those ports — installs work |
+| `network` | everything (the older `POS_SHELL_NETWORK=1` means this) |
+| `off` | no sandbox; every command asks for your approval |
+
+`local` and `packages` go through a small proxy inside pos. Tools that use
+`HTTP_PROXY`/`HTTPS_PROXY` (pip, uv, npm, curl, git) work; a tool that
+ignores them gets no network. A blocked host gets a "403" saying why.
+
+- Inside the sandbox, `localhost` is the sandbox's own, so a server a
+  command starts works as usual. This machine is `host.pos.internal`, on
+  the ports in `POS_SANDBOX_PORTS=1234,5432` (`none` for none; default 1234
+  plus the port in `LMSTUDIO_BASE_URL`). pos's own port is always closed.
+- `POS_SANDBOX_DOMAINS=example.com,*.corp.test` adds hosts (`*.` covers
+  names under it). Names that resolve to private (LAN) addresses are refused.
+- `packages` keeps prompt injections from reaching arbitrary sites, but it
+  is not leak-proof: GitHub and npm accept uploads.
+- `network` shares the host's whole network namespace: every local
+  service, and X11's abstract sockets (a command can talk to your desktop
+  session). Use it only when you need it.
+
+`POS_SANDBOX_WRITE=~/.cache/uv` makes more folders writable (comma-separated).
+Refused: home itself, `/`, credential folders, `~/.local`, `~/.config`,
+toolchain folders, any `bin`, `autostart` or `systemd` folder, and pos's own
+Python and data. Secrets in them are blanked and git hooks stay read-only.
+
+`POS_REQUIRE_SANDBOX=1` refuses to run commands at all if bubblewrap is
+missing — or if `POS_SANDBOX=off`, which then refuses every command.
+**Settings → Safety** shows the level in use.
 
 ### On Windows
 
@@ -339,6 +376,7 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | Setting | What it does |
 |---|---|
 | `POS_MODEL`, `POS_MODELS` | Default model, and extra models for the picker |
+| `POS_CONTEXT_WINDOW` | The model's context size, for a server that doesn't report it |
 | `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server; the key only if its server requires one |
 | `OPENAI_API_KEY` | OpenAI |
 | `AZURE_OPENAI_*`, `OPENAI_API_VERSION` | Azure OpenAI (plus optional prices and context window) |
@@ -350,7 +388,10 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
 | `POS_TITLE_MODEL` | A cheaper model for chat titles |
-| `POS_SHELL_NETWORK`, `POS_REQUIRE_SANDBOX` | Sandbox network and strictness |
+| `POS_SANDBOX` | Sandbox level: `strict`, `local`, `packages`, `network`, `off` |
+| `POS_SANDBOX_PORTS`, `POS_SANDBOX_DOMAINS` | This machine's ports and extra hosts for `local`/`packages` |
+| `POS_SANDBOX_WRITE` | Extra writable folders for shell commands |
+| `POS_REQUIRE_SANDBOX` | Refuse shell commands when they can't be sandboxed |
 | `POS_SHELL` | Windows only: the agent's shell (`bash`, `powershell`, `cmd`, or a path) |
 
 ## Troubleshooting

@@ -68,6 +68,7 @@ from pos import files
 from pos import folders
 from pos import http_headers
 from pos import mcp
+from pos import meter as meter_mod
 from pos import models as models_mod
 from pos import pricing
 from pos import prompt
@@ -163,6 +164,10 @@ class ChatBody(BaseModel):
     # "manual": ask before every action that changes things; "auto": run them
     # and stop only for unsafe-looking ones (agent._looks_unsafe).
     permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
+    # The chat's sandbox level, picked in the composer; None keeps the
+    # chat's saved one, else POS_SANDBOX. `off` is never accepted here:
+    # turning isolation off stays a setting in pos's .env.
+    sandbox_level: Literal["strict", "local", "packages", "network"] | None = None
     # A new version of that earlier message of yours (Edit, or Retry with
     # the same text): the chat goes back to just before it (branches.py).
     edit_of: int | None = None
@@ -290,6 +295,12 @@ def _stream_turn(
             out["stopped"] = "yes"
             return
         if projection == "values":
+            # Every round as it reaches the state, for the trace: a summary
+            # later in the turn drops the early ones from the state.
+            produced = out.setdefault("produced", {})
+            for message in item.get("messages") or []:
+                if isinstance(message, (AIMessage, ToolMessage)) and (key := _message_key(message)):
+                    produced[key] = message
             # The whole state each time, so dedupe by call id.
             for message in item.get("messages") or []:
                 if not isinstance(message, ToolMessage) or message.tool_call_id in seen_results:
@@ -302,7 +313,15 @@ def _stream_turn(
             continue
 
         message = item
+        # The assistant's own rounds only. Other nodes' messages (a
+        # middleware's state update, such as a summary it inserted) are
+        # not the assistant talking and must not join the reply.
+        if getattr(message, "node", None) not in (None, "model"):
+            for _ in message:  # drained, so the stream moves on
+                pass
+            continue
         out["round"] = ""
+        text_before = out["text"]
         # When this round's first and last pieces arrived -- thinking, text
         # or tool-call arguments, all of them output tokens. The time between
         # is what tok/s is measured over; the wait before the first piece is
@@ -322,6 +341,9 @@ def _stream_turn(
             if event.get("event") == "content-block-delta":
                 last_piece = time.monotonic()
                 first_piece = first_piece or last_piece
+                # Time to the first token of any kind -- thinking and tool
+                # calls too, not just answer text (which may never come).
+                out.setdefault("first_token_at", last_piece)
             if (progress := _tool_progress(event, drafts)) is not None:
                 yield _sse("activity_progress", progress)
                 continue
@@ -330,24 +352,51 @@ def _stream_turn(
                 # A round's text after an earlier round's starts its own
                 # paragraph, as the UI shows it live; otherwise the saved
                 # reply glues them ("...`a - b`.Added ...").
+                # Streamed too, so the live text matches the saved one.
                 if piece and not out["round"] and out["text"] and not out["text"].endswith(_PARAGRAPH):
                     out["text"] += _PARAGRAPH
+                    yield _sse("token", {"text": _PARAGRAPH})
                 out["text"] += piece
                 out["round"] += piece
-                out.setdefault("first_token_at", time.monotonic())
                 yield _sse("token", {"text": piece})
             elif kind == "reasoning":
                 yield _sse("reasoning", {"text": piece})
+        try:
+            output = message.output
+        except Exception:  # noqa: BLE001 -- see below
+            # A model call that failed and was asked again (a cut-off tool
+            # call, agent.ToolJsonRetryMiddleware): its text isn't part of
+            # the reply. Had the run itself failed, the stream raises next.
+            out["text"], out["round"] = text_before, ""
+            continue
         # Announced from the finished message, whose calls carry their whole
         # arguments. The streamed chunks don't: announcing on the first one,
         # as this used to, sent args of "{" and the UI showed "{" as the path.
-        if first_piece is not None and message.output.id:
-            out.setdefault("timings", {})[message.output.id] = round((last_piece - first_piece) * 1000)
-        for call in message.output.tool_calls:
+        if first_piece is not None and output.id:
+            out.setdefault("timings", {})[output.id] = round((last_piece - first_piece) * 1000)
+        for call in output.tool_calls:
             call_id = call.get("id")
             if call_id and call_id not in seen_calls:
                 seen_calls.add(call_id)
                 yield _sse("activity", {"id": call_id, "tool": call.get("name"), "args": call.get("args") or {}})
+
+
+def _message_key(message: Any) -> tuple[str, str] | None:
+    """A message's identity across state updates (a tool result may have no id)."""
+    if isinstance(message, ToolMessage):
+        return ("tool", message.tool_call_id) if message.tool_call_id else None
+    return ("msg", message.id) if message.id else None
+
+
+def _turn_messages(produced: dict | None, kept: list[Any], prior: list[Any]) -> list[Any]:
+    """This turn's messages for its trace: those still in the state (`kept`,
+    which wins for any message changed since it streamed), after any that a
+    summary took out of it mid-turn -- else their rounds' usage was lost (13
+    rounds stored for ~170 tool calls)."""
+    prior_keys = {_message_key(m) for m in prior}
+    kept_keys = {_message_key(m) for m in kept}
+    lost = [m for key, m in (produced or {}).items() if key not in prior_keys and key not in kept_keys]
+    return lost + kept
 
 
 def _sse(event: str, data: dict) -> str:
@@ -433,27 +482,31 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
     Args:
         usage: The turn's usage, as built by trace.build_trace.
         title_usage: `usage_metadata` from the title call.
-        spec: The model as configured, for pricing the extra tokens.
+        spec: The title model (POS_TITLE_MODEL), whose rates price the
+            extra tokens -- not the chat's model's.
 
     Returns:
-        A new usage dict. `context_tokens` is left alone -- titling is a
-        separate conversation and does not make this thread any bigger.
+        A new usage dict, with the call under `breakdown["title"]`.
+        `context_tokens` is left alone -- titling is a separate
+        conversation and does not make this thread any bigger.
     """
-    details = title_usage.get("input_token_details") or {}
-    extra_in = title_usage.get("input_tokens") or 0
-    extra_out = title_usage.get("output_tokens") or 0
-    read = details.get("cache_read") or 0
-    written = details.get("cache_creation") or 0
+    call = meter_mod.priced(meter_mod.TITLE, spec, title_usage, title_usage.get("model_name"))
 
     merged = dict(usage)
-    merged["input_tokens"] = usage.get("input_tokens", 0) + extra_in
-    merged["output_tokens"] = usage.get("output_tokens", 0) + extra_out
+    merged["input_tokens"] = (usage.get("input_tokens") or 0) + call.input_tokens
+    merged["output_tokens"] = (usage.get("output_tokens") or 0) + call.output_tokens
     merged["total_tokens"] = merged["input_tokens"] + merged["output_tokens"]
-    merged["cache_read"] = usage.get("cache_read", 0) + read
-    merged["cache_creation"] = usage.get("cache_creation", 0) + written
-    merged["cost_usd"] = usage.get("cost_usd", 0.0) + pricing.cost_usd(
-        spec, extra_in, extra_out, read, written
-    )
+    merged["cache_read"] = (usage.get("cache_read") or 0) + call.cache_read
+    merged["cache_creation"] = (usage.get("cache_creation") or 0) + call.cache_creation
+    turn_known = usage.get("cost_known", True) and usage.get("cost_usd") is not None
+    if call.cost_usd is None:
+        merged["cost_known"] = False
+    else:
+        merged["cost_usd"] = (usage.get("cost_usd") or 0.0) + call.cost_usd
+        merged["cost_known"] = turn_known
+    breakdown = dict(usage.get("breakdown") or {})
+    breakdown[meter_mod.TITLE] = meter_mod.summarize([call])["breakdown"][meter_mod.TITLE]
+    merged["breakdown"] = breakdown
     return merged
 
 
@@ -489,6 +542,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             st.reason,
             "They are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Each one asks for approval.",
         )
+    else:
+        logger.info("Shell sandbox: %s level, network: %s.", st.level, st.network)
+    # Chats' shell /tmp folders nothing has used for a week.
+    await asyncio.to_thread(sandbox.prune_tmp)
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
         app.state.checkpointer = checkpointer
         # Servers start in the background so a slow or hanging one never
@@ -548,8 +605,7 @@ class Unattended:
     """How a turn runs with nobody watching: a scheduled task (schedules.py).
 
     Attributes:
-        mode: The permission mode, kept for every resume -- unlike a chat,
-            whose resume falls back to manual (see run_turn).
+        mode: The permission mode, kept for every resume.
         allow_browser: Whether the browser connector's tools are offered.
         decisions: The answers to the approval the last run stopped at, one
             per waiting call, each {"type": "approve"} or {"type": "reject",
@@ -565,32 +621,53 @@ class Unattended:
     token_limit: int | None = None
     used_tokens: int = 0
     over_limit: bool = False
+    # What those calls cost -- the same calls the chat's turns record (see
+    # meter.py), stopped and failed ones included. `cost_known` is False
+    # once any call had no known price.
+    cost_usd: float = 0.0
+    cost_known: bool = True
+    # Called after each model call, so the run's row is up to date even if
+    # pos stops before the run ends (the daily limit counts it).
+    on_usage: Any = None
 
 
-class _LimitHandler(BaseCallbackHandler):
-    """Counts each model call's tokens for an unattended run, and asks the
-    run to stop once its limit is reached (_StopHandler does the stopping:
-    no new model call or tool starts after that)."""
+def _limit_listener(unattended: Unattended, stop: threading.Event):
+    """Counts each model call for an unattended run, and asks the run to
+    stop once its limit is reached (_StopHandler does the stopping: no new
+    model call or tool starts after that)."""
 
-    def __init__(self, unattended: Unattended, stop: threading.Event) -> None:
-        self.unattended = unattended
-        self.stop = stop
-
-    def on_llm_end(self, response: Any, **_kwargs: Any) -> None:
-        used = 0
-        for generations in getattr(response, "generations", None) or []:
-            for gen in generations:
-                usage = getattr(getattr(gen, "message", None), "usage_metadata", None) or {}
-                used += (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
-        if not used:
-            # Some providers report on the result instead of the message.
-            usage = (getattr(response, "llm_output", None) or {}).get("token_usage") or {}
-            used = (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
-        u = self.unattended
-        u.used_tokens += used
+    def on_call(call: meter_mod.Call) -> None:
+        u = unattended
+        u.used_tokens += call.tokens
+        if call.cost_usd is None:
+            u.cost_known = False
+        else:
+            u.cost_usd += call.cost_usd
         if u.token_limit is not None and u.used_tokens >= u.token_limit:
             u.over_limit = True
-            self.stop.set()
+            stop.set()
+        if u.on_usage is not None:
+            u.on_usage(u)
+
+    return on_call
+
+
+def _metered(usage: dict, measured: dict) -> dict:
+    """A turn's usage with the meter's totals in place of the trace's.
+
+    The trace only sees replies that reached the chat; the meter sees every
+    call (compaction, retries, stopped rounds). Its totals win; the trace's
+    rounds, context size and cache flags stay as they are. A meter that saw
+    nothing (no call started) leaves the trace's figures alone.
+    """
+    if not measured.get("calls"):
+        return usage
+    out = dict(usage)
+    for key in ("input_tokens", "output_tokens", "total_tokens", "cache_read", "cache_creation",
+                "reasoning_tokens", "cost_usd", "cost_known", "estimated", "breakdown"):
+        out[key] = measured[key]
+    out["calls"] = measured["calls"]
+    return out
 
 
 def _turn_event(conn: Any, thread_id: str, turn_id: int) -> dict:
@@ -694,10 +771,23 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # (see titles.from_message). POS_TITLE_MODEL may refine it later.
             provisional = titles.from_message(text)
             conn.execute(
-                "INSERT INTO sessions (id, folder, title) VALUES (?, ?, ?)",
-                (thread_id, body.folder, provisional),
+                "INSERT INTO sessions (id, folder, title, sandbox_level) VALUES (?, ?, ?, ?)",
+                (thread_id, body.folder, provisional, body.sandbox_level),
             )
             conn.commit()
+        else:
+            # A chat stays in the folder it was made in: its snapshots, undo
+            # and history all point there. A message naming another folder
+            # (one picked after the chat began) is refused, never run there.
+            stored = conn.execute("SELECT folder FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+            if stored is not None and stored["folder"] and not _same_folder(stored["folder"], body.folder):
+                yield _sse("error", {"message": f"This chat belongs to another folder ({stored['folder']}). Start a new chat to work in {body.folder}."})
+                return
+            if stored is not None and body.sandbox_level:
+                conn.execute("UPDATE sessions SET sandbox_level = ? WHERE id = ?", (body.sandbox_level, thread_id))
+                conn.commit()
+        level_row = conn.execute("SELECT sandbox_level FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+        chat_level = body.sandbox_level or (level_row["sandbox_level"] if level_row else None)
         # Where in the chat's tree this run goes: after the branch on show,
         # or -- an edit or retry -- beside the message it replaces.
         head_row = branches.head(conn, thread_id)
@@ -806,12 +896,16 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             permission_mode = unattended.mode
         elif body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
             permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
-        elif thread_id and body.edit_of is None and await asyncio.to_thread(_pending_approval, thread_id):
-            # An approval card is waiting. The run resumes by re-checking
-            # whether that call needs asking -- under a mode switched
-            # meanwhile it might not, and the user's answer would be
-            # dropped (a rejected delete would run). Manual always asks.
-            permission_mode = "manual"
+        # An approval card is waiting. The run resumes by re-checking which
+        # of the model's calls need asking -- under a mode switched meanwhile
+        # the answer could differ, and the user's answer would be dropped (a
+        # rejected delete would run). So those calls get the same answer as
+        # before; every later call is checked under the chat's own mode. (It
+        # used to be "manual" for the whole resumed run: after one approval,
+        # every harmless command asked again.)
+        recheck = None
+        if unattended is None and thread_id and body.edit_of is None:
+            recheck = await asyncio.to_thread(_pending_calls, thread_id)
         # "Always allow in this chat", saved so it survives a restart.
         always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
         # Before the agent: its shell commands watch this too, so Stop
@@ -830,6 +924,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 thread_id=thread_id,
                 always_allow=always_allowed,
                 permission_mode=permission_mode,
+                recheck=recheck,
                 vision=model_info.vision,
                 stop=stop,
                 # A chat can set up scheduled tasks (always with a yes); a
@@ -840,6 +935,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                     else None
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
+                sandbox_level=chat_level,
                 # Only a level this model has, in its provider's words; a
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.
@@ -944,14 +1040,17 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 snapshot = await asyncio.to_thread(snapshots.take, root_dir, thread_id)
             except snapshots.SnapshotError as e:
                 logger.warning("No snapshot for %s: %s", thread_id, e)
+        # Every model call of the run, priced -- the turn's tokens and cost.
+        meter = meter_mod.UsageMeter(
+            model_spec, on_call=_limit_listener(unattended, stop) if unattended is not None else None
+        )
         try:
             stream = agent.stream_events(
                 agent_input,
                 version="v3",
-                config={**run_cfg, "callbacks": [
-                    _StopHandler(stop),
-                    *([_LimitHandler(unattended, stop)] if unattended is not None else []),
-                ]},
+                # The meter after the stop handler: a call that handler
+                # refuses to start never started (see UsageMeter).
+                config={**run_cfg, "callbacks": [_StopHandler(stop), meter]},
             )
         except Exception as e:  # noqa: BLE001 -- reported as an error event
             yield _sse("error", {"message": errors.explain(e, model_spec)})
@@ -997,6 +1096,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
 
         async def save_turn() -> dict:
             await run.worker
+            # A call the run was torn down in the middle of is still billed.
+            meter.finish()
             # A failed run is still stored, as an "error" reply: the branch
             # must move past it to the checkpoints it did write (a tool it
             # ran after an approval), or the next message would start from
@@ -1028,15 +1129,21 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # By id, not position: summarization replaces earlier messages,
             # so the list can be shorter than before this turn.
             payload = trace_mod.build_trace(
-                [m for m in after.values.get("messages", []) if m.id not in prior_ids],
+                _turn_messages(
+                    out.get("produced"),
+                    [m for m in after.values.get("messages", []) if m.id not in prior_ids],
+                    prior_messages,
+                ),
                 reasoning_effort=body.reasoning_effort.lower(),
                 model_spec=model_spec,
                 timings=out.get("timings"),
             )
+            payload["usage"] = _metered(payload["usage"], meter.summary())
             payload["text"] = out["text"]
-            # How long the browser waited for the first word, and for all
-            # of it. On a local model the first number shows whether the
-            # prompt cache was hit (~0.2 s) or the prompt re-read (seconds).
+            # How long the browser waited for the model's first token (of
+            # thinking, a tool call or text), and for all of it. On a local
+            # model the first number shows whether the prompt cache was hit
+            # (~0.2 s) or the prompt re-read (seconds).
             first = out.get("first_token_at")
             payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
             payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
@@ -1143,7 +1250,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # sit one call below the provider's on every new chat.
             merged = None
             if title_usage:
-                merged = _add_title_usage(payload["usage"], title_usage, body.model or config.MODEL_NAME)
+                merged = _add_title_usage(payload["usage"], title_usage, config.TITLE_MODEL)
                 conn.execute(
                     "UPDATE turns SET usage_json = ? WHERE id = (SELECT MAX(id) FROM turns WHERE thread_id = ?)",
                     (json.dumps(merged), thread_id),
@@ -1252,6 +1359,28 @@ def _pending_approval(session_id: str) -> dict | None:
     return None
 
 
+def _pending_calls(session_id: str) -> dict[str, bool] | None:
+    """For a chat paused at an approval: each tool call of the model's
+    message it stopped at, by id, and whether that call was one asked about
+    (matched by name and arguments, in order). None when nothing waits."""
+    pending = _pending_approval(session_id)
+    saved = _head_state(session_id) if pending else None
+    if not saved:
+        return None
+    messages = (saved.checkpoint.get("channel_values") or {}).get("messages") or []
+    last = next((m for m in reversed(messages) if isinstance(m, AIMessage)), None)
+    if last is None or not last.tool_calls:
+        return None
+    asked = [(i["tool"], i["args"]) for i in pending["items"]]
+    calls: dict[str, bool] = {}
+    for call in last.tool_calls:
+        key = (call.get("name"), call.get("args"))
+        calls[call.get("id") or ""] = key in asked
+        if key in asked:
+            asked.remove(key)
+    return calls
+
+
 def _pending_plan(session_id: str) -> dict | None:
     """The plan a chat is waiting on an answer for, or None (see _pending_approval)."""
     saved = _head_state(session_id)
@@ -1270,7 +1399,7 @@ def get_session(session_id: str):
     """One session's stored turns, oldest first."""
     conn = db.connect()
     try:
-        session = conn.execute("SELECT id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        session = conn.execute("SELECT id, sandbox_level FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         turns = []
@@ -1303,7 +1432,8 @@ def get_session(session_id: str):
             turn["tool_calls"] = json.loads(tool_calls_json) if tool_calls_json else None
             turn["attachments"] = json.loads(attachments_json) if attachments_json else []
             turns.append(turn)
-        return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id)}
+        return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id),
+                "sandbox_level": session["sandbox_level"]}
     finally:
         conn.close()
 
@@ -1330,6 +1460,7 @@ async def delete_session(session_id: str):
         await asyncio.to_thread(snapshots.delete, session_id)
         await asyncio.to_thread(folders.delete_chat_scratch_dir, session_id)
         await asyncio.to_thread(folders.delete_thread_uploads, session_id)
+        await asyncio.to_thread(sandbox.remove_tmp, session_id)
     return {"deleted": session_id}
 
 
@@ -1567,8 +1698,9 @@ def recreate_session_folder(session_id: str):
 
 @app.get("/usage")
 def get_usage(range: str = "all"):  # noqa: A002 -- matches the query param's name
-    """Aggregated usage stats for the settings dashboard."""
-    return usage.summary(range)
+    """Aggregated usage stats for the settings dashboard, and where the
+    prices behind its costs came from (models.source)."""
+    return {**usage.summary(range), "prices": models_mod.source()}
 
 
 @app.delete("/usage/deleted")
@@ -1687,6 +1819,9 @@ def list_models():
             "thinking": list(info.thinking),
             "thinking_default": info.thinking_default,
             "known": plan.known,
+            # The catalogue entry it is priced as, when .env maps it
+            # (`prod-chat=gpt-5` in POS_MODELS).
+            "priced_as": config.catalogue_name(provider, name) if provider != "lmstudio" else name,
             "rates": {
                 "short": dataclasses.asdict(plan.short),
                 "long": dataclasses.asdict(plan.long),
@@ -1717,6 +1852,7 @@ def list_models():
         "default": default,
         "models": out,
         "config_error": config_error,
+        "prices": models_mod.source(),
     }
 
 

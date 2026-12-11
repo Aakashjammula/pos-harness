@@ -105,18 +105,19 @@ def test_long_chats_are_summarized_before_the_window_fills(tmp_path, monkeypatch
     from pos.models import Rates
 
     free = Rates(input=0, cached=0, cache_write=0, output=0)
-    plan = pricing.Plan(short=free, long=free, long_threshold=None, context_window=2000, known=True)
+    plan = pricing.Plan(short=free, long=free, long_threshold=None, context_window=8000, known=True)
     monkeypatch.setattr(pricing, "plan_for", lambda *a, **k: plan)
     graph = agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
     cfg = {"configurable": {"thread_id": "long"}}
     Recorder.seen = []
     for i in range(6):
-        graph.invoke({"messages": [{"role": "user", "content": f"note {i}: " + "word " * 300}]}, cfg)
+        graph.invoke({"messages": [{"role": "user", "content": f"note {i}: " + "word " * 600}]}, cfg)
     prompts = [" ".join(str(m.content) for m in call) for call in Recorder.seen]
-    assert any("Context Extraction Assistant" in p for p in prompts)  # a summary was made
+    assert any("write notes on the conversation" in p for p in prompts)  # a summary was made
     last = Recorder.seen[-1]
     notes = [m for m in last if m.type == "human" and str(m.content).startswith("note ")]
     assert len(notes) < 6  # older notes were replaced by the summary
+    assert "<compacted_context>" in str(last[1].content) and "note 0: " in str(last[1].content)
 
 
 def test_folder_path_is_written_once(tmp_path):
@@ -174,10 +175,12 @@ def test_connectors_are_described_only_when_on():
     assert "search tools" not in prompt.system_prompt(connectors={"searxng"}, builtin=set())
 
 
-@pytest.mark.parametrize("window, summarize_at", [(32_768, 0.5), (200_000, 0.65)])
+@pytest.mark.parametrize("window, compact_at", [(32_768, 0.7), (200_000, 0.75)])
 def test_old_tool_results_are_cleared_before_summarizing(tmp_path, monkeypatch: pytest.MonkeyPatch,
-                                                         window, summarize_at):
-    from langchain.agents.middleware import ContextEditingMiddleware, SummarizationMiddleware
+                                                         window, compact_at):
+    from langchain.agents.middleware import ContextEditingMiddleware
+
+    from pos import compaction
 
     from pos import pricing
 
@@ -188,8 +191,11 @@ def test_old_tool_results_are_cleared_before_summarizing(tmp_path, monkeypatch: 
     real = agent.create_agent
     monkeypatch.setattr(agent, "create_agent", lambda *a, **k: seen.update(k) or real(*a, **k))
     agent.build_agent(InMemorySaver(), root_dir=str(tmp_path), model_name="lmstudio:x")
-    summary = next(m for m in seen["middleware"] if isinstance(m, SummarizationMiddleware))
-    assert summary.trigger == ("tokens", int(window * summarize_at))
+    summary = next(m for m in seen["middleware"] if isinstance(m, compaction.CompactionMiddleware))
+    assert summary.trigger == int(window * compact_at)
+    # Before the tool-result clearing, so the note request is cleared the same way.
+    assert seen["middleware"].index(summary) < next(
+        i for i, m in enumerate(seen["middleware"]) if isinstance(m, ContextEditingMiddleware))
     edit = next(m for m in seen["middleware"] if isinstance(m, ContextEditingMiddleware)).edits[0]
     assert (edit.trigger, edit.clear_at_least, edit.keep) == (int(window * 0.4), int(window * 0.2), 3)
     assert "skill" in edit.exclude_tools

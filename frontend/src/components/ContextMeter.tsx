@@ -1,15 +1,19 @@
 import { useRef, useState } from "react";
 import { useClickOutside } from "@/hooks/useClickOutside";
-import { formatTokens } from "@/lib/format";
+import { costText, formatTokens, usd } from "@/lib/format";
 
 interface ContextMeterProps {
   used?: number;
   window?: number;
   costUsd?: number;
+  /** False when some reply had a call with no known price. */
+  costKnown?: boolean;
+  /** The part of `costUsd` spent summarizing the chat to fit the window. */
+  compactionUsd?: number;
 }
 
 /** A ring that fills as the conversation grows; click it for the numbers. */
-export function ContextMeter({ used, window: limit, costUsd }: ContextMeterProps) {
+export function ContextMeter({ used, window: limit, costUsd, costKnown = true, compactionUsd }: ContextMeterProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -69,13 +73,16 @@ export function ContextMeter({ used, window: limit, costUsd }: ContextMeterProps
             {used != null && limit ? `${(ratio * 100).toFixed(1)}% used` : "Send a message to measure"}
           </div>
 
-          {costUsd != null && (
+          {(costUsd != null || !costKnown) && (
             <>
               <div className="my-3 border-t border-border" />
               <div className="flex items-baseline justify-between gap-3">
-                <span className="text-[13px] text-text-muted">This chat</span>
-                <span className="font-mono text-[12px] text-text">${costUsd.toFixed(4)}</span>
+                <span className="text-[13px] text-text-muted">This chat (estimated)</span>
+                <span className="font-mono text-[12px] text-text">{costText(costUsd ?? null, costKnown)}</span>
               </div>
+              {compactionUsd != null && (
+                <div className="mt-1 text-[11.5px] text-text-faint">includes compaction {usd(compactionUsd)}</div>
+              )}
             </>
           )}
         </div>

@@ -298,7 +298,7 @@ def test_sandbox_blanks_providers_json_inside_root(tmp_path, monkeypatch):
     pfile = tmp_path / "custom-providers.json"
     pfile.write_text('{"providers":[]}', encoding="utf-8")
     monkeypatch.setenv("POS_PROVIDERS_FILE", str(pfile))
-    args = sandbox.bwrap_args(str(tmp_path), network=False)
+    args = sandbox.bwrap_args(str(tmp_path), level="strict")
     resolved = str(pfile.resolve())
     idx = args.index(resolved)
     assert args[idx - 2 : idx + 1] == ["--ro-bind", "/dev/null", resolved]

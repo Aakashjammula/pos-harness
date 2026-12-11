@@ -43,7 +43,8 @@ def _ledger_rows(conn, since: str | None) -> list[dict]:
     The ledger holds one row per day and model rather than per turn, so its
     `turns` count is carried through rather than being one per row.
     """
-    sql = "SELECT day, model, turns, input_tokens, output_tokens, total_tokens, cache_read, cache_creation, cost FROM usage_ledger"
+    sql = """SELECT day, model, turns, input_tokens, output_tokens, total_tokens, cache_read, cache_creation, cost,
+                    unpriced_turns FROM usage_ledger"""
     params: tuple = ()
     if since:
         sql += " WHERE day >= date('now', ?)"
@@ -80,7 +81,11 @@ def summary(range_key: str = "all") -> dict:
     by_day: dict[str, dict] = defaultdict(lambda: {"input": 0, "output": 0, "messages": 0, "cost": 0.0})
     by_model: dict[str, dict] = defaultdict(lambda: {"input": 0, "output": 0, "messages": 0, "cost": 0.0})
     hours: Counter = Counter()
-    totals = {"input": 0, "output": 0, "total": 0, "cost": 0.0, "cache_read": 0, "cache_creation": 0}
+    # `unpriced`: messages whose cost was unknown or only partly known, so
+    # `cost` leaves (some of) them out. `compaction_cost`: the part of `cost`
+    # spent summarizing long chats.
+    totals = {"input": 0, "output": 0, "total": 0, "cost": 0.0, "cache_read": 0, "cache_creation": 0,
+              "unpriced": 0, "compaction_cost": 0.0}
 
     for row in rows:
         u = row["usage"]
@@ -98,6 +103,9 @@ def summary(range_key: str = "all") -> dict:
         totals["cost"] += cost
         totals["cache_read"] += u.get("cache_read") or 0
         totals["cache_creation"] += u.get("cache_creation") or 0
+        if not db.cost_known(u):
+            totals["unpriced"] += 1
+        totals["compaction_cost"] += ((u.get("breakdown") or {}).get("compaction") or {}).get("cost_usd") or 0.0
 
         for bucket in (by_day[day], by_model[model]):
             bucket["input"] += inp
@@ -122,6 +130,7 @@ def summary(range_key: str = "all") -> dict:
         totals["cost"] += row["cost"]
         totals["cache_read"] += row["cache_read"]
         totals["cache_creation"] += row["cache_creation"]
+        totals["unpriced"] += row["unpriced_turns"] or 0
 
         for bucket in (by_day[row["day"]], by_model[model]):
             bucket["input"] += inp

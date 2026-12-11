@@ -97,6 +97,24 @@ def _throwaway_database(tmp_path_factory: pytest.TempPathFactory, monkeypatch: p
 
 
 @pytest.fixture(autouse=True)
+def _no_price_downloads(_throwaway_database, monkeypatch: pytest.MonkeyPatch):
+    """Prices come from the copy shipped with pos: no test downloads the
+    catalogue or reads the developer's cached one. Tests of downloading
+    unset POS_MODELS_OFFLINE themselves."""
+    from pos import db, models, pricing
+
+    monkeypatch.setenv("POS_MODELS_OFFLINE", "1")
+    for name in ("POS_MODELS_URL", "POS_MODELS_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(models, "CACHE_PATH", db.DB_DIR / "models.json")
+    monkeypatch.setattr(models, "_cache_memo", None)
+    monkeypatch.setattr(models, "_retry_after", 0.0)
+    monkeypatch.setattr(models, "_warned", None)
+    monkeypatch.setattr(models, "_source", {"source": "none", "updated": None, "reason": None})
+    pricing._catalogue_plan.cache_clear()
+
+
+@pytest.fixture(autouse=True)
 def _api_token(_throwaway_database, monkeypatch: pytest.MonkeyPatch):
     """Every TestClient is the user's own browser: it carries the API token.
 
@@ -123,3 +141,13 @@ def _no_personal_skills(tmp_path_factory: pytest.TempPathFactory, monkeypatch: p
     from pos import agent
 
     monkeypatch.setattr(agent, "USER_SKILLS_DIR", tmp_path_factory.mktemp("no-personal-skills") / "skills")
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_endpoints():
+    """models.py remembers endpoints that answered 404; not across tests."""
+    from pos import models
+
+    models._MISSING.clear()
+    yield
+    models._MISSING.clear()

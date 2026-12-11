@@ -12,11 +12,13 @@ import copy
 import hashlib
 import os
 import re
+import shlex
 import threading
 from pathlib import Path
 from typing import Any
 
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
+from deepagents.backends.protocol import DeleteResult, EditResult, WriteResult
 from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware
 from deepagents.middleware._utils import append_to_system_message
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
@@ -26,12 +28,12 @@ from langchain.agents.middleware import (
     ClearToolUsesEdit,
     ContextEditingMiddleware,
     HumanInTheLoopMiddleware,
-    SummarizationMiddleware,
 )
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from pydantic import BaseModel, create_model
 
+from pos import compaction
 from pos import config
 from pos import mcp
 from pos import pricing
@@ -163,8 +165,9 @@ _WINDOWS_ENV_ALLOWLIST = (
 
 def sandbox_read_only_dirs() -> list[str]:
     """Folders the agent's shell may read but not change: skills (built-in
-    and yours), the global memory, and pos's Python for skill scripts."""
-    return [str(d) for d in (*skill_dirs(), MEMORY_DIR) if d.is_dir()] + skill_runtime_dirs()
+    and yours) and pos's Python for skill scripts. Not the global memory:
+    it is in the prompt already, and nothing a command runs needs it."""
+    return [str(d) for d in skill_dirs() if d.is_dir()] + skill_runtime_dirs()
 
 
 def skill_runtime_dirs() -> list[str]:
@@ -212,10 +215,7 @@ TOOL_RESULT_TOKEN_LIMIT = 6000
 # Below this window (a 4B model loaded at 32K, say) everything is tighter.
 SMALL_WINDOW = 64_000
 SMALL_TOOL_RESULT_TOKEN_LIMIT = 2000  # about 8,000 characters
-# Summarize the chat when its messages reach this share of the model's
-# context window, keeping about this much of the most recent history as is.
-SUMMARIZE_AT = 0.65
-SMALL_SUMMARIZE_AT = 0.5
+# Compacting a long chat (thresholds and why): see compaction.py.
 # Before that, old tool results (file reads, pages, command output) are
 # blanked in what is sent -- the model has already used them. At most in
 # rare batches of a fifth of the window, so the cached prefix stays the
@@ -230,7 +230,6 @@ _CLEARED = "[Old tool result cleared to save context. Run the tool again if you 
 # future chats (AGENTS.md), which always ask (guards.is_autorun_path).
 NEEDS_APPROVAL = ("execute", "delete")
 WATCHED_WRITES = ("write_file", "edit_file")
-KEEP_AFTER_SUMMARY = 0.25
 SHELL_OUTPUT_LIMIT = 30_000
 
 
@@ -310,6 +309,52 @@ class _FolderWithScratch(CompositeBackend):
         return await super().als(path)
 
 
+class _ReadOnlyFolder(FilesystemBackend):
+    """A skill's folder for the file tools: readable, never changed.
+
+    The skill tool gives the model its folder's real path (for running its
+    scripts), and the model then reads its files with read_file -- which
+    only knew the open folder, so they were "not found". Each skill folder
+    is a route under its own real path; writes are refused, as in the shell.
+    """
+
+    def _refuse(self, path: str) -> str:
+        return f"Refused: {path} is in a skill folder, which is read-only. Write into the open folder instead."
+
+    def write(self, file_path: str, content: str) -> WriteResult:
+        return WriteResult(error=self._refuse(file_path))
+
+    def edit(self, file_path: str, *_args: Any, **_kwargs: Any) -> EditResult:
+        return EditResult(error=self._refuse(file_path))
+
+    def delete(self, file_path: str) -> DeleteResult:
+        return DeleteResult(error=self._refuse(file_path))
+
+    def upload_files(self, files: list[tuple[str, bytes]]) -> list[Any]:
+        raise PermissionError("skill folders are read-only")
+
+
+def _tmp_route(folder: str, tmp: Path | None) -> dict[str, Any]:
+    """The file tools' `/tmp`: the chat's shell /tmp, so a file a command
+    left there can be read -- unless the folder has its own `tmp`, which
+    stays the user's, or commands don't run in the sandbox (and so see the
+    machine's /tmp)."""
+    if tmp is None or not sandbox.status().ok or (Path(folder) / "tmp").exists():
+        return {}
+    try:
+        tmp.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return {}
+    return {"/tmp/": FilesystemBackend(root_dir=tmp, virtual_mode=True)}
+
+
+def skill_routes() -> dict[str, Any]:
+    """The file tools' read-only routes to the skill folders, by real path."""
+    if winshell.IS_WINDOWS:  # the file tools' paths start with `/`; a drive letter never matches
+        return {}
+    return {f"{d.resolve().as_posix().rstrip('/')}/": _ReadOnlyFolder(root_dir=d, virtual_mode=True) for d in skill_dirs()}
+
+
 class LabeledMemoryMiddleware(MemoryMiddleware):
     """deepagents' MemoryMiddleware, with plain names instead of paths.
 
@@ -358,27 +403,58 @@ def _is_empty(response: Any) -> bool:
 
 
 # A command that failed for want of network: pip/uv/npm/curl/git wording.
+# Not "connection refused": inside the sandbox that is a local server (one
+# the command started) that isn't up, worth retrying.
 _NETWORK_ERROR = re.compile(
     r"could not resolve host|temporary failure in name resolution|name or service not known|"
-    r"failed to lookup address|network is unreachable|failed to fetch|connection refused|"
-    r"failed to establish a new connection|getaddrinfo|ENOTFOUND|EAI_AGAIN",
+    r"failed to lookup address|network is unreachable|failed to fetch|"
+    r"failed to establish a new connection|getaddrinfo",
+    re.I,
+)
+# Node's DNS error codes, as whole upper-case words: case-blind, ENOTFOUND
+# also matched "ModuleNotFoundError" and "FileNotFoundError", so a wrong path
+# was blamed on the network.
+_NETWORK_CODE = re.compile(r"\b(?:ENOTFOUND|EAI_AGAIN)\b")
+# The sandbox proxy refusing a host (local/packages levels). Other failures
+# there -- a refused port on the sandbox's own localhost -- get no hint.
+_PROXY_REFUSAL = re.compile(
+    r"tunnel connection failed|CONNECT tunnel failed|ProxyError|blocked by the pos sandbox|"
+    r"403 Forbidden",
     re.I,
 )
 _NETWORK_HINT = (
     "\n\n[pos] This failed because the sandbox has no network. Don't retry or investigate: "
     "finish what works offline and tell the user the exact command to run themselves (e.g. `uv sync`)."
 )
+_LIMITED_HINT = (
+    "\n\n[pos] This failed because the sandbox's network reaches {reach}. Don't retry or investigate: "
+    "finish what works and tell the user the exact command to run themselves."
+)
 
 
-def shell_has_network() -> bool:
-    """Whether the agent's commands can reach the network: always when they
-    run unsandboxed (Windows, macOS, no bubblewrap), else only if allowed."""
-    return config.SHELL_NETWORK or not sandbox.status().ok
+def shell_has_network(level: str | None = None) -> bool:
+    """Whether the agent's commands can reach the whole network: always when
+    they run unsandboxed (Windows, macOS, no bubblewrap, POS_SANDBOX=off),
+    else only at the `network` level. `level` is the chat's own sandbox
+    level; None means pos's default (POS_SANDBOX)."""
+    return (level or config.SANDBOX_LEVEL) == "network" or not sandbox.status().ok
 
 
-def _network_hint(output: str, network: bool) -> str:
+def shell_network_limit(level: str | None = None) -> str:
+    """At the `local` and `packages` levels, what commands can reach
+    ("only PyPI, ..."); empty otherwise."""
+    level = level or config.SANDBOX_LEVEL
+    return sandbox.network_summary(level) if sandbox.status().ok and level in sandbox.PROXIED else ""
+
+
+def _network_hint(output: str, network: bool, limited: str = "") -> str:
     """The note to add to a shell result that failed for lack of network."""
-    return _NETWORK_HINT if not network and _NETWORK_ERROR.search(output or "") else ""
+    if network:
+        return ""
+    if limited:
+        return _LIMITED_HINT.format(reach=limited) if _PROXY_REFUSAL.search(output or "") else ""
+    output = output or ""
+    return _NETWORK_HINT if _NETWORK_ERROR.search(output) or _NETWORK_CODE.search(output) else ""
 
 
 def _result_token_limit(context_window: int | None) -> int:
@@ -386,11 +462,6 @@ def _result_token_limit(context_window: int | None) -> int:
     if context_window and context_window < SMALL_WINDOW:
         return SMALL_TOOL_RESULT_TOKEN_LIMIT
     return TOOL_RESULT_TOKEN_LIMIT
-
-
-def _summarize_at(context_window: int) -> float:
-    """A small window is summarized sooner: its fixed prompt is a bigger share."""
-    return SMALL_SUMMARIZE_AT if context_window < SMALL_WINDOW else SUMMARIZE_AT
 
 
 def _shell_limit(context_window: int | None) -> int:
@@ -439,11 +510,110 @@ class NetworkHintMiddleware(AgentMiddleware):
     """Adds _NETWORK_HINT to a shell result that failed on the network, so a
     small model stops hunting for packages it can't download."""
 
+    def __init__(self, level: str | None = None):
+        super().__init__()
+        self.level = level  # the chat's sandbox level; None = POS_SANDBOX
+
     def _add(self, request: Any, result: Any) -> Any:
         if request.tool_call.get("name") != "execute" or not isinstance(result, ToolMessage):
             return result
-        hint = _network_hint(str(result.content), shell_has_network())
+        hint = _network_hint(str(result.content), shell_has_network(self.level), shell_network_limit(self.level))
         return result.model_copy(update={"content": f"{result.content}{hint}"}) if hint else result
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._add(request, handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._add(request, await handler(request))
+
+
+# A shell command that failed.
+_SHELL_FAILED = re.compile(r"Exit code: [1-9]|Command failed with exit code [1-9]")
+# The file tools' `/` taken to the shell: `cd /`, `git -C /`, and paths
+# like `/logs/a.txt` that name the open folder's own entries.
+_CD_ROOT = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd)\s+/(?=$|[\s;&|)])")
+_DASH_C_ROOT = re.compile(r"\s-C\s+/(?=$|[\s;&|)])")
+_ABS_TOP = re.compile(r"(?:^|[\s'\"=:(<>])/([A-Za-z0-9_.][A-Za-z0-9_.-]*)")
+_SHELL_PATH_HINT = (
+    "\n\n[pos] In the shell, `/` is the machine's root, not the open folder (only the file tools call "
+    "the folder `/`). Commands already start in the open folder, {root}: use relative paths "
+    "(`ls logs`, `git status`), not `cd /`, `-C /` or `/name`."
+)
+
+
+def _uses_virtual_root(command: str, root: Path) -> bool:
+    """Whether a shell command used the file tools' `/` for the open folder."""
+    if _CD_ROOT.search(command) or _DASH_C_ROOT.search(command):
+        return True
+    for name in _ABS_TOP.findall(command):
+        if name not in (".", "..") and (root / name).exists() and not Path("/" + name).exists():
+            return True
+    return False
+
+
+# read_file's own messages, which assume a model knows what to do next.
+_JQ_SUGGESTION = re.compile(r"execute\(command='jq \. (/[^']*)'\)")
+_JQ_EXAMPLE = re.compile(r"For example, if this is JSON, use execute\(command='jq \. [^']*'\) to pretty-print it with line breaks\.")
+_NOT_FOUND = re.compile(r"^Error: File '(.*)' not found$")
+
+
+def _binary_note(path: str, real: Path) -> str:
+    """What read_file says about a file it can't show as text."""
+    rel = shlex.quote(path.lstrip("/"))
+    try:
+        with real.open("rb") as f:
+            head = f.read(4)
+    except OSError:
+        head = b""
+    if head.startswith(b"\x1f\x8b"):
+        return f"Error: {path} is a gzip-compressed (binary) file. Read it via execute, e.g. `zcat {rel} | head -50`."
+    if head.startswith(b"PK\x03\x04"):
+        return (f"Error: {path} is a zip-based binary file (.xlsx, .docx, .pptx, .zip...), not text. "
+                f"Use the matching skill, or execute (e.g. `unzip -l {rel}`).")
+    return f"Error: {path} is a binary file, not text. Inspect it via execute (e.g. `file {rel}`, `xxd {rel} | head`)."
+
+
+class PathHintMiddleware(AgentMiddleware):
+    """Explains the file tools' `/` where small models trip over it.
+
+    The file tools call the open folder `/`; the shell uses real paths.
+    Models ran `cd /`, `git -C /` and `cat /logs/a.txt` and failed (26
+    such calls in one stress run, 22 failed), so a failed command that did
+    that gets a note with the folder's real path. read_file's own messages
+    are fixed up too: its "too long" note suggested `jq . /file` (a path
+    the shell can't use), and a directory or a binary file got "not found"
+    or a UTF-8 decoding error instead of what to do.
+    """
+
+    def __init__(self, root_dir: str) -> None:
+        super().__init__()
+        self.root = Path(root_dir).resolve()
+
+    def _read_note(self, path: str, content: str) -> str:
+        real = self.root / path.lstrip("/")
+        if path.startswith(_SCRATCH):
+            # Saved in the chat, not on disk: no command can reach it.
+            content = _JQ_EXAMPLE.sub("Read it in parts with read_file's offset and limit.", content)
+        else:
+            content = _JQ_SUGGESTION.sub(lambda m: f"execute(command='jq . {shlex.quote(m[1].lstrip('/'))}')", content)
+        if _NOT_FOUND.match(content.strip()) and path and real.is_dir():
+            return f"Error: {path} is a folder, not a file. List it with ls (path='{path}') or glob."
+        if "codec can't decode" in content and real.is_file():
+            return _binary_note(path, real)
+        return content
+
+    def _add(self, request: Any, result: Any) -> Any:
+        if not isinstance(result, ToolMessage) or not isinstance(result.content, str):
+            return result
+        name, args = request.tool_call.get("name"), request.tool_call.get("args") or {}
+        content = result.content
+        if name == "execute":
+            command = str(args.get("command") or "")
+            if _SHELL_FAILED.search(content) and _uses_virtual_root(command, self.root):
+                content += _SHELL_PATH_HINT.format(root=self.root.as_posix())
+        elif name == "read_file":
+            content = self._read_note(str(args.get("file_path") or ""), content)
+        return result if content == result.content else result.model_copy(update={"content": content})
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         return self._add(request, handler(request))
@@ -472,6 +642,59 @@ class EmptyReplyMiddleware(AgentMiddleware):
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         response = await handler(request)
         return await handler(self._nudged(request)) if _is_empty(response) else response
+
+
+# A tool call whose arguments weren't valid JSON -- most often one cut off
+# at the server's output limit mid-file. LM Studio then fails the whole
+# request ("Unterminated string in JSON at position 2090").
+_BAD_TOOL_JSON = re.compile(
+    r"in JSON at position|Unterminated string|invalid JSON|Failed to parse tool call|tool call generation failed",
+    re.I,
+)
+_TOOL_JSON_NUDGE = (
+    "Your last tool call failed: its arguments were not valid JSON (often it was too long and got cut off). "
+    "Send it again with valid JSON, and smaller -- e.g. write a big file in parts (write_file, then edit_file)."
+)
+
+
+def _bad_tool_call(response: Any) -> bool:
+    """A reply whose only tool calls couldn't be parsed (langchain keeps them
+    as invalid_tool_calls, and the turn would end on an empty reply)."""
+    messages = getattr(response, "result", None) or []
+    last = messages[-1] if messages else None
+    return isinstance(last, AIMessage) and bool(last.invalid_tool_calls) and not last.tool_calls
+
+
+class ToolJsonRetryMiddleware(AgentMiddleware):
+    """Asks once more when the model's tool call wasn't valid JSON.
+
+    Small models sometimes write a tool call too long for the server's
+    output limit, and the JSON is cut off mid-string; the server fails the
+    request and the whole turn ended in an error. This repeats the request
+    once, with a short note to resend the call smaller; the note is not
+    saved in the chat.
+    """
+
+    def _nudged(self, request: Any) -> Any:
+        return request.override(messages=[*request.messages, HumanMessage(_TOOL_JSON_NUDGE)])
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        try:
+            response = handler(request)
+        except Exception as e:
+            if not _BAD_TOOL_JSON.search(str(e)):
+                raise
+            return handler(self._nudged(request))
+        return handler(self._nudged(request)) if _bad_tool_call(response) else response
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        try:
+            response = await handler(request)
+        except Exception as e:
+            if not _BAD_TOOL_JSON.search(str(e)):
+                raise
+            return await handler(self._nudged(request))
+        return await handler(self._nudged(request)) if _bad_tool_call(response) else response
 
 
 class FolderMiddleware(AgentMiddleware):
@@ -634,7 +857,9 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root
     if mode == "read_only":
         # A scheduled run that may only look: every watched call stops, and
         # the scheduler answers it (schedules.decide) -- writes included.
-        return True
+        # Except sandboxed shell commands: they run with the folder mounted
+        # read-only (build_agent), so tests and the like still work.
+        return not (tool == "execute" and sandbox.status().ok)
     if tool == "execute" and not sandbox.status().ok:
         return True
     if tool in (*WATCHED_WRITES, "delete"):
@@ -653,6 +878,15 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root
     if mode == "auto":
         return _looks_unsafe(tool, args, root, builtin_servers or set(), always_allowed)
     return True
+
+
+def _ask_or_recheck(request: Any, recheck: dict[str, bool] | None, *args: Any) -> bool:
+    """_must_ask, except for the calls a resumed approval stopped at: those
+    are asked exactly as before, whatever the mode is now."""
+    call_id = request.tool_call.get("id")
+    if recheck and call_id in recheck:
+        return recheck[call_id]
+    return _must_ask(request, *args)
 
 
 def approval_tools(mcp_read_only: dict[str, bool]) -> list[str]:
@@ -946,10 +1180,12 @@ def build_agent(
     always_allow: set[str] | None = None,
     permission_mode: str = "manual",
     thread_id: str | None = None,
+    recheck: dict[str, bool] | None = None,
     vision: bool = True,
     stop: threading.Event | None = None,
     extra_tools: list | None = None,
     allow_browser: bool = True,
+    sandbox_level: str | None = None,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -971,12 +1207,19 @@ def build_agent(
             when that is not given.
         always_allow: Tools the user said to stop asking about in this
             chat. Read on every call, so adding to it takes effect at once.
+        recheck: When resuming at an approval: the tool calls of the
+            message it stopped at, by id, each True if it was asked about.
+            They get the same answer again (so the user's decisions match
+            them); every other call is checked under `permission_mode`.
         stop: The reply's Stop switch; setting it kills the shell command
             that is running.
         extra_tools: More tools for this chat (schedule_task); any named in
             ALWAYS_ASK wait for approval.
         allow_browser: False leaves the browser connector's tools out (a
             scheduled task that wasn't allowed to browse).
+        sandbox_level: The chat's sandbox level (strict, local, packages
+            or network); None uses POS_SANDBOX. Applies only where the
+            sandbox works (sandbox.status().ok).
 
     Returns:
         A compiled LangGraph agent, ready to `.stream_events(...)`.
@@ -1027,11 +1270,20 @@ def build_agent(
         if uploads.is_dir():
             ro_dirs.append(str(uploads.resolve()))
 
+    chat_tmp = sandbox.chat_tmp(thread_id or cache_key)
+    # The chat's own sandbox level (picked in the composer), else POS_SANDBOX.
+    level = sandbox_level or config.SANDBOX_LEVEL
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
         max_output_bytes=_shell_limit(window),
-        network=config.SHELL_NETWORK,
+        level=level,
+        # A read-only scheduled task may run commands (tests, say), but
+        # not change the folder: it is mounted read-only.
+        write=[] if permission_mode == "read_only" else sandbox.write_dirs(),
+        folder_writable=permission_mode != "read_only",
+        # Its own /tmp, kept between commands (else each starts empty).
+        tmp_dir=str(chat_tmp) if chat_tmp else None,
         # So a skill's scripts can run; the sandbox hides the home folder,
         # and the skills sit inside it. The global memory too: read-only even
         # when the open folder contains it, since every chat reads it.
@@ -1055,6 +1307,13 @@ def build_agent(
     if not allow_browser:
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) != BROWSER_SERVER]
     extra_tools = list(extra_tools or [])
+    # The file tools' view: the folder, plus the chat's own scratch space
+    # (saved long results, the compacted transcript).
+    files_backend = _FolderWithScratch(
+        default=project,
+        routes={**skill_routes(), **_tmp_route(folder, chat_tmp), _SCRATCH: StateBackend()},
+        artifacts_root=_SCRATCH,
+    )
     middleware = [
         PatchToolCallsMiddleware(),
         RealPathMiddleware(folder),
@@ -1062,11 +1321,12 @@ def build_agent(
         *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder),
-        NetworkHintMiddleware(),
+        NetworkHintMiddleware(level),
+        PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
         _FilesystemMiddleware(
-            backend=_FolderWithScratch(default=project, routes={_SCRATCH: StateBackend()}, artifacts_root=_SCRATCH),
+            backend=files_backend,
             tool_token_limit_before_evict=_result_token_limit(window),
             custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,
             tools=PLAN_FS_TOOLS if permission_mode == "plan" else None,
@@ -1091,23 +1351,19 @@ def build_agent(
             interrupt_on={
                 tool: {
                     "allowed_decisions": ["approve", "reject"],
-                    "when": lambda req: _must_ask(req, allowed, permission_mode, folder, builtin_servers),
+                    "when": lambda req: _ask_or_recheck(
+                        req, recheck, allowed, permission_mode, folder, builtin_servers
+                    ),
                 }
                 for tool in [*approval_tools(mcp_read_only), *(t.name for t in extra_tools if t.name in ALWAYS_ASK)]
             }
         )
     )
     # Long chats would otherwise grow until the model's window overflows and
-    # every request fails. Near the limit, older messages are replaced by a
-    # summary (one extra model call, and one cache miss, each time).
+    # every request fails. Near the limit, the older part of the chat is
+    # replaced by a note in what is sent (the chat keeps every message).
     if window:
-        middleware.append(
-            SummarizationMiddleware(
-                model,
-                trigger=("tokens", int(window * _summarize_at(window))),
-                keep=("tokens", int(window * KEEP_AFTER_SUMMARY)),
-            )
-        )
+        middleware.append(compaction.CompactionMiddleware(window, backend=files_backend))
         # Old tool results go first, in what is sent only (the chat keeps
         # them): rarely, and in batches, so the cached prefix holds between.
         middleware.append(
@@ -1126,6 +1382,7 @@ def build_agent(
         )
     # Outside FolderMiddleware, so a retried request still names the folder.
     middleware.append(EmptyReplyMiddleware())
+    middleware.append(ToolJsonRetryMiddleware())
     middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))
     # Last, so the folder -- the only part that varies -- ends the system prompt.
     middleware.append(FolderMiddleware(folder))
@@ -1159,7 +1416,8 @@ def build_agent(
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
         system_prompt=system_prompt(
-            shell=permission_mode != "plan", network=shell_has_network(), sandboxed=sandbox.status().ok,
+            shell=permission_mode != "plan", network=shell_has_network(level), sandboxed=sandbox.status().ok,
+            limited=sandbox.prompt_note(level if sandbox.status().ok else "off"),
             # The connectors this chat is offered (plan mode: read-only ones).
             connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},
             builtin=builtin_servers,

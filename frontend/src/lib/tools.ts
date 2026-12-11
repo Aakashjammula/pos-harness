@@ -24,6 +24,10 @@ export interface SandboxInfo {
   reason: string;
   /** POS_REQUIRE_SANDBOX: unsandboxed commands are refused, not asked about. */
   required: boolean;
+  /** POS_SANDBOX: strict, local, packages, network or off. */
+  level?: string;
+  /** What commands can reach: "none", "only localhost", "full"… */
+  network?: string;
 }
 
 export async function fetchTools(): Promise<{
