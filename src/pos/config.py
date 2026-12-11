@@ -350,6 +350,87 @@ def model_error(spec: str) -> str | None:
     return f"Unknown provider '{provider}'."
 
 
+# Thinking-token budgets for the models that take a budget rather than an
+# effort word (Claude before 4.6, Gemini 2.5). Claude's minimum is 1024.
+_CLAUDE_BUDGETS = {"minimal": 1024, "low": 2048, "medium": 8192, "high": 16384, "xhigh": 32000, "max": 32000}
+_GEMINI_BUDGETS = {"minimal": 512, "low": 1024, "medium": 8192, "high": 24576}
+_CLAUDE_MAX_TOKENS = 64000
+_CLAUDE_VERSION = re.compile(r"claude-(opus|sonnet|haiku)-(\d+)(?:-(\d))?(?:-\d{8})?$")
+
+
+def _claude_thinking(name: str, level: str | None, max_tokens: int | None) -> dict[str, Any]:
+    """ChatAnthropic settings for a picker level ("off", "low".."max").
+
+    Three generations want three shapes (Anthropic's thinking docs):
+    4.6 and later think adaptively, steered by `output_config.effort`
+    (langchain's `reasoning_effort`); older models take a fixed
+    `budget_tokens`, below `max_tokens`; and Opus/Sonnet 5.5 and Fable can't
+    turn thinking off at all -- `{"type": "disabled"}` is a 400 there, so
+    "off" (or a title's "none") becomes their lowest effort instead.
+    Display is "omitted" by default from 4.7 on, which streams empty
+    thinking blocks; "summarized" gives the picker something to show.
+    """
+    level = (level or "").lower()
+    if not level:
+        return {}
+    match = _CLAUDE_VERSION.search(name)
+    always_on = "fable" in name or "mythos" in name
+    adaptive = always_on
+    summarized = always_on
+    if match:
+        family, version = match.group(1), (int(match.group(2)), int(match.group(3) or 0))
+        always_on = always_on or (family != "haiku" and version >= (5, 5))
+        adaptive = adaptive or version >= (4, 6)
+        summarized = summarized or version >= (4, 7)
+    if level in ("off", "none") and not always_on:
+        return {"thinking": {"type": "disabled"}}
+    if adaptive:
+        thinking: dict[str, Any] = {"type": "adaptive"}
+        if summarized:
+            thinking["display"] = "summarized"
+        settings: dict[str, Any] = (
+            {"reasoning_effort": "low"} if level in ("off", "none") else {"reasoning_effort": level, "thinking": thinking}
+        )
+        if max_tokens is None:
+            # langchain-anthropic sizes max_tokens from its own model list
+            # and falls back to 4096 for a model newer than it (Opus 5.5) --
+            # which the thinking alone can use up. Every 4.6+ model takes 64K.
+            settings["max_tokens"] = _CLAUDE_MAX_TOKENS
+        return settings
+    budget = _CLAUDE_BUDGETS.get(level, _CLAUDE_BUDGETS["medium"])
+    if max_tokens is None:
+        # The budget is spent out of max_tokens; leave room after it for
+        # the answer and tool calls.
+        return {"thinking": {"type": "enabled", "budget_tokens": budget}, "max_tokens": budget + 16384}
+    budget = min(budget, max_tokens - 1)
+    if budget < 1024:
+        return {}  # too small a reply to think in (a title)
+    return {"thinking": {"type": "enabled", "budget_tokens": budget}}
+
+
+def _gemini_thinking(name: str, level: str | None) -> dict[str, Any]:
+    """ChatGoogleGenerativeAI settings for a picker level.
+
+    Gemini 3 and later take a `thinking_level` word; 2.5 takes a
+    `thinking_budget` in tokens, 0 being off (except 2.5 Pro, which always
+    thinks: 128 is its least). `include_thoughts` sends the thought
+    summaries back, so the picker's level has something to show.
+    """
+    level = (level or "").lower()
+    if not level:
+        return {}
+    by_budget = re.search(r"gemini-(1|2)\.", name) is not None
+    if level in ("off", "none"):
+        if by_budget:
+            return {"thinking_budget": 128 if "pro" in name else 0}
+        # Gemini 3 can't stop thinking; "low" is the least every model takes.
+        return {"thinking_level": "low"}
+    if by_budget:
+        return {"thinking_budget": _GEMINI_BUDGETS.get(level, _GEMINI_BUDGETS["medium"]), "include_thoughts": True}
+    # The installed SDK knows minimal..high only (models._GEMINI_LEVELS).
+    return {"thinking_level": level if level in _GEMINI_BUDGETS else "high", "include_thoughts": True}
+
+
 def build_model(spec: str, **kwargs: Any) -> Any:
     """Builds a chat model for `spec`, routing LM Studio through its base URL.
 
@@ -366,7 +447,8 @@ def build_model(spec: str, **kwargs: Any) -> Any:
             LM Studio always goes through its Responses API (see
             lmstudio.py: it is the endpoint that reports cached tokens).
             `reasoning_effort` is kept: LM Studio honors it ("none" turns
-            thinking off).
+            thinking off). For Claude and Gemini it is translated into
+            their own settings (_claude_thinking, _gemini_thinking).
 
     Returns:
         A LangChain chat model, ready to `.invoke(...)`.
@@ -424,7 +506,7 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     if entry is not None and entry.protocol == "anthropic":
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        kwargs.pop("reasoning_effort", None)
+        kwargs.update(_claude_thinking(name, kwargs.pop("reasoning_effort", None), kwargs.get("max_tokens")))
         api_key = entry.resolved_api_key()
         if api_key:
             kwargs.setdefault("api_key", api_key)
@@ -435,7 +517,7 @@ def build_model(spec: str, **kwargs: Any) -> Any:
     if entry is not None and entry.protocol == "google_genai":
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        kwargs.pop("reasoning_effort", None)
+        kwargs.update(_gemini_thinking(name, kwargs.pop("reasoning_effort", None)))
         api_key = entry.resolved_api_key()
         if api_key:
             kwargs.setdefault("google_api_key", api_key)

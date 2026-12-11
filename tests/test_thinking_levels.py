@@ -193,3 +193,165 @@ def test_context_window_env_override(monkeypatch):
     finally:
         monkeypatch.delenv("POS_CONTEXT_WINDOW")
         importlib.reload(config)
+
+
+# --- Claude and Gemini: the level reaches the provider's own settings ------
+#
+# Both used to drop `reasoning_effort` in config.build_model, so whatever
+# the picker said, Claude never thought and Gemini kept its default. These
+# build the real LangChain models (offline: no request is sent) and read
+# back what the request would carry.
+
+
+@pytest.fixture
+def native_providers(tmp_path, monkeypatch):
+    from pos import providers
+
+    monkeypatch.setenv("POS_PROVIDERS_FILE", str(tmp_path / "providers.json"))
+    providers.upsert({"id": "anthropic", "name": "Anthropic", "protocol": "anthropic", "api_key": "test"})
+    providers.upsert({"id": "google_genai", "name": "Gemini", "protocol": "google_genai", "api_key": "test"})
+
+
+def _claude_payload(name: str, level: str | None, **kwargs) -> dict:
+    from langchain_core.messages import HumanMessage
+
+    extra = {"reasoning_effort": level} if level is not None else {}
+    model = config.build_model(f"anthropic:{name}", use_responses_api=True, output_version="responses/v1",
+                               **extra, **kwargs)
+    payload = model._get_request_payload([HumanMessage("hi")])
+    assert "reasoning_effort" not in payload and "effort" not in payload  # not Anthropic fields
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("name", "level", "thinking", "effort"),
+    [
+        # 4.7 and later: adaptive, depth from effort, a readable summary
+        ("claude-opus-4-7", "high", {"type": "adaptive", "display": "summarized"}, "high"),
+        ("claude-sonnet-5", "xhigh", {"type": "adaptive", "display": "summarized"}, "xhigh"),
+        ("claude-opus-5-5", "max", {"type": "adaptive", "display": "summarized"}, "max"),
+        # 4.6: adaptive too, its display already summarized by default
+        ("claude-sonnet-4-6", "low", {"type": "adaptive"}, "low"),
+        # off where the model can turn thinking off
+        ("claude-opus-5", "off", {"type": "disabled"}, None),
+        ("claude-haiku-5-5", "off", {"type": "disabled"}, None),
+        # ...and where it can't (a 400), its lowest effort instead
+        ("claude-opus-5-5", "off", None, "low"),
+        ("claude-fable-5-2", "none", None, "low"),
+        # before 4.6: a token budget
+        ("claude-haiku-4-5", "medium", {"type": "enabled", "budget_tokens": 8192}, None),
+        ("claude-opus-4-5-20251101", "high", {"type": "enabled", "budget_tokens": 16384}, None),
+    ],
+)
+def test_claude_gets_its_own_thinking_settings(native_providers, name, level, thinking, effort):
+    payload = _claude_payload(name, level)
+    assert payload.get("thinking") == thinking
+    assert (payload.get("output_config") or {}).get("effort") == effort
+
+
+def test_claude_budget_fits_under_max_tokens(native_providers):
+    payload = _claude_payload("claude-haiku-4-5", "high")
+    assert payload["thinking"]["budget_tokens"] < payload["max_tokens"]
+    # A caller's own limit wins; the budget shrinks under it...
+    payload = _claude_payload("claude-haiku-4-5", "high", max_tokens=4000)
+    assert payload["max_tokens"] == 4000 and payload["thinking"]["budget_tokens"] == 3999
+    # ...or thinking is left out when there's no room for the 1024 minimum.
+    assert "thinking" not in _claude_payload("claude-haiku-4-5", "high", max_tokens=30)
+
+
+def test_claude_thinking_gets_room_on_a_model_langchain_doesnt_know(native_providers):
+    """langchain-anthropic falls back to max_tokens=4096 for models newer
+    than its list (Opus 5.5), which thinking alone can use up."""
+    assert _claude_payload("claude-opus-5-5", "high")["max_tokens"] == 64000
+
+
+def test_claude_without_a_level_is_left_to_its_default(native_providers):
+    payload = _claude_payload("claude-opus-4-7", None)
+    assert "thinking" not in payload and "output_config" not in payload
+
+
+def test_title_call_turns_claude_thinking_off(native_providers):
+    """titles.py asks for "none" with max_tokens=30."""
+    payload = _claude_payload("claude-sonnet-4-6", "none", max_tokens=30)
+    assert payload["thinking"] == {"type": "disabled"}
+    assert payload["max_tokens"] == 30
+
+
+def _gemini_thinking(name: str, level: str | None) -> dict:
+    extra = {"reasoning_effort": level} if level is not None else {}
+    model = config.build_model(f"google_genai:{name}", use_responses_api=True, output_version="responses/v1", **extra)
+    built = model._build_thinking_config()
+    return built.model_dump(exclude_none=True) if built is not None else {}
+
+
+@pytest.mark.parametrize(
+    ("name", "level", "expected"),
+    [
+        # Gemini 3+: a thinking level, and the thoughts sent back
+        ("gemini-3.1-pro-preview", "high", {"thinking_level": "HIGH", "include_thoughts": True}),
+        ("gemini-3-flash-preview", "minimal", {"thinking_level": "MINIMAL", "include_thoughts": True}),
+        # 2.5: a token budget, 0 being off -- except Pro, which can't stop
+        ("gemini-2.5-flash", "off", {"thinking_budget": 0}),
+        ("gemini-2.5-pro", "none", {"thinking_budget": 128}),
+        ("gemini-2.5-flash", "high", {"thinking_budget": 24576, "include_thoughts": True}),
+        ("gemini-3.1-pro-preview", None, {}),
+    ],
+)
+def test_gemini_gets_its_own_thinking_settings(native_providers, name, level, expected):
+    got = _gemini_thinking(name, level)
+    if "thinking_level" in got:
+        got["thinking_level"] = str(getattr(got["thinking_level"], "value", got["thinking_level"])).upper()
+    assert got == expected
+
+
+@pytest.fixture
+def native_catalogue(monkeypatch: pytest.MonkeyPatch, native_providers):
+    def opts(*options):
+        return {"reasoning": True, "reasoning_options": list(options), "limit": {}, "cost": {}}
+
+    effort = lambda *v: {"type": "effort", "values": list(v)}  # noqa: E731
+    data = {
+        "anthropic": {"models": {
+            "claude-opus-5": opts({"type": "toggle"}, effort("low", "medium", "high", "xhigh", "max")),
+            "claude-opus-5-5": opts(effort("low", "medium", "high", "xhigh", "max")),
+            "claude-haiku-4-5": opts({"type": "toggle"}, {"type": "budget_tokens", "min": 1024}),
+        }},
+        "google": {"models": {
+            "gemini-4-neon": opts(effort("low", "medium", "high", "xhigh")),
+            "gemini-2.5-flash": opts({"type": "toggle"}, {"type": "budget_tokens", "min": 0, "max": 24576}),
+            "gemini-2.5-pro": opts({"type": "budget_tokens", "min": 128, "max": 32768}),
+        }},
+    }
+    monkeypatch.setattr(models_mod, "catalogue", lambda **k: data)
+
+
+@pytest.mark.parametrize(
+    ("provider", "name", "levels", "default"),
+    [
+        ("anthropic", "claude-opus-5", ("off", "low", "medium", "high", "xhigh", "max"), "medium"),
+        ("anthropic", "claude-opus-5-5", ("low", "medium", "high", "xhigh", "max"), "medium"),  # can't turn off
+        ("anthropic", "claude-haiku-4-5", ("off", "low", "medium", "high"), "off"),  # budget only
+        ("google_genai", "gemini-4-neon", ("low", "medium", "high"), "medium"),  # no xhigh in this SDK
+        ("google_genai", "gemini-2.5-flash", ("off", "low", "medium", "high"), "medium"),
+        ("google_genai", "gemini-2.5-pro", ("low", "medium", "high"), "medium"),
+    ],
+)
+def test_claude_and_gemini_picker_levels(native_catalogue, provider, name, levels, default):
+    info = models_mod.lookup(provider, name)
+    assert info.thinking == levels
+    assert info.thinking_default == default
+
+
+def test_lmstudio_effort_levels_pass_through():
+    """gpt-oss in LM Studio lists low/medium/high: sent as they are."""
+    info = models_mod.ModelInfo(name="openai/gpt-oss-20b", thinking=("low", "medium", "high"))
+    assert models_mod.effort_to_send("lmstudio", info, "high") == "high"
+
+
+def test_cloud_openai_compatible_sends_only_listed_levels():
+    """OpenRouter, Groq, xAI... get `reasoning_effort` only when models.dev
+    lists that level for the model -- never a word the provider would 400 on."""
+    info = models_mod.ModelInfo(name="x-ai/grok-4.7", thinking=("low", "medium", "high", "xhigh"))
+    assert models_mod.effort_to_send("openrouter", info, "xhigh") == "xhigh"
+    assert models_mod.effort_to_send("openrouter", info, "off") is None
+    assert models_mod.effort_to_send("openrouter", models_mod.ModelInfo(name="m"), "high") is None
