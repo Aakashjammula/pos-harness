@@ -29,10 +29,16 @@ SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"}
 # Files whose exact name says they hold credentials.
 SECRET_FILE_NAMES = frozenset({
     ".netrc", ".pgpass", "credentials.json", ".git-credentials", ".npmrc", ".pypirc", ".dockercfg",
+    "providers.json",
 })
 # Files that are secret only at this place in a path (parts, in order).
-SECRET_TAILS = (("gh", "hosts.yml"), ("cargo", "credentials.toml"), (".cargo", "credentials.toml"),
-                (".cargo", "credentials"))
+SECRET_TAILS = (
+    ("gh", "hosts.yml"),
+    ("cargo", "credentials.toml"),
+    (".cargo", "credentials.toml"),
+    (".cargo", "credentials"),
+    (".config", "pos", "providers.json"),
+)
 
 
 def is_secret_name(name: str) -> bool:
@@ -122,11 +128,20 @@ def _in_data_dir(root: str | None, path: str) -> bool:
     if not root:
         return False
     try:
-        real = (Path(root) / path.strip().lstrip("/")).resolve()
+        root_real = Path(root).resolve()
+        real = (root_real / path.strip().lstrip("/")).resolve()
         data = Path(db.DB_DIR).resolve()
     except (OSError, RuntimeError):
         return False
-    return real == data or data in real.parents
+    if not (real == data or data in real.parents):
+        return False
+    # Chat-mode scratch folders live under DB_DIR/chats/<id>: allow the agent
+    # to work inside its own scratch folder while keeping the rest of DB_DIR
+    # (mcp.json, checkpoint.db, api-token, other chats) off limits.
+    chats_dir = (data / "chats").resolve()
+    if root_real.parent == chats_dir and (real == root_real or root_real in real.parents):
+        return False
+    return True
 
 
 def _check(request: Any, root: str | None = None) -> ToolMessage | None:
@@ -165,7 +180,7 @@ def _filter_grep(result: Any, root: str | None = None) -> Any:
                 kept.append(line)
             continue
         source = line.split(":", 1)[0]
-        hiding = is_secret_path(source) or _resolves_to_secret(root, source)
+        hiding = is_secret_path(source) or _resolves_to_secret(root, source) or _in_data_dir(root, source)
         if not hiding:
             kept.append(line)
     return result.model_copy(update={"content": "\n".join(kept)})

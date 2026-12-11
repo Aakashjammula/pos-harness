@@ -15,20 +15,43 @@ model that isn't listed simply has no metadata rather than wrong metadata.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import logging
+import os
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from pos import config, db
+from pos import config, providers, db
 
 logger = logging.getLogger(__name__)
 
 API_URL = "https://models.dev/api.json"
 CACHE_PATH = db.DB_DIR / "models.json"
 CACHE_TTL_SECONDS = 24 * 60 * 60
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_MAX_CATALOGUE_BYTES = 10 * 1024 * 1024
+# A copy shipped with pos, for when models.dev can't be reached and nothing
+# is cached yet -- a network that blocks it, or a fresh Docker volume.
+# Without it every model is "unknown": $0 and no context window. Only the
+# providers and fields pos reads; refresh with `python -m pos.models snapshot`.
+SNAPSHOT_PATH = Path(__file__).with_name("models_snapshot.json")
+_SNAPSHOT_PROVIDERS = ("azure", "openai")
+_SNAPSHOT_FIELDS = ("limit", "cost", "reasoning", "reasoning_options", "modalities")
+# How long to wait for models.dev, and how long to leave it alone after it
+# couldn't be reached. Every chat turn looks a model up several times, so
+# without the pause an unreachable models.dev (a firewall, no network)
+# cost a full timeout on each lookup -- a minute for a one-word reply.
+FETCH_TIMEOUT_SECONDS = 5
+RETRY_AFTER_SECONDS = 10 * 60
+
+# time.monotonic() before which models.dev is not tried again.
+_retry_after = 0.0
 
 # models.dev keys Azure models under "azure", but init_chat_model wants
 # "azure_openai". Anthropic and the rest are listed under their own names.
@@ -119,49 +142,258 @@ def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | 
     return level
 
 
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def _api_url() -> str:
+    """Where to download the catalogue: POS_MODELS_URL, else models.dev."""
+    return _env("POS_MODELS_URL") or API_URL
+
+
+def _host() -> str:
+    url = _api_url()
+    return urllib.parse.urlsplit(url).hostname or url
+
+
+def _offline() -> bool:
+    """POS_MODELS_OFFLINE=1: never download; the cached copy, then the built-in one."""
+    return _env("POS_MODELS_OFFLINE").lower() in ("1", "true", "yes")
+
+
 def _fetch() -> dict[str, Any] | None:
     """Downloads the catalogue, or returns None if it can't be reached."""
     # models.dev answers 403 to urllib's default User-Agent, so send a real
     # one naming this app.
-    request = urllib.request.Request(API_URL, headers={"User-Agent": "pos-harness"})
+    url = _api_url()
+    request = urllib.request.Request(url, headers={"User-Agent": "pos-harness"})
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
-            return json.loads(response.read())
+        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
+            data = json.loads(response.read(_MAX_CATALOGUE_BYTES))
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
-        logger.warning("could not reach models.dev (%s); using the cached copy", e)
+        logger.warning("could not reach %s (%s)", url, e)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _model_count(data: dict[str, Any]) -> int:
+    """How many models the providers pos reads have, together."""
+    total = 0
+    for provider in _SNAPSHOT_PROVIDERS:
+        entry = data.get(provider)
+        models = entry.get("models") if isinstance(entry, dict) else None
+        total += len(models) if isinstance(models, dict) else 0
+    return total
+
+
+# A download with fewer models than this is not the catalogue -- an error
+# page that happens to be JSON, a proxy's stub, a truncated file...
+MIN_MODELS = 20
+# ...nor one with under this share of the built-in copy's models.
+MIN_SHARE_OF_SNAPSHOT = 0.5
+
+
+def problem_with(data: Any) -> str | None:
+    """Why `data` can't be used as the catalogue, or None when it can.
+
+    A bad download that was kept would price everything at "unknown" for a
+    day; checked first, it is dropped and the last good copy stays in use.
+    """
+    if not isinstance(data, dict):
+        return "not a JSON object"
+    for provider in _SNAPSHOT_PROVIDERS:
+        entry = data.get(provider)
+        if not isinstance(entry, dict) or not isinstance(entry.get("models"), dict):
+            return f"no {provider!r} provider"
+    count = _model_count(data)
+    if count < MIN_MODELS:
+        return f"only {count} models"
+    reference = _model_count(snapshot())
+    if reference and count < reference * MIN_SHARE_OF_SNAPSHOT:
+        return f"only {count} models, the built-in list has {reference}"
+    return None
+
+
+def _iso_day(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=UTC).strftime("%Y-%m-%d")
+
+
+# Which copy of the catalogue the last `catalogue()` call answered from (see
+# `source`), and that copy's date.
+_source: dict[str, Any] = {"source": "none", "updated": None, "reason": None}
+# The parsed cache file and its mtime: it is several MB, and every lookup
+# used to parse it again.
+_cache_memo: tuple[float, dict[str, Any] | None] | None = None
+# The last fallback warned about, so it is logged once rather than per lookup.
+_warned: str | None = None
+
+
+def _set_source(source: str, updated: str | None, reason: str | None = None) -> None:
+    global _warned
+    _source.update(source=source, updated=updated, reason=reason)
+    if reason and _warned != f"{source}:{reason}":
+        _warned = f"{source}:{reason}"
+        what = {
+            "cache": f"the copy downloaded on {updated}",
+            "snapshot": f"the built-in price list from {updated}",
+            "none": "nothing: every price is unknown",
+        }[source]
+        logger.warning("model prices: %s; using %s", reason, what)
+
+
+def _read_cache() -> dict[str, Any] | None:
+    """The last good download, or None."""
+    global _cache_memo
+    try:
+        mtime = CACHE_PATH.stat().st_mtime
+    except OSError:
+        return None
+    if _cache_memo is not None and _cache_memo[0] == mtime:
+        return _cache_memo[1]
+    try:
+        data = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    if data is not None and problem_with(data):
+        data = None  # written by an older pos, which didn't check
+    _cache_memo = (mtime, data)
+    return data
+
+
+def _cache_day() -> str | None:
+    try:
+        return _iso_day(CACHE_PATH.stat().st_mtime)
+    except OSError:
         return None
 
 
+def _fallback(cached: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+    """The last good download if there is one, else the built-in copy."""
+    if cached:
+        _set_source("cache", _cache_day(), reason)
+        return cached
+    built_in = snapshot()
+    if built_in:
+        _set_source("snapshot", (built_in.get("_meta") or {}).get("generated"), reason)
+        return built_in
+    _set_source("none", None, reason)
+    return {}
+
+
+def _from_file(path: str) -> dict[str, Any] | None:
+    """POS_MODELS_FILE: a catalogue of the user's own, in models.dev's shape."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.warning("POS_MODELS_FILE %s can't be read (%s)", path, e)
+        return None
+    if not isinstance(data, dict) or not any(isinstance(v, dict) and "models" in v for v in data.values()):
+        logger.warning("POS_MODELS_FILE %s has no providers in models.dev's shape", path)
+        return None
+    _set_source("file", _iso_day(Path(path).stat().st_mtime))
+    return data
+
+
 def catalogue(*, refresh: bool = False) -> dict[str, Any]:
-    """The models.dev catalogue, from disk when it's fresh enough.
+    """The model catalogue: where prices and context windows come from.
+
+    In order: POS_MODELS_FILE when set; else a download from models.dev
+    (or POS_MODELS_URL), kept on disk for a day; else the last good
+    download; else the copy shipped with pos. A download is checked before
+    it replaces the cached one (see `problem_with`); POS_MODELS_OFFLINE=1
+    skips downloading. `source()` says which copy answered.
 
     Args:
         refresh: Ignore the cache's age and fetch again.
 
     Returns:
-        The catalogue, or `{}` when there is neither a usable cache nor a
-        reachable network -- callers treat that as "no metadata".
+        The catalogue, or `{}` when there is none at all -- callers treat
+        that as "no metadata".
     """
-    cached: dict[str, Any] | None = None
-    if CACHE_PATH.is_file():
-        age = time.time() - CACHE_PATH.stat().st_mtime
-        try:
-            cached = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            cached = None
-        if cached and not refresh and age < CACHE_TTL_SECONDS:
-            return cached
+    if path := _env("POS_MODELS_FILE"):
+        data = _from_file(path)
+        if data is not None:
+            return data
+        return _fallback(_read_cache(), f"POS_MODELS_FILE {path} can't be used")
 
+    cached = _read_cache()
+    if cached and not refresh and time.time() - CACHE_PATH.stat().st_mtime < CACHE_TTL_SECONDS:
+        _set_source("download", _cache_day())
+        return cached
+    if _offline():
+        return _fallback(cached, "POS_MODELS_OFFLINE is set")
+
+    global _retry_after
+    if not refresh and time.monotonic() < _retry_after:
+        return _fallback(cached, _source.get("reason") or f"{_host()} unreachable")
     fresh = _fetch()
     if fresh is None:
-        return cached or {}
+        _retry_after = time.monotonic() + RETRY_AFTER_SECONDS
+        return _fallback(cached, f"{_host()} unreachable")
+    if problem := problem_with(fresh):
+        # Not tried again at once either: it is a 7 MB download.
+        _retry_after = time.monotonic() + RETRY_AFTER_SECONDS
+        return _fallback(cached, f"the download from {_host()} was rejected ({problem})")
+    _retry_after = 0.0
 
     try:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
         CACHE_PATH.write_text(json.dumps(fresh), encoding="utf-8")
     except OSError as e:
         logger.warning("could not cache the model catalogue: %s", e)
+    _set_source("download", _iso_day(time.time()))
     return fresh
+
+
+def source() -> dict[str, Any]:
+    """Where prices come from right now, for the usage page.
+
+    Returns:
+        `source`: "download" (models.dev or POS_MODELS_URL, within the last
+        day), "cache" (an older download), "snapshot" (the list shipped with
+        pos), "file" (POS_MODELS_FILE) or "none"; `updated`, that copy's
+        date (YYYY-MM-DD); `reason`, why it isn't a fresh download, when it
+        isn't; and `summary`, one line saying all of that.
+    """
+    catalogue()
+    src, updated, reason = _source["source"], _source["updated"], _source["reason"]
+    summary = {
+        "download": f"{_host()}, updated {updated}",
+        "cache": f"{_host()}, downloaded {updated}",
+        "snapshot": f"built-in list from {updated or 'an unknown date'}",
+        "file": f"{_env('POS_MODELS_FILE')}, updated {updated}",
+        "none": "none found",
+    }[src]
+    if reason:
+        summary += f" -- {reason}"
+    return {"source": src, "updated": updated, "reason": reason, "summary": summary}
+
+
+_snapshot: dict[str, Any] | None = None
+
+
+def snapshot() -> dict[str, Any]:
+    """The catalogue copy shipped with pos (see SNAPSHOT_PATH); `{}` if missing."""
+    global _snapshot
+    if _snapshot is None:
+        try:
+            _snapshot = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            logger.warning("no built-in model catalogue (%s)", e)
+            _snapshot = {}
+    return _snapshot
+
+
+def slim(data: dict[str, Any]) -> dict[str, Any]:
+    """The part of a catalogue pos reads: its providers, and per model the
+    fields `lookup` uses. 7 MB becomes a few hundred KB."""
+    out: dict[str, Any] = {"_meta": {"generated": _iso_day(time.time())}}
+    for provider in _SNAPSHOT_PROVIDERS:
+        models = (data.get(provider) or {}).get("models") or {}
+        out[provider] = {"models": {
+            name: {k: entry[k] for k in _SNAPSHOT_FIELDS if k in entry} for name, entry in sorted(models.items())
+        }}
+    return out
 
 
 def _candidates(name: str):
@@ -186,10 +418,14 @@ def _rates(cost: dict[str, Any] | None) -> Rates | None:
     """Builds a Rates from one of models.dev's cost objects."""
     if not cost:
         return None
+    rate = float(cost.get("input") or 0.0)
+    # No cache price listed means none is known, not that cached tokens are
+    # free: they are billed as ordinary input until a price says otherwise.
+    # (OpenAI, for one, charges nothing extra to write the cache.)
     return Rates(
-        input=float(cost.get("input") or 0.0),
-        cached=float(cost.get("cache_read") or 0.0),
-        cache_write=float(cost.get("cache_write") or 0.0),
+        input=rate,
+        cached=float(cost["cache_read"]) if cost.get("cache_read") is not None else rate,
+        cache_write=float(cost["cache_write"]) if cost.get("cache_write") is not None else rate,
         output=float(cost.get("output") or 0.0),
     )
 
@@ -201,7 +437,8 @@ def lookup(provider: str, name: str) -> ModelInfo:
         provider: "openai", "azure_openai", or any other models.dev
             provider key.
         name: The model name, or on Azure the deployment name -- which only
-            matches if whoever created it used the model's own name.
+            matches if whoever created it used the model's own name, or
+            .env maps it to one (`prod-chat=gpt-5`, see config.catalogue_name).
 
     Returns:
         A ModelInfo. Its fields are None when the model isn't listed; the
@@ -209,13 +446,16 @@ def lookup(provider: str, name: str) -> ModelInfo:
     """
     if provider == "lmstudio":
         return lmstudio_info(name)
+    prov = providers.get(provider)
+    if prov is not None and prov.protocol == "openai_compatible" and prov.local:
+        return local_openai_info(prov, name)
 
     data = catalogue()
     key = _PROVIDER_ALIASES.get(provider, provider)
     models = (data.get(key) or {}).get("models") or {}
 
     entry = None
-    for candidate in _candidates(name):
+    for candidate in _candidates(config.catalogue_name(provider, name)):
         if candidate in models:
             entry = models[candidate]
             break
@@ -251,7 +491,7 @@ def lookup(provider: str, name: str) -> ModelInfo:
 
 
 OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
-_openai_cache: tuple[float, list[str], str | None] | None = None
+_openai_cache: dict[str, tuple[float, list[str], str | None]] = {}
 
 
 def openai_models(api_key: str) -> tuple[list[str], str | None]:
@@ -272,9 +512,10 @@ def openai_models(api_key: str) -> tuple[list[str], str | None]:
     Returns:
         Sorted model ids, and a message if the call failed.
     """
-    global _openai_cache
-    if _openai_cache and time.time() - _openai_cache[0] < CACHE_TTL_SECONDS:
-        return _openai_cache[1], _openai_cache[2]
+    key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+    cached = _openai_cache.get(key_hash)
+    if cached and time.time() - cached[0] < CACHE_TTL_SECONDS:
+        return cached[1], cached[2]
 
     request = urllib.request.Request(
         OPENAI_MODELS_URL,
@@ -282,56 +523,91 @@ def openai_models(api_key: str) -> tuple[list[str], str | None]:
     )
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            payload = json.loads(response.read())
+            payload = json.loads(response.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         message = (
             "OpenAI rejected the API key. Check OPENAI_API_KEY in .env."
             if e.code in (401, 403)
             else f"Could not list OpenAI models (HTTP {e.code})."
         )
-        _openai_cache = (time.time(), [], message)
+        _openai_cache[key_hash] = (time.time(), [], message)
         return [], message
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         message = f"Could not reach OpenAI to list models ({e})."
-        _openai_cache = (time.time(), [], message)
+        _openai_cache[key_hash] = (time.time(), [], message)
         return [], message
 
     known = (catalogue().get("openai") or {}).get("models") or {}
     ids = sorted(m["id"] for m in payload.get("data", []) if m.get("id") in known)
-    _openai_cache = (time.time(), ids, None)
+    _openai_cache[key_hash] = (time.time(), ids, None)
     return ids, None
+
+
+def _lmstudio_base_url() -> str:
+    """Base URL for LM Studio: `providers.json` when customized, else `config.LMSTUDIO_BASE_URL`."""
+    saved = providers.saved_entry("lmstudio")
+    entry = providers.get("lmstudio")
+    if saved and saved.get("base_url") and entry is not None:
+        return entry.resolved_base_url()
+    if config.LMSTUDIO_BASE_URL:
+        return config.LMSTUDIO_BASE_URL
+    return entry.resolved_base_url() if entry is not None else ""
 
 
 def _lmstudio_headers() -> dict[str, str]:
     """Headers for LM Studio's REST calls, with its API token if one is set."""
     headers = {"User-Agent": "pos-harness"}
-    if config.LMSTUDIO_API_KEY:
-        headers["Authorization"] = f"Bearer {config.LMSTUDIO_API_KEY}"
+    saved = providers.saved_entry("lmstudio")
+    entry = providers.get("lmstudio")
+    if saved and "api_key" in saved and entry is not None:
+        key = entry.resolved_api_key()
+    else:
+        key = config.LMSTUDIO_API_KEY or (entry.resolved_api_key() if entry is not None else "")
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     return headers
 
 
-def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
-    """The models an LM Studio server currently has loaded.
+_LOCAL_FALLBACKS = ("http://127.0.0.1:1234/v1", "http://127.0.0.1:8080/v1")
 
-    Unlike OpenAI's, these ids won't be in models.dev's catalogue -- they're
-    whatever the user downloaded -- so nothing is filtered out. Not cached:
-    LM Studio's loaded set changes as the user swaps models, and the call is
-    a local, near-instant one anyway.
 
-    Args:
-        base_url: LM Studio's OpenAI-compatible base URL, e.g.
-            "http://localhost:1234/v1".
+def _lmstudio_models_once(base_url: str) -> tuple[list[str], str | None, bool]:
+    """Queries one local OpenAI-compatible server.
 
-    Returns:
-        Sorted model ids, and a message if the call failed.
+    Returns (ids, error, reachable_or_loading).
     """
+    # The native API says which models are loaded and what type each is; the
+    # OpenAI-compatible list (the fallback) says neither.
+    host = base_url.rstrip("/").removesuffix("/v1")
+    try:
+        native = _lmstudio_get(host, "/api/v0/models").get("data") or []
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        native = []
+    if native:
+        chat = [m for m in native if m.get("id") and m.get("type") != "embeddings"]
+        loaded = sorted(m["id"] for m in chat if m.get("state") == "loaded")
+        return loaded + sorted(m["id"] for m in chat if m.get("state") != "loaded"), None, True
     request = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_lmstudio_headers())
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            payload = json.loads(response.read())
+            payload = json.loads(response.read(_MAX_RESPONSE_BYTES))
+    except urllib.error.HTTPError as e:
+        if e.code == 503:
+            return (
+                [],
+                f"Local server at {base_url} is still loading the model (HTTP 503). Refresh in a few seconds.",
+                True,
+            )
+        return [], f"Could not reach LM Studio at {base_url} ({e}).", False
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
-        return [], f"Could not reach LM Studio at {base_url} ({e})."
-    return sorted(m["id"] for m in payload.get("data", [])), None
+        return [], f"Could not reach LM Studio at {base_url} ({e}).", False
+    return sorted(m["id"] for m in payload.get("data", [])), None, True
+
+
+def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
+    """The models an LM Studio server currently has loaded."""
+    ids, error, _ = _lmstudio_models_once(base_url)
+    return ids, error
 
 
 # A local model costs nothing per token. Real zeros, not _UNKNOWN's
@@ -339,10 +615,26 @@ def lmstudio_models(base_url: str) -> tuple[list[str], str | None]:
 _FREE = Rates(input=0.0, cached=0.0, cache_write=0.0, output=0.0)
 
 
+# Endpoints a server answered 404 for, by (host, path), with when. Other
+# OpenAI-compatible servers (llama.cpp's llama-server) have no LM Studio
+# API, and asking on every turn filled their log with 404s. Forgotten after
+# a while, in case LM Studio is started on that port instead.
+_MISSING: dict[tuple[str, str], float] = {}
+MISSING_TTL_SECONDS = 10 * 60
+
+
 def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+    key = (host, path)
+    if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
+        raise urllib.error.HTTPError(f"{host}{path}", 404, "Not Found (remembered)", {}, None)  # type: ignore[arg-type]
     request = urllib.request.Request(f"{host}{path}", headers=_lmstudio_headers())
-    with urllib.request.urlopen(request, timeout=5) as response:
-        return json.loads(response.read())
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.loads(response.read(_MAX_RESPONSE_BYTES))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            _MISSING[key] = time.time()
+        raise
 
 
 def lmstudio_info(name: str) -> ModelInfo:
@@ -367,10 +659,11 @@ def lmstudio_info(name: str) -> ModelInfo:
         is unreachable or doesn't know the model.
     """
     info = ModelInfo(name=name, short=_FREE, long=_FREE)
-    if not config.LMSTUDIO_BASE_URL:
+    base_url = _lmstudio_base_url()
+    if not base_url:
         return info
     # base_url ends in /v1; the native API lives at the same host.
-    host = config.LMSTUDIO_BASE_URL.rstrip("/").removesuffix("/v1")
+    host = base_url.rstrip("/").removesuffix("/v1")
     try:
         payload = _lmstudio_get(host, "/api/v1/models")
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
@@ -392,6 +685,12 @@ def lmstudio_info(name: str) -> ModelInfo:
 
     try:
         payload = _lmstudio_get(host, "/api/v0/models")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            logger.warning("Could not ask LM Studio about %s: %s", name, e)
+            return info
+        # Not LM Studio: perhaps llama.cpp's llama-server.
+        return _llama_server_info(host, info)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as e:
         logger.warning("Could not ask LM Studio about %s: %s", name, e)
         return info
@@ -402,3 +701,170 @@ def lmstudio_info(name: str) -> ModelInfo:
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),
     )
+
+
+def _auth_headers(api_key: str) -> dict[str, str]:
+    headers = {"User-Agent": "pos-harness"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def provider_models(entry: providers.ProviderConfig, timeout: float | None = None) -> tuple[list[str], str | None, str]:
+    """Lists models for one provider.
+
+    Returns `(model_ids, error_message, status)` where `status` is one of:
+    `"online"`, `"loading"`, `"offline"`, `"unconfigured"`, `"error"`.
+    """
+    if not entry.is_configured():
+        return [], None, "unconfigured"
+
+    if entry.protocol == "azure_openai":
+        return list(entry.models), None, "online"
+
+    if entry.protocol == "openai":
+        ids, err = openai_models(entry.resolved_api_key())
+        merged = list(ids)
+        for m in entry.models:
+            if m not in merged:
+                merged.append(m)
+        if err and not merged:
+            return [], err, "error"
+        return merged, err, "online"
+
+    # openai_compatible (LM Studio, llama.cpp, Ollama, OpenRouter, custom...)
+    base_url = entry.resolved_base_url()
+    api_key = entry.resolved_api_key()
+    req_timeout = timeout if timeout is not None else (0.6 if entry.local else 5.0)
+    headers = _auth_headers(api_key)
+
+    if entry.id == "lmstudio":
+        ids, err = lmstudio_models(base_url)
+        if ids:
+            merged = list(ids)
+            for m in entry.models:
+                if m not in merged:
+                    merged.append(m)
+            return merged, None, "online"
+        if err and "503" in err:
+            return [], err, "loading"
+        return [], f"{entry.name} ({base_url}) isn't running.", "offline"
+
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+            payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
+    except urllib.error.HTTPError as e:
+        if e.code == 503:
+            return [], f"{entry.name} ({base_url}) is still loading the model (HTTP 503).", "loading"
+        return [], f"{entry.name} ({base_url}) returned HTTP {e.code}.", "error"
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        if entry.models and not entry.local:
+            return list(entry.models), None, "online"
+        return [], f"{entry.name} ({base_url}) isn't running.", "offline"
+
+    ids = sorted(m["id"] for m in payload.get("data", []) if isinstance(m, dict) and m.get("id"))
+    for m in entry.models:
+        if m not in ids:
+            ids.append(m)
+    return ids, None, "online"
+
+
+def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
+    """Reads context length and vision support from a local OpenAI-compatible `/v1/models` response.
+
+    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`, and `/props`)
+    as well as generic local servers that expose `context_length` / `max_context_length`.
+    """
+    info = ModelInfo(name=name, short=_FREE, long=_FREE)
+    base_url = entry.resolved_base_url()
+    if not base_url:
+        return info
+    host = base_url.rstrip("/").removesuffix("/v1")
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_auth_headers(entry.resolved_api_key()))
+    payload: dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        payload = {}
+
+    item = next((m for m in payload.get("data", []) if isinstance(m, dict) and m.get("id") == name), None)
+    ctx = None
+    if item is not None:
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
+        ctx = meta.get("n_ctx") or item.get("context_length") or item.get("max_context_length")
+        modalities = arch.get("input_modalities") or []
+        info = dataclasses.replace(
+            info,
+            context_window=int(ctx) if ctx else None,
+            vision="image" in modalities,
+        )
+    if not ctx or entry.id == "llamacpp":
+        llama = _llama_server_info(host, info)
+        info = dataclasses.replace(
+            info,
+            context_window=llama.context_window or info.context_window,
+            vision=info.vision or llama.vision,
+            reasoning=info.reasoning or llama.reasoning,
+        )
+    return info
+
+
+def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
+    """What llama.cpp's llama-server says about the model it serves.
+
+    It speaks the same OpenAI API as LM Studio but has neither of its model
+    lists. `/props` gives the context it was started with (`-c`) and whether
+    a vision projector is loaded; failing that, `/v1/models` has the
+    model's trained context (`meta.n_ctx_train`). Without a window pos
+    never summarizes, never clears old tool results, and a long chat
+    overflows the server.
+    """
+    try:
+        props = _lmstudio_get(host, "/props")
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        props = {}
+    settings = props.get("default_generation_settings") or {}
+    window = settings.get("n_ctx") or props.get("n_ctx")
+    if not window:
+        try:
+            listed = _lmstudio_get(host, "/v1/models").get("data") or []
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+            listed = []
+        entry = next((m for m in listed if m.get("id") == info.name), listed[0] if len(listed) == 1 else None)
+        window = ((entry or {}).get("meta") or {}).get("n_ctx_train")
+    if not props and not window:
+        if (host, "/props") not in _MISSING_LOGGED:
+            _MISSING_LOGGED.add((host, "/props"))
+            logger.warning("%s has no LM Studio or llama-server API: %s's context window is unknown "
+                           "(set POS_CONTEXT_WINDOW).", host, info.name)
+        return info
+    template = str(props.get("chat_template") or "")
+    return dataclasses.replace(
+        info,
+        context_window=int(window) if window else None,
+        reasoning=info.reasoning or "<think>" in template or "enable_thinking" in template,
+        vision=bool((props.get("modalities") or {}).get("vision")),
+    )
+
+
+_MISSING_LOGGED: set[tuple[str, str]] = set()
+
+
+if __name__ == "__main__":
+    # `python -m pos.models snapshot`: rewrites the shipped copy from
+    # models.dev, or from the cached download when it can't be reached.
+    import sys
+
+    if sys.argv[1:] != ["snapshot"]:
+        sys.exit("usage: python -m pos.models snapshot")
+    fetched = _fetch()
+    if fetched is not None and (problem := problem_with(fetched)):
+        sys.exit(f"The download looks wrong ({problem}); the snapshot was left alone.")
+    data = fetched or _read_cache()
+    if not data:
+        sys.exit("models.dev can't be reached and nothing is cached.")
+    SNAPSHOT_PATH.write_text(json.dumps(slim(data), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"wrote {SNAPSHOT_PATH} ({SNAPSHOT_PATH.stat().st_size // 1024} KB)")

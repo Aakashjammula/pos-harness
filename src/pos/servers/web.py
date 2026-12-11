@@ -9,6 +9,7 @@ Tool names and arguments match the npm servers they replace
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import sys
@@ -127,6 +128,21 @@ def _blocked(url: str) -> str | None:
     return None
 
 
+def _private(url: str) -> bool:
+    """Whether `url` names this machine or the local network: loopback,
+    private and link-local addresses, `localhost`, `.local`/`.internal`
+    names and single-label intranet hosts. Such a URL means nothing to a
+    remote service, and sending it there would leak it."""
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+    return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+
+
 async def read_url(url: str, start_char: int = 0, max_length: int = MAX_CHARS) -> str:
     """A page's text, or a one-line error."""
     # The model may ask for more, but gets no more than MAX_CHARS per call.
@@ -231,9 +247,18 @@ def tavily_server() -> FastMCP:
 
     @server.tool()
     async def tavily_extract(urls: list[str], extract_depth: str = "basic") -> str:
-        """Read the text of one or more web pages."""
-        refused = [f"{u}: {why}" for u in urls if (why := _blocked(u))]
-        urls = [u for u in urls if not _blocked(u)]
+        """Read the text of one or more public web pages (not local or private addresses)."""
+
+        def why(u: str) -> str | None:
+            # Tavily fetches from its own servers: a local address is sent to
+            # them for nothing (they can't reach it) and leaks it.
+            if _private(u):
+                return ("a local or private address, which Tavily (a remote service) can't reach; "
+                        "it was not sent. Open it with the browser tool instead")
+            return _blocked(u)
+
+        refused = [f"{u}: {reason}" for u in urls if (reason := why(u))]
+        urls = [u for u in urls if not why(u)]
         parts = [f"Error: {r}." for r in refused]
         if urls:
             data = await call("extract", {"urls": urls, "extract_depth": extract_depth})

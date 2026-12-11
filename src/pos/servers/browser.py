@@ -62,7 +62,7 @@ _SNAPSHOT_JS = r"""
     const s = getComputedStyle(el);
     return s.visibility !== 'hidden' && s.display !== 'none';
   };
-  const role = el => el.getAttribute('role') || ({A: 'link', BUTTON: 'button', SELECT: 'combobox',
+  const role = el => el.getAttribute('role') || ({A: 'link', BUTTON: 'button', SELECT: 'select',
     TEXTAREA: 'textbox', SUMMARY: 'button'}[el.tagName]) ||
     (el.tagName === 'INPUT' ? ({checkbox: 'checkbox', radio: 'radio', submit: 'button', button: 'button',
       search: 'searchbox'}[el.type] || 'textbox') : 'textbox');
@@ -80,6 +80,17 @@ _SNAPSHOT_JS = r"""
       const ref = 'e' + (++n);
       node.setAttribute('data-pos-ref', ref);
       let extra = '';
+      if (node.tagName === 'SELECT') {
+        // Its innerText is every option run together; say what is picked and what can be.
+        const label = node.getAttribute('aria-label') || (node.labels && node.labels[0] && node.labels[0].innerText) ||
+          node.name || '';
+        const opts = Array.from(node.options).map(o => o.text.trim()).filter(Boolean);
+        const picked = node.selectedOptions[0] ? node.selectedOptions[0].text.trim() : '';
+        const list = opts.slice(0, 20).join(' | ') + (opts.length > 20 ? ` | (+${opts.length - 20} more)` : '');
+        out.push(` [${ref} select "${label.replace(/\s+/g, ' ').trim().slice(0, 80)}" value="${picked.slice(0, 60)}" ` +
+          `options: ${list}] `);
+        return;
+      }
       if (node.type === 'checkbox' || node.type === 'radio') extra = node.checked ? ' checked' : '';
       else if ('value' in node && node.value && node.tagName !== 'BUTTON') extra = ` value="${String(node.value).slice(0, 60)}"`;
       out.push(` [${ref} ${role(node)} "${name(node)}"${extra}] `);
@@ -149,7 +160,7 @@ class Browser:
             try:
                 from playwright.async_api import async_playwright
             except ImportError:
-                raise RuntimeError("The browser isn't installed: run `uv sync --extra browser`.") from None
+                raise RuntimeError("The browser isn't installed: run `uv sync` (pip: `pip install pos-harness[browser]`).") from None
 
             self._pw = await async_playwright().start()
             try:
@@ -242,6 +253,22 @@ class Browser:
 _CONTROL = re.compile(r'\[e\d+ [a-z]+ "[^\n]*?\]')
 
 
+async def fill_or_select(loc: Any, text: str) -> bool:
+    """Types `text` into a field, or picks it in a <select> -- which fill()
+    refuses ("Element is not an <input>"). An option is matched by its
+    label, then its value. False when the select has no such option."""
+    if await loc.evaluate("e => e.tagName") != "SELECT":
+        await loc.fill(text, timeout=TIMEOUT_MS)
+        return True
+    for key in ("label", "value"):
+        try:
+            await loc.select_option(**{key: text}, timeout=TIMEOUT_MS // 5)
+            return True
+        except Exception:  # noqa: BLE001 -- no option by that label: try its value
+            continue
+    return False
+
+
 def _blocked_origins() -> set[tuple[str, int]]:
     out = set()
     for origin in filter(None, os.environ.get("POS_BLOCKED_ORIGINS", "").split(";")):
@@ -282,9 +309,11 @@ def browser_server(headed: bool = False) -> FastMCP:
 
     @server.tool()
     async def browser_type(element: str, ref: str, text: str, submit: bool = False) -> str:
-        """Type into a field, replacing what is there; submit presses Enter after."""
+        """Type into a field, replacing what is there; submit presses Enter after.
+        For a select (dropdown), text is the option to pick, as listed in the snapshot."""
         loc = await b.control(ref)
-        await loc.fill(text, timeout=TIMEOUT_MS)
+        if not await fill_or_select(loc, text):
+            return f"Error: {element} has no option {text!r}; pick one listed in the snapshot."
         if submit:
             await loc.press("Enter")
             await (await b.ensure()).wait_for_load_state("domcontentloaded")

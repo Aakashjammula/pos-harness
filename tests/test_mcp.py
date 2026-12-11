@@ -59,7 +59,7 @@ def test_builtins_load_without_a_file(data_dir):
     assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng", "tavily"}
 
 
-def test_user_file_adds_and_expands_env(data_dir, monkeypatch):
+def test_user_file_does_not_expand_parent_env(data_dir, monkeypatch):
     monkeypatch.setenv("MY_TOKEN", "abc")
     monkeypatch.delenv("NOPE", raising=False)
     (data_dir / "mcp.json").write_text(json.dumps({"mcpServers": {
@@ -67,8 +67,8 @@ def test_user_file_adds_and_expands_env(data_dir, monkeypatch):
         "h": {"url": "https://e.com/mcp", "headers": {"Authorization": "Bearer ${MY_TOKEN}"}},
     }}))
     by = {c.name: c for c in mcp.load_configs()}
-    assert by["x"].args == ("-y", "fallback") and by["x"].env == {"T": "abc"}
-    assert by["h"].headers == {"Authorization": "Bearer abc"}
+    assert by["x"].args == ("-y", "${NOPE:-fallback}") and by["x"].env == {"T": "${MY_TOKEN}"}
+    assert by["h"].headers == {"Authorization": "Bearer ${MY_TOKEN}"}
     assert not by["x"].builtin
 
 
@@ -126,7 +126,7 @@ def test_the_browser_is_optional(data_dir, monkeypatch):
     # Playwright is the `browser` extra: without it the connector says how to get it.
     monkeypatch.setattr(mcp, "browser_installed", lambda: False)
     pw = _builtin("playwright")
-    assert not pw.enabled and "uv sync --extra browser" in pw.unavailable
+    assert not pw.enabled and "uv sync" in pw.unavailable
 
 
 def test_builtins_are_python_not_npx(data_dir, monkeypatch):

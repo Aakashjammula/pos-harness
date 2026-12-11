@@ -29,8 +29,9 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 - **Windows:** [Git for Windows](https://git-scm.com/download/win)
   (`winget install Git.Git`). pos runs the agent's commands in its Git Bash,
   so the bash commands models write just work; without it, PowerShell.
-- **Node.js** — only for the built-in browser connector (Playwright runs with
-  `npx`).
+- **Optional, for the browser connector:** Chrome, Chromium or Edge already
+  installed (another one: `PLAYWRIGHT_BROWSER_PATH=/path/to/chrome`). No
+  Node.js needed.
 - **Optional, for documents:** LibreOffice (`soffice`) for converting and
   recalculating Office files, poppler (`pdftotext`, `pdftoppm`), pandoc, and
   tesseract for OCR of scanned PDFs. On Windows:
@@ -42,7 +43,7 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync
+uv sync                   # --no-group browser skips the browser connector
 cp .env.example .env      # then set up a model, below
 uv run pos                # serves http://127.0.0.1:8000 and opens it
 ```
@@ -62,9 +63,12 @@ allowed to run its script once per session:
 
 `uv run pos --port 9000` picks another port; `--no-browser` skips opening one.
 
-**Signing in.** The API is protected by a token. The first page load after
-pos starts signs your browser in; for another browser, use the `?token=` link
-pos prints at startup.
+**Updating:** `git pull && uv sync`.
+
+**Signing in.** The browser that opens when pos starts is signed in
+automatically. For another browser, either set a password once with
+`uv run pos password` and sign in at `/login`, or use the link that
+`uv run pos link` prints.
 
 ## Models
 
@@ -76,9 +80,11 @@ picker under the message box.
 
 ```env
 LMSTUDIO_BASE_URL=http://localhost:1234/v1
-POS_MODEL=spark-x2.6-4b
-# LMSTUDIO_API_KEY=...    # only if LM Studio's server requires a token
 ```
+
+That's all. The model picker lists whatever LM Studio has loaded.
+`POS_MODEL=<model id>` picks the default, and `LMSTUDIO_API_KEY` is needed
+only if you turned on **Require API token** in LM Studio's server settings.
 
 1. In LM Studio, **load the model** and start the local server
    (Developer → Status: Running).
@@ -90,6 +96,12 @@ POS_MODEL=spark-x2.6-4b
    **On/Off** switch next to the model turns thinking on or off per chat.
 
 Local models cost $0; pos still shows token counts.
+
+**llama.cpp and other OpenAI-compatible servers** work the same way: point
+`LMSTUDIO_BASE_URL` at them (e.g. `http://localhost:8080/v1` for
+`llama-server`). pos reads the context size from llama-server's `/props`. For
+a server that doesn't report it, set `POS_CONTEXT_WINDOW=<tokens>` -- without
+it pos can't summarize long chats before they overflow the model.
 
 ### OpenAI
 
@@ -205,8 +217,11 @@ Some services (Slack, HubSpot, GitHub OAuth…) don't let apps register
 themselves: create an OAuth app on their developer site with the redirect URL
 pos shows, then paste its client ID and secret under **Advanced**.
 
-**Built in:** a browser (Playwright, needs Node.js) and web search — set
-`TAVILY_API_KEY`, or run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
+**Built in:** a browser and web search. The browser is installed with pos
+(`uv sync`; skipped with `--no-group browser`) and needs a
+Chrome, Chromium or Edge already installed. It keeps sign-ins in its own
+profile, so log in to a site once. For web search, set `TAVILY_API_KEY`, or
+run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
 
 Connector tools that change things ask for approval in Manual and Auto (safe).
 
@@ -245,14 +260,45 @@ On Linux, every shell command the agent runs goes through bubblewrap:
 
 - only the open folder is writable;
 - your home folder, `.env` files and other secrets are hidden;
-- **no network** — so `uv sync`, `pip install`, `npm install` fail inside it.
-  The agent is told to give you the command instead: run it yourself in the
-  project folder, then let the agent continue.
+- **no network** by default — so `uv sync`, `pip install`, `npm install`
+  fail inside it. The agent is told to give you the command instead: run it
+  yourself in the project folder, then let the agent continue.
 - pos's own Python (with the libraries skills use) is available read-only.
 
-Settings: `POS_SHELL_NETWORK=1` gives the sandbox network (turn it off again
-when you don't need it); `POS_REQUIRE_SANDBOX=1` refuses to run commands at
-all if bubblewrap is missing.
+`POS_SANDBOX` sets how much network commands get:
+
+| Level | Shell commands can reach |
+|---|---|
+| `strict` (default) | nothing |
+| `local` | only this machine's ports in `POS_SANDBOX_PORTS` (default: LM Studio's) |
+| `packages` | PyPI, npm, crates.io, GitHub, and those ports — installs work |
+| `network` | everything (the older `POS_SHELL_NETWORK=1` means this) |
+| `off` | no sandbox; every command asks for your approval |
+
+`local` and `packages` go through a small proxy inside pos. Tools that use
+`HTTP_PROXY`/`HTTPS_PROXY` (pip, uv, npm, curl, git) work; a tool that
+ignores them gets no network. A blocked host gets a "403" saying why.
+
+- Inside the sandbox, `localhost` is the sandbox's own, so a server a
+  command starts works as usual. This machine is `host.pos.internal`, on
+  the ports in `POS_SANDBOX_PORTS=1234,5432` (`none` for none; default 1234
+  plus the port in `LMSTUDIO_BASE_URL`). pos's own port is always closed.
+- `POS_SANDBOX_DOMAINS=example.com,*.corp.test` adds hosts (`*.` covers
+  names under it). Names that resolve to private (LAN) addresses are refused.
+- `packages` keeps prompt injections from reaching arbitrary sites, but it
+  is not leak-proof: GitHub and npm accept uploads.
+- `network` shares the host's whole network namespace: every local
+  service, and X11's abstract sockets (a command can talk to your desktop
+  session). Use it only when you need it.
+
+`POS_SANDBOX_WRITE=~/.cache/uv` makes more folders writable (comma-separated).
+Refused: home itself, `/`, credential folders, `~/.local`, `~/.config`,
+toolchain folders, any `bin`, `autostart` or `systemd` folder, and pos's own
+Python and data. Secrets in them are blanked and git hooks stay read-only.
+
+`POS_REQUIRE_SANDBOX=1` refuses to run commands at all if bubblewrap is
+missing — or if `POS_SANDBOX=off`, which then refuses every command.
+**Settings → Safety** shows the level in use.
 
 ### On Windows
 
@@ -281,8 +327,8 @@ docker compose up -d --build      # then open http://127.0.0.1:8000
   Studio. Azure and OpenAI need no change.
 - The compose file turns off Docker's seccomp filter, which blocks the user
   namespaces bubblewrap needs, and drops every capability in exchange.
-- Not in the image: Node.js, so the built-in browser (Playwright) connector
-  doesn't start.
+- The image includes Chromium and the browser connector. Settings → **Show
+  the browser window** opens it as a real window through WSLg.
 
 Running natively:
 
@@ -292,6 +338,29 @@ Running natively:
 - `python` and `python3` both run pos's own Python, with the libraries the
   skills need; output is UTF-8 throughout.
 - A command that times out is stopped with everything it started.
+
+## Scheduled tasks
+
+Run a prompt on its own: daily, on weekdays, weekly, or every few hours. Open
+**Scheduled** in the sidebar, start from a template (Daily briefing, Weekly
+review, Test check, News digest) or your own prompt, and pick a folder, a
+model and when it runs. You can also ask in a chat to "schedule this".
+
+- Each run opens a new chat marked with ⏰ and an unread dot. A run that finds
+  nothing to report is marked read on its own.
+- **Read-only by default:** a run can read and search, but every write or
+  command is refused, because nobody is there to approve it. Choose Auto or
+  Full auto per task to allow more. The browser is off unless you switch it on
+  for that task.
+- **Spending limits:** each task has a token limit per run;
+  `POS_SCHEDULE_DAILY_TOKENS` caps all runs together per day.
+- **Missed runs:** with *Run when pos opens if missed* on, a run missed while
+  pos was closed happens once when it starts again. A failed run isn't
+  retried.
+- **Email:** set `POS_SMTP_*` in `.env` (see `.env.example`), then turn on
+  *Email me the result* for the task.
+- Tasks run only while pos is running. `uv run pos autostart` starts pos when
+  you sign in to your computer (`--off` undoes it).
 
 ## Trace
 
@@ -307,15 +376,22 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | Setting | What it does |
 |---|---|
 | `POS_MODEL`, `POS_MODELS` | Default model, and extra models for the picker |
-| `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server and token |
+| `POS_CONTEXT_WINDOW` | The model's context size, for a server that doesn't report it |
+| `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server; the key only if its server requires one |
 | `OPENAI_API_KEY` | OpenAI |
 | `AZURE_OPENAI_*`, `OPENAI_API_VERSION` | Azure OpenAI (plus optional prices and context window) |
 | `TAVILY_API_KEY`, `SEARXNG_URL` | Web search connectors |
+| `PLAYWRIGHT_BROWSER_PATH` | The browser the browser connector uses, if not found on its own |
+| `POS_SMTP_*` | Email for scheduled tasks' results |
+| `POS_SCHEDULE_DAILY_TOKENS` | A daily token cap for all scheduled runs together |
 | `POS_ROOT_DIR` | Folder the agent uses when none is opened |
 | `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
 | `POS_TITLE_MODEL` | A cheaper model for chat titles |
-| `POS_SHELL_NETWORK`, `POS_REQUIRE_SANDBOX` | Sandbox network and strictness |
+| `POS_SANDBOX` | Sandbox level: `strict`, `local`, `packages`, `network`, `off` |
+| `POS_SANDBOX_PORTS`, `POS_SANDBOX_DOMAINS` | This machine's ports and extra hosts for `local`/`packages` |
+| `POS_SANDBOX_WRITE` | Extra writable folders for shell commands |
+| `POS_REQUIRE_SANDBOX` | Refuse shell commands when they can't be sandboxed |
 | `POS_SHELL` | Windows only: the agent's shell (`bash`, `powershell`, `cmd`, or a path) |
 
 ## Troubleshooting
@@ -346,8 +422,13 @@ restart pos.
 looks on PATH and in Program Files; for another location, add its `program`
 folder to PATH.
 
-**401 / "sign in" after restarting pos** — refresh the page; for another
-browser use the `?token=` link from the startup log.
+**401 / "sign in" after restarting pos** — refresh the page. For another
+browser, sign in at `/login` with the password from `uv run pos password`,
+or use the link from `uv run pos link`.
+
+**The browser connector says "Not set up"** — run `uv sync`,
+then click **Check again** in Settings. If no browser is found, install
+Chrome or Chromium, or set `PLAYWRIGHT_BROWSER_PATH`.
 
 **A connector shows "needs sign-in"** — open it in Settings → Plugins and
 click **Sign in**. Some services refuse apps they haven't approved; see

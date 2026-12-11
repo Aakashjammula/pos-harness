@@ -105,7 +105,7 @@ def test_sandbox_hides_pos_data_inside_the_folder(tmp_path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
     monkeypatch.setattr(db, "DB_DIR", data)
-    args = sandbox.bwrap_args(str(tmp_path), network=False)
+    args = sandbox.bwrap_args(str(tmp_path))
     i = len(args) - 1 - args[::-1].index(str(data.resolve()))
     assert args[i - 1] == "--tmpfs" and args.index("--bind") < i
     assert str(data.resolve()) not in [args[j + 1] for j, a in enumerate(args) if a in ("--bind", "--ro-bind")]
@@ -121,6 +121,6 @@ def test_sandbox_hides_pos_data_outside_the_folder(tmp_path, monkeypatch):
     folder = tmp_path / "workspace"
     folder.mkdir()
     monkeypatch.setattr(db, "DB_DIR", data)
-    args = sandbox.bwrap_args(str(folder), network=False)
+    args = sandbox.bwrap_args(str(folder))
     i = args.index(str(data.resolve()))
     assert args[i - 1] == "--tmpfs"

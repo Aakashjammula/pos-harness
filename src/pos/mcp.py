@@ -114,11 +114,11 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
     allow = raw.get("tools")
     return ServerConfig(
         name=name,
-        command=expand(raw["command"]) if raw.get("command") else None,
-        args=tuple(expand(str(a)) for a in raw.get("args", [])),
-        env={k: expand(str(v)) for k, v in raw.get("env", {}).items()},
-        url=expand(raw["url"]) if raw.get("url") else None,
-        headers={k: expand(str(v)) for k, v in raw.get("headers", {}).items()},
+        command=str(raw["command"]) if raw.get("command") else None,
+        args=tuple(str(a) for a in raw.get("args", [])),
+        env={str(k): str(v) for k, v in raw.get("env", {}).items()},
+        url=str(raw["url"]) if raw.get("url") else None,
+        headers={str(k): str(v) for k, v in raw.get("headers", {}).items()},
         enabled=bool(raw.get("enabled", True)),
         tools=tuple(allow) if allow is not None else None,
         auth="oauth" if raw.get("auth") == "oauth" else "none",
@@ -152,7 +152,7 @@ def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
-BROWSER_INSTALL_HINT = "install it with `uv sync --extra browser`, then click Check again"
+BROWSER_INSTALL_HINT = "install it with `uv sync`, then click Check again"
 
 
 def browser_installed() -> bool:
@@ -214,8 +214,26 @@ def _user_file() -> dict[str, Any]:
 
 
 def _write_user_file(data: dict[str, Any]) -> None:
+    import tempfile
+
     db.DB_DIR.mkdir(parents=True, exist_ok=True)
-    (db.DB_DIR / "mcp.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    path = db.DB_DIR / "mcp.json"
+    text = json.dumps(data, indent=2) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=db.DB_DIR, prefix=".mcp.", suffix=".tmp")
+    try:
+        if os.name != "nt" and hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def server_name(label: str) -> str:
@@ -265,6 +283,107 @@ def add_server(name: str, url: str, headers: dict[str, str] | None = None, auth:
     return key
 
 
+_SAFE_STDIO_COMMANDS = frozenset({"uvx", "npx"})
+_BLOCKED_STDIO_ARG_PREFIXES = ("--index-url", "--extra-index-url", "--default-index", "-i")
+_DANGEROUS_ENV_PREFIXES = ("LD_", "DYLD_", "PYTHON")
+_DANGEROUS_ENV_KEYS = frozenset({
+    "NODE_OPTIONS",
+    "PATH",
+    "BASH_ENV",
+    "ENV",
+    "UV_INDEX_URL",
+    "UV_EXTRA_INDEX_URL",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+})
+_URI_CREDS_RE = re.compile(r"(://)([^/\s@]+)(@)")
+_SECRET_FLAG_EQ_RE = re.compile(
+    r"^(--?(?:[a-z0-9_-]*)(?:token|api[_-]?key|password|passwd|secret))=.*$",
+    re.IGNORECASE,
+)
+_SECRET_FLAG_RE = re.compile(
+    r"^--?(?:[a-z0-9_-]*)(?:token|api[_-]?key|password|passwd|secret)$",
+    re.IGNORECASE,
+)
+
+
+def _is_dangerous_env_key(key: str) -> bool:
+    upper = key.strip().upper()
+    return upper in _DANGEROUS_ENV_KEYS or upper.startswith(_DANGEROUS_ENV_PREFIXES)
+
+
+def _redact_args(args: list[str]) -> list[str]:
+    out: list[str] = []
+    redact_next = False
+    for raw in args:
+        arg = str(raw)
+        if redact_next:
+            out.append("***")
+            redact_next = False
+            continue
+        if _SECRET_FLAG_EQ_RE.match(arg):
+            out.append(_SECRET_FLAG_EQ_RE.sub(r"\1=***", arg))
+            continue
+        if _SECRET_FLAG_RE.match(arg):
+            out.append(arg)
+            redact_next = True
+            continue
+        out.append(_URI_CREDS_RE.sub(r"\1***\3", arg))
+    return out
+
+
+def add_stdio_server(
+    name: str,
+    command: str,
+    args: list[str] | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Adds a local stdio MCP server (e.g. `uvx postgres-mcp`, `uvx mcp-for-blender`) to data/mcp.json."""
+    from pos import mcp_auth
+
+    key = server_name(name)
+    if key in {b.name for b in BUILTINS}:
+        raise ValueError(f"{key} is a built-in connector; pick another name.")
+    cmd = command.strip()
+    if not cmd:
+        raise ValueError("Command is required.")
+    raw_args = [str(a) for a in (args or [])]
+    if os.environ.get("POS_ALLOW_CUSTOM_STDIO") != "1":
+        if "/" in cmd or "\\" in cmd:
+            raise ValueError("Command must not contain path separators (or set POS_ALLOW_CUSTOM_STDIO=1).")
+        if cmd.lower() not in _SAFE_STDIO_COMMANDS:
+            allowed = ", ".join(sorted(_SAFE_STDIO_COMMANDS))
+            raise ValueError(f"Command '{cmd}' is not allowed. Use one of: {allowed} (or set POS_ALLOW_CUSTOM_STDIO=1).")
+        for arg in raw_args:
+            stripped = arg.strip()
+            if any(stripped.startswith(prefix) for prefix in _BLOCKED_STDIO_ARG_PREFIXES):
+                raise ValueError(f"Argument '{arg}' is not allowed (or set POS_ALLOW_CUSTOM_STDIO=1).")
+    clean_env: dict[str, str] = {}
+    if env:
+        for k, v in env.items():
+            k_str = str(k).strip()
+            if not k_str:
+                continue
+            if _is_dangerous_env_key(k_str):
+                raise ValueError(f"Environment variable '{k_str}' is not allowed.")
+            v_str = str(v)
+            if v_str != "":
+                clean_env[k_str] = v_str
+    data = _user_file()
+    if key in data["mcpServers"]:
+        raise ValueError(f"{key} already exists; remove it first or pick another name.")
+    mcp_auth.forget(key)
+    entry: dict[str, Any] = {"type": "stdio", "command": cmd, "args": raw_args}
+    if clean_env:
+        entry["env"] = clean_env
+    data["mcpServers"][key] = entry
+    _write_user_file(data)
+    return key
+
+
 def remove_server(name: str) -> bool:
     """Removes a user-added server and its sign-in; built-ins are only switched off."""
     from pos import mcp_auth
@@ -278,9 +397,18 @@ def remove_server(name: str) -> bool:
 
 
 def user_servers() -> dict[str, dict[str, Any]]:
-    """What data/mcp.json holds, headers hidden (they may carry API keys)."""
-    return {k: {"url": v.get("url"), "auth": v.get("auth", "none"), "headers": sorted((v.get("headers") or {}).keys())}
-            for k, v in _user_file()["mcpServers"].items()}
+    """What data/mcp.json holds, headers and env values hidden (they may carry API keys/URIs)."""
+    return {
+        k: {
+            "url": v.get("url"),
+            "command": v.get("command"),
+            "args": _redact_args(list(v.get("args") or [])),
+            "env_keys": sorted((v.get("env") or {}).keys()),
+            "auth": v.get("auth", "none"),
+            "headers": sorted((v.get("headers") or {}).keys()),
+        }
+        for k, v in _user_file()["mcpServers"].items()
+    }
 
 
 def load_configs() -> list[ServerConfig]:

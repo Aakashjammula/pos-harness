@@ -1,0 +1,160 @@
+[
+  {
+    "id": "postgres",
+    "name": "PostgreSQL",
+    "description": "Inspect schemas, run safe SQL queries, EXPLAIN plans and index tuning on Postgres",
+    "command": "uvx",
+    "args": ["postgres-mcp", "--access-mode=restricted"],
+    "env": [
+      {
+        "key": "DATABASE_URI",
+        "label": "Database URI",
+        "placeholder": "postgresql://user:password@localhost:5432/mydb",
+        "secret": true,
+        "required": true
+      }
+    ],
+    "category": "data",
+    "icon": "icons/connectors/postgres.svg",
+    "docs": "https://github.com/crystaldba/postgres-mcp",
+    "note": "Runs in restricted (read-only) mode by default. Change --access-mode=unrestricted in args to allow writes."
+  },
+  {
+    "id": "blender",
+    "name": "Blender",
+    "description": "Create and edit 3D scenes, objects, materials and lighting directly inside Blender",
+    "command": "uvx",
+    "args": ["mcp-for-blender"],
+    "env": [],
+    "category": "design",
+    "icon": "icons/connectors/blender.svg",
+    "docs": "https://github.com/ahujasid/mcp-for-blender",
+    "note": "Install and enable the Blender MCP add-on in Blender, then click Connect to Claude/MCP inside Blender."
+  },
+  {
+    "id": "sqlite",
+    "name": "SQLite",
+    "description": "Inspect tables and run SQL queries against any local .db or .sqlite file",
+    "command": "uvx",
+    "args": ["mcp-server-sqlite", "--db-path", "{DB_PATH}"],
+    "arg_fields": [
+      {
+        "placeholder_token": "{DB_PATH}",
+        "label": "Database file path",
+        "placeholder": "/path/to/database.db",
+        "required": true
+      }
+    ],
+    "env": [],
+    "category": "data",
+    "icon": "icons/connectors/sqlite.svg",
+    "docs": "https://github.com/modelcontextprotocol/servers-archived/tree/main/src/sqlite"
+  },
+  {
+    "id": "docker",
+    "name": "Docker",
+    "description": "Inspect and manage local Docker containers, compose stacks, images and logs",
+    "command": "uvx",
+    "args": ["docker-mcp"],
+    "env": [],
+    "category": "dev",
+    "icon": "icons/connectors/docker.svg",
+    "docs": "https://github.com/ckreiling/mcp-server-docker",
+    "note": "Requires Docker running on your machine."
+  },
+  {
+    "id": "gmail",
+    "name": "Gmail",
+    "description": "Search, read, draft and send Gmail messages via Google Workspace MCP",
+    "command": "uvx",
+    "args": ["workspace-mcp", "--tools", "gmail"],
+    "env": [
+      {
+        "key": "GOOGLE_OAUTH_CLIENT_ID",
+        "label": "Google OAuth Client ID",
+        "placeholder": "1234567890-xxxx.apps.googleusercontent.com",
+        "secret": false,
+        "required": true
+      },
+      {
+        "key": "GOOGLE_OAUTH_CLIENT_SECRET",
+        "label": "Google OAuth Client Secret",
+        "placeholder": "GOCSPX-...",
+        "secret": true,
+        "required": true
+      }
+    ],
+    "category": "comms",
+    "icon": "icons/connectors/gmail.svg",
+    "docs": "https://github.com/taylorwilsdon/google_workspace_mcp",
+    "note": "Create an OAuth Desktop/Web client in Google Cloud Console with the Gmail API enabled. Add 'calendar' or 'drive' to args to enable those too."
+  },
+  {
+    "id": "obsidian",
+    "name": "Obsidian",
+    "description": "Search, read and edit markdown notes in your local Obsidian vault",
+    "command": "uvx",
+    "args": ["mcp-obsidian"],
+    "env": [
+      {
+        "key": "OBSIDIAN_API_KEY",
+        "label": "Obsidian Local REST API Key",
+        "placeholder": "Paste key from Obsidian Local REST API plugin",
+        "secret": true,
+        "required": true
+      },
+      {
+        "key": "OBSIDIAN_HOST",
+        "label": "Host (optional)",
+        "placeholder": "127.0.0.1",
+        "secret": false,
+        "required": false
+      }
+    ],
+    "category": "productivity",
+    "icon": "icons/connectors/obsidian.svg",
+    "docs": "https://github.com/MarkusPfundstein/mcp-obsidian",
+    "note": "Requires the Local REST API community plugin enabled in Obsidian."
+  },
+  {
+    "id": "git",
+    "name": "Git",
+    "description": "Inspect commits, branches, diffs, log history and blame on a local Git repo",
+    "command": "uvx",
+    "args": ["mcp-server-git", "--repository", "{REPO_PATH}"],
+    "arg_fields": [
+      {
+        "placeholder_token": "{REPO_PATH}",
+        "label": "Repository path",
+        "placeholder": "/path/to/git/repo",
+        "required": true
+      }
+    ],
+    "env": [],
+    "category": "dev",
+    "icon": "icons/connectors/git.svg",
+    "docs": "https://github.com/modelcontextprotocol/servers/tree/main/src/git"
+  },
+  {
+    "id": "fetch",
+    "name": "Fetch",
+    "description": "Fetch web pages and convert them to clean Markdown for reading",
+    "command": "uvx",
+    "args": ["mcp-server-fetch"],
+    "env": [],
+    "category": "search",
+    "icon": "icons/connectors/fetch.svg",
+    "docs": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch"
+  },
+  {
+    "id": "time",
+    "name": "Time",
+    "description": "Current time and timezone conversions across IANA timezones",
+    "command": "uvx",
+    "args": ["mcp-server-time"],
+    "env": [],
+    "category": "productivity",
+    "icon": "icons/connectors/time.svg",
+    "docs": "https://github.com/modelcontextprotocol/servers/tree/main/src/time"
+  }
+]

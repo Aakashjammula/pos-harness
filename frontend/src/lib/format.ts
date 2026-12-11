@@ -66,6 +66,9 @@ export function combineUsage(parts: { usage?: Usage; latency?: Latency }[]): { u
       cache_read: add((u) => u.cache_read),
       cache_creation: add((u) => u.cache_creation),
       cost_usd: add((u) => u.cost_usd),
+      cost_known: used.every((p) => p.usage!.cost_known !== false && p.usage!.cost_usd !== null),
+      estimated: used.some((p) => p.usage!.estimated),
+      breakdown: combineBreakdown(used.map((p) => p.usage!.breakdown)),
       gen_ms: add((u) => u.gen_ms),
       cache_reported: used.some((p) => p.usage!.cache_reported !== false),
     },
@@ -73,6 +76,53 @@ export function combineUsage(parts: { usage?: Usage; latency?: Latency }[]): { u
       ? { ttft: latencies[0].ttft, total: latencies.reduce((n, l) => n + l.total, 0) }
       : undefined,
   };
+}
+
+function combineBreakdown(parts: (Usage["breakdown"] | undefined)[]): Usage["breakdown"] {
+  const out: NonNullable<Usage["breakdown"]> = {};
+  for (const part of parts) {
+    for (const [kind, b] of Object.entries(part ?? {})) {
+      const o = out[kind];
+      out[kind] = o
+        ? {
+            calls: o.calls + b.calls,
+            input_tokens: o.input_tokens + b.input_tokens,
+            output_tokens: o.output_tokens + b.output_tokens,
+            cost_usd: o.cost_usd == null && b.cost_usd == null ? null : (o.cost_usd ?? 0) + (b.cost_usd ?? 0),
+            cost_known: o.cost_known && b.cost_known,
+            estimated: o.estimated || b.estimated,
+          }
+        : { ...b };
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export const usd = (v: number) => `$${v.toFixed(4)}`;
+
+/**
+ * What a cost reads as. pos prices calls from list prices, so it is an
+ * estimate; a model with no known price is "unknown", never $0 -- and a
+ * total that leaves such calls out says it is partial.
+ *
+ * @param cost The summed cost of the calls that had a price, or null.
+ * @param known False when some call had no known price.
+ */
+export function costText(cost: number | null | undefined, known = true): string {
+  if (cost == null) return known ? usd(0) : "unknown";
+  return known ? usd(cost) : `${usd(cost)} + unknown`;
+}
+
+/** "includes compaction $0.3100", when a long chat was summarized. */
+export function compactionNote(usage?: Usage): string | null {
+  const c = usage?.breakdown?.compaction;
+  if (!c) return null;
+  return `includes compaction ${c.cost_usd == null ? "(price unknown)" : usd(c.cost_usd)}`;
+}
+
+/** Whether a turn's cost is all known (turns from before this was tracked are). */
+export function costKnown(usage?: Usage): boolean {
+  return usage?.cost_known !== false && usage?.cost_usd !== null;
 }
 
 /**
@@ -101,7 +151,16 @@ export function usageRows(usage?: Usage, latency?: Latency): [string, string][] 
   }
   const rate = tokensPerSecond(usage);
   if (rate != null) rows.push(["Speed", `${rate} tok/s`]);
-  if (usage?.cost_usd) rows.push(["Cost", `$${usage.cost_usd.toFixed(4)}`]);
+  if (usage && !costKnown(usage)) rows.push(["Cost (est.)", costText(usage.cost_usd, false)]);
+  else if (usage?.cost_usd) rows.push(["Cost (est.)", usd(usage.cost_usd)]);
+  // The calls that are not rounds of the reply, each on its own line: what
+  // compacting a long chat cost is otherwise invisible in the total.
+  const LABELS: Record<string, string> = { compaction: "Compaction", retry: "Retried call", title: "Title" };
+  for (const [kind, b] of Object.entries(usage?.breakdown ?? {})) {
+    if (!LABELS[kind]) continue;
+    rows.push([`incl. ${LABELS[kind]}`, b.cost_usd == null ? "unknown" : usd(b.cost_usd)]);
+  }
+  if (usage?.estimated) rows.push(["Counted", "partly estimated (stopped call)"]);
   if (usage?.model) rows.push(["Model", usage.model]);
   // The tokens above only count rounds that finished; say why it ends early.
   if (usage?.finish_reason === "stopped") rows.push(["Ended", "stopped early"]);

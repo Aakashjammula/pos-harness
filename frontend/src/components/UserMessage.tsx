@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { API_URL } from "@/lib/config";
 import type { TranscriptLine } from "@/lib/types";
 import { parseServerTime, timeAgo } from "@/lib/format";
 import { CopyButton } from "./CopyButton";
@@ -106,7 +107,25 @@ export function UserMessage({ line, canAct, onResend, onSwitch }: UserMessagePro
         {line.images && line.images.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
             {line.images.map((src, n) => (
-              <img key={n} src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
+              <a key={n} href={src} target="_blank" rel="noreferrer">
+                <img src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
+              </a>
+            ))}
+          </div>
+        )}
+        {line.attachments && line.attachments.length > 0 && (
+          <div className="mb-1.5 flex flex-wrap gap-1.5">
+            {line.attachments.map((att) => (
+              <a
+                key={att.filename}
+                href={`${API_URL}${att.url}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-sunken px-2.5 py-1 text-[12.5px] text-text-muted hover:border-text-muted hover:text-text"
+              >
+                <span>📎</span>
+                <span className="max-w-[200px] truncate">{att.name}</span>
+              </a>
             ))}
           </div>
         )}

@@ -7,15 +7,40 @@ from `.env`, edited by hand. See `.env.example` for the full list.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
-from pos import lmstudio
+from langchain_openai import ChatOpenAI
+from pos import lmstudio, providers
 
-load_dotenv()
+_POS_REPO_RE = re.compile(r'^\s*name\s*=\s*["\']pos-harness["\']', re.MULTILINE)
+
+
+def _is_pos_repo(cwd: Path) -> bool:
+    pyproject = cwd / "pyproject.toml"
+    if not pyproject.is_file():
+        return False
+    try:
+        return bool(_POS_REPO_RE.search(pyproject.read_text(encoding="utf-8", errors="ignore")[:2048]))
+    except OSError:
+        return False
+
+
+def _load_env(cwd: Path | None = None) -> None:
+    """Loads `~/.config/pos/.env` first, then local `.env` only inside the pos-harness repo."""
+    load_dotenv(Path.home() / ".config" / "pos" / ".env")
+    base = cwd or Path.cwd()
+    if _is_pos_repo(base):
+        local_env = base / ".env"
+        if local_env.is_file():
+            load_dotenv(local_env)
+
+
+_load_env()
 
 
 def _int_env(name: str, default: int) -> int:
@@ -128,7 +153,7 @@ def split_model(spec: str) -> tuple[str, str]:
         (provider, model name).
     """
     provider, separator, name = spec.partition(":")
-    if separator and provider in KEY_VARIABLES:
+    if separator and (provider in KEY_VARIABLES or provider in providers.known_ids()):
         return provider, name
     return PROVIDER, spec
 
@@ -142,17 +167,72 @@ def split_model(spec: str) -> tuple[str, str]:
 # nowhere else, so an unset POS_MODEL would fail with a 404 for a name the
 # user never typed. With an OpenAI key the list can be discovered instead
 # (see app.list_models), and Azure is told to set it.
-MODEL_NAME = os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYMENT") or ""
+def _parse_entry(entry: str) -> tuple[str, str | None]:
+    """One model as written in .env: "spec" or "spec=catalogue model".
+
+    An Azure deployment is named by whoever created it, so `prod-chat`
+    tells the catalogue nothing. `prod-chat=gpt-5` says which model it
+    runs, for its price and context window; the name before `=` is still
+    what is called and shown.
+
+    Returns:
+        The spec, and the model to look it up as (None when not given).
+    """
+    spec, separator, model = entry.partition("=")
+    spec, model = spec.strip(), model.strip()
+    return spec, (model or None) if separator else None
+
+
+_MODEL_ENTRY = _parse_entry(os.environ.get("POS_MODEL") or os.environ.get("AZURE_OPENAI_DEPLOYMENT") or "")
+MODEL_NAME = _MODEL_ENTRY[0]
 
 # A model for chat titles, e.g. a small cheap one. Empty (the default) means
 # titles come from the first message with no model call -- a title request on
 # the chat's own local model would take over its cache.
 TITLE_MODEL = os.environ.get("POS_TITLE_MODEL", "").strip()
 
-# Whether the agent's shell commands may use the network (pip install, curl).
-# Off by default: a command that can reach the internet can also send your
-# files somewhere. See sandbox.py.
-SHELL_NETWORK = os.environ.get("POS_SHELL_NETWORK", "").strip().lower() in ("1", "true", "yes")
+# How tightly the agent's shell commands are sandboxed (sandbox.py):
+#   strict   -- no network (the default);
+#   local    -- only this machine (localhost), through pos's proxy;
+#   packages -- package registries and localhost, through pos's proxy;
+#   network  -- full network;
+#   off      -- no sandbox; every command asks for approval.
+# A command that can reach the internet can also send your files somewhere.
+SANDBOX_LEVELS = ("strict", "local", "packages", "network", "off")
+
+
+def sandbox_level(env: Any = os.environ) -> str:
+    """POS_SANDBOX, or `network` for the older POS_SHELL_NETWORK=1.
+    A value that isn't a level falls back to `strict`, with a warning."""
+    import logging
+
+    log = logging.getLogger(__name__)
+    raw = (env.get("POS_SANDBOX") or "").strip().lower()
+    legacy = (env.get("POS_SHELL_NETWORK") or "").strip().lower() in ("1", "true", "yes")
+    if not raw:
+        return "network" if legacy else "strict"
+    if raw not in SANDBOX_LEVELS:
+        log.warning("POS_SANDBOX=%s is not one of %s; using strict.", raw, ", ".join(SANDBOX_LEVELS))
+        raw = "strict"
+    if legacy and raw != "network":
+        log.warning("POS_SHELL_NETWORK=1 is ignored: POS_SANDBOX=%s decides the shell's network.", raw)
+    return raw
+
+
+def _csv_env(name: str) -> tuple[str, ...]:
+    return tuple(p.strip() for p in os.environ.get(name, "").split(",") if p.strip())
+
+
+SANDBOX_LEVEL = sandbox_level()
+# Whether the agent's shell commands have the full network.
+SHELL_NETWORK = SANDBOX_LEVEL == "network"
+# More hosts the `local` and `packages` levels may reach (`*.example.com` ok).
+SANDBOX_DOMAINS = _csv_env("POS_SANDBOX_DOMAINS")
+# More folders shell commands may write to (e.g. ~/.cache/uv).
+SANDBOX_WRITE = _csv_env("POS_SANDBOX_WRITE")
+# This machine's ports the `local` and `packages` levels may reach (as
+# host.pos.internal). None (unset) means LM Studio's; see sandbox.host_ports.
+SANDBOX_PORTS = os.environ.get("POS_SANDBOX_PORTS")
 
 # Refuse shell commands when they can't be sandboxed (bubblewrap missing or
 # blocked, or not Linux), instead of running them after an approval.
@@ -169,14 +249,29 @@ ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1") + tuple(
 # Models offered in the UI's picker, each optionally prefixed with its
 # provider ("openai:gpt-5"). Azure cannot list deployments with an API key
 # alone, so they are named here; leave it unset for just the one above.
-MODEL_SPECS = [m.strip() for m in os.environ.get("POS_MODELS", "").split(",") if m.strip()] or (
-    [MODEL_NAME] if MODEL_NAME else []
-)
+_MODEL_ENTRIES = [_parse_entry(m) for m in os.environ.get("POS_MODELS", "").split(",") if m.strip()]
+MODEL_SPECS = [spec for spec, _ in _MODEL_ENTRIES if spec] or ([MODEL_NAME] if MODEL_NAME else [])
+
+# Deployment -> the catalogue model it runs, from the `name=model` entries
+# above, keyed by (provider, name).
+MODEL_ALIASES: dict[tuple[str, str], str] = {
+    split_model(spec): model for spec, model in [_MODEL_ENTRY, *_MODEL_ENTRIES] if spec and model
+}
+
+
+def catalogue_name(provider: str, name: str) -> str:
+    """The name to look `name` up by in the model catalogue: the model a
+    `deployment=model` entry in POS_MODEL/POS_MODELS gives, else itself."""
+    return MODEL_ALIASES.get((provider, name), name)
 
 # Overrides. Everything below is looked up per model (see models.py); these
 # only exist for a deployment the catalogue doesn't know, or a rate that has
 # changed before the catalogue caught up. Unset means "use the catalogue".
-CONTEXT_WINDOW_OVERRIDE = _int_env("AZURE_OPENAI_CONTEXT_WINDOW", 0) or None
+# POS_CONTEXT_WINDOW: for a model server that doesn't say (one that is
+# neither LM Studio nor llama-server). The Azure name is the older spelling.
+CONTEXT_WINDOW_OVERRIDE = (
+    _int_env("POS_CONTEXT_WINDOW", 0) or _int_env("AZURE_OPENAI_CONTEXT_WINDOW", 0) or None
+)
 LONG_CONTEXT_THRESHOLD_OVERRIDE = _int_env("AZURE_OPENAI_LONG_CONTEXT_THRESHOLD", 0) or None
 
 PRICE_SHORT_OVERRIDE = {
@@ -233,9 +328,21 @@ def model_error(spec: str) -> str | None:
     provider, _ = split_model(spec)
     if provider in AVAILABLE_PROVIDERS:
         return None
+    entry = providers.get(provider)
+    if entry is not None:
+        if entry.is_configured():
+            return None
+        if entry.protocol == "openai":
+            return f"{entry.name} needs an API key (Settings → Providers or OPENAI_API_KEY)."
+        if entry.protocol == "azure_openai":
+            return f"{entry.name} needs an endpoint and API key (Settings → Providers)."
+        return f"{entry.name} needs a Base URL (Settings → Providers)."
     if not AVAILABLE_PROVIDERS:
         return CONFIG_ERROR
-    return f"{spec} needs {KEY_VARIABLES[provider]} in .env."
+    key_var = KEY_VARIABLES.get(provider)
+    if key_var:
+        return f"{spec} needs {key_var} in .env."
+    return f"Unknown provider '{provider}'."
 
 
 def build_model(spec: str, **kwargs: Any) -> Any:
@@ -260,14 +367,53 @@ def build_model(spec: str, **kwargs: Any) -> Any:
         A LangChain chat model, ready to `.invoke(...)`.
     """
     provider, name = split_model(spec)
-    if provider == "lmstudio":
+    entry = providers.get(provider)
+    if entry is not None and entry.protocol == "openai_compatible":
+        base_url = entry.resolved_base_url()
+        api_key = entry.resolved_api_key() or None
+        if provider == "lmstudio":
+            # Only fall back to static config.LMSTUDIO_* when providers.json hasn't customized lmstudio.
+            saved = providers.saved_entry("lmstudio")
+            if LMSTUDIO_BASE_URL and (not saved or not saved.get("base_url")):
+                base_url = LMSTUDIO_BASE_URL
+            if LMSTUDIO_API_KEY and not api_key and (not saved or "api_key" not in saved):
+                api_key = LMSTUDIO_API_KEY
+        if entry.local:
+            # A small model left unbounded can think or repeat itself until the
+            # window is full; a caller's own limit (titles) wins.
+            kwargs.setdefault("max_tokens", 8192)
+            # Small local models get several calls at once wrong (mixed-up
+            # arguments, a call answered twice); one at a time is reliable.
+            kwargs["model_kwargs"] = {"parallel_tool_calls": False, **kwargs.get("model_kwargs", {})}
+        if entry.wire_api == "responses":
+            kwargs.pop("use_responses_api", None)
+            kwargs.pop("output_version", None)
+            return lmstudio.chat_model(name, base_url=base_url, api_key=api_key, **kwargs)
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        # A small model left unbounded can think or repeat itself until the
-        # window is full; a caller's own limit (titles) wins.
-        kwargs.setdefault("max_tokens", 8192)
-        # Small local models get several calls at once wrong (mixed-up
-        # arguments, a call answered twice); one at a time is reliable.
-        kwargs["model_kwargs"] = {"parallel_tool_calls": False, **kwargs.get("model_kwargs", {})}
-        return lmstudio.chat_model(name, base_url=LMSTUDIO_BASE_URL, api_key=LMSTUDIO_API_KEY, **kwargs)
+        return ChatOpenAI(
+            model=name,
+            base_url=base_url,
+            api_key=api_key or "not-needed",
+            use_responses_api=False,
+            **kwargs,
+        )
+    if entry is not None and entry.protocol == "openai":
+        api_key = entry.resolved_api_key()
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
+        base_url = entry.resolved_base_url()
+        if base_url:
+            kwargs.setdefault("base_url", base_url)
+        return init_chat_model(f"openai:{name}", **kwargs)
+    if entry is not None and entry.protocol == "azure_openai":
+        endpoint = entry.resolved_base_url()
+        api_key = entry.resolved_api_key()
+        if endpoint:
+            kwargs.setdefault("azure_endpoint", endpoint)
+        if api_key:
+            kwargs.setdefault("api_key", api_key)
+        if entry.api_version:
+            kwargs.setdefault("api_version", entry.api_version)
+        return init_chat_model(f"azure_openai:{name}", **kwargs)
     return init_chat_model(f"{provider}:{name}", **kwargs)

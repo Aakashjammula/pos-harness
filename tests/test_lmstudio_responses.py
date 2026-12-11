@@ -138,3 +138,46 @@ def test_turns_share_one_connection_pool():
     b = config.build_model("lmstudio:spark")
     assert a.http_client is b.http_client
     assert a.http_async_client is b.http_async_client
+
+
+# Recorded from LM Studio (Dec 2026): a tool call's arguments come only in
+# `...arguments.done`, with no `...arguments.delta` before it.
+_TOOL_START = {"type": "response.output_item.added", "output_index": 0, "item": {"id": "fc_1", "type": "function_call", "status": "in_progress", "arguments": "", "call_id": "call_1", "name": "ls"}, "sequence_number": 1}
+_TOOL_DONE = {"type": "response.function_call_arguments.done", "item_id": "fc_1", "output_index": 0, "arguments": '{"path":"/home"}', "sequence_number": 3}
+_TOOL_END = [
+    {"type": "response.output_item.done", "output_index": 0, "item": {"id": "fc_1", "type": "function_call", "status": "completed", "arguments": '{"path":"/home"}', "call_id": "call_1", "name": "ls"}, "sequence_number": 4},
+    SSE[-1],
+]
+
+
+class _RecordedEvents(_Recorded):
+    def __init__(self, events: list[dict]) -> None:
+        super().__init__()
+        self.events = events
+
+    def _response(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        body = b"".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n".encode() for e in self.events)
+        parts = [body[i : i + 23] for i in range(0, len(body), 23)]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Bytes(parts))
+
+
+def _tool_calls(events: list[dict]) -> list[dict]:
+    full = None
+    for chunk in _model(_RecordedEvents(events)).stream("list /home"):
+        full = chunk if full is None else full + chunk
+    return full.tool_calls
+
+
+def test_tool_arguments_sent_only_in_done_still_arrive():
+    calls = _tool_calls([SSE[0], _TOOL_START, _TOOL_DONE, *_TOOL_END])
+    assert [(c["name"], c["args"]) for c in calls] == [("ls", {"path": "/home"})]
+
+
+def test_tool_arguments_streamed_as_deltas_are_not_doubled():
+    deltas = [
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '{"path":', "sequence_number": 2},
+        {"type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": '"/home"}', "sequence_number": 2},
+    ]
+    calls = _tool_calls([SSE[0], _TOOL_START, *deltas, _TOOL_DONE, *_TOOL_END])
+    assert [(c["name"], c["args"]) for c in calls] == [("ls", {"path": "/home"})]

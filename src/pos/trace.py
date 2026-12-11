@@ -53,6 +53,17 @@ def _count_tokens(message: ToolMessage) -> int:
         return max(1, len(str(message.content)) // 4)
 
 
+def _count_text(text: str) -> int:
+    """Counts a piece of text's tokens, as _count_tokens does a message's."""
+    global _counter_model
+    try:
+        if _counter_model is None:
+            _counter_model = config.build_model(config.MODEL_NAME)
+        return _counter_model.get_num_tokens(text)
+    except Exception:  # noqa: BLE001 -- counting must never break a reply
+        return max(1, len(text) // 4)
+
+
 def _split_delta(delta: int, results: list[ToolMessage | None]) -> list[int]:
     """Divides one round's growth between the tools that caused it.
 
@@ -107,10 +118,12 @@ def build_trace(
 
     input_tokens = output_tokens = total_tokens = 0
     cache_read = cache_creation = reasoning_tokens = 0
+    reasoning_estimated = False
     # Priced per round: a long-context tier applies to one request's input,
     # so summing a turn's rounds first billed a 5-round turn of small
     # prompts as if it were one huge prompt.
     turn_cost = 0.0
+    unpriced = 0  # rounds whose model has no known price
     # Prices are per provider, so they follow the configured spec, not the
     # model id the reply reported -- the same model costs differently on
     # Azure and on OpenAI.
@@ -136,16 +149,33 @@ def build_trace(
         # charge on top: the model thinks, we're billed for it at the output
         # rate, and the thinking itself is stripped from the reply. So this
         # is recorded for visibility only -- cost_usd below must not add it.
-        reasoning_tokens += out_details.get("reasoning") or 0
+        reasoning = "".join(
+            block.get("reasoning") or "" for block in msg.content_blocks if block.get("type") == "reasoning"
+        )
+        round_reasoning = out_details.get("reasoning") or 0
+        # llama.cpp's server sends the thinking but no count of it: counted
+        # here instead, and marked as an estimate.
+        round_estimated = not round_reasoning and bool(reasoning.strip())
+        if round_estimated:
+            # Never more than the round's whole output, which includes it.
+            estimate, output = _count_text(reasoning), usage.get("output_tokens") or 0
+            round_reasoning = min(estimate, output) if output else estimate
+        reasoning_estimated = reasoning_estimated or round_estimated
+        reasoning_tokens += round_reasoning
         round_reported = "cache_read" in details
         cache_reported = cache_reported or round_reported
-        turn_cost += pricing.cost_usd(
+        round_cost = pricing.call_cost(
             spec,
             round_input,
             usage.get("output_tokens") or 0,
             details.get("cache_read") or 0,
             details.get("cache_creation") or 0,
+            reported=msg.response_metadata.get("model_name"),
         )
+        if round_cost is None:
+            unpriced += 1
+        else:
+            turn_cost += round_cost
 
         # How much bigger this round's prompt was than the last one's. On the
         # first round there is nothing to compare against: its input is the
@@ -155,7 +185,8 @@ def build_trace(
             "index": index,
             "input_tokens": round_input,
             "output_tokens": usage.get("output_tokens") or 0,
-            "reasoning_tokens": out_details.get("reasoning") or 0,
+            "reasoning_tokens": round_reasoning,
+            "reasoning_estimated": round_estimated,
             "cache_read": details.get("cache_read") or 0,
             "cache_creation": details.get("cache_creation") or 0,
             "cache_reported": round_reported,
@@ -169,11 +200,7 @@ def build_trace(
             # What it thought first, for models that report it (LM Studio's
             # reasoning_content). A round can be all thinking and no text --
             # this is then the only record of why the reply came back empty.
-            "reasoning": "".join(
-                block.get("reasoning") or ""
-                for block in msg.content_blocks
-                if block.get("type") == "reasoning"
-            ),
+            "reasoning": reasoning,
         })
 
     final = ai_messages[-1] if ai_messages else None
@@ -229,8 +256,13 @@ def build_trace(
             "cache_read": cache_read,
             "cache_creation": cache_creation,
             "reasoning_tokens": reasoning_tokens,
+            # True when some of it was counted here, not reported by the server.
+            "reasoning_estimated": reasoning_estimated,
             "context_tokens": context_tokens,
-            "cost_usd": turn_cost,
+            # None when no round could be priced; `cost_known` is False when
+            # any couldn't -- the UI says "unknown" or "partial", not $0.
+            "cost_usd": None if ai_messages and unpriced == len(ai_messages) else turn_cost,
+            "cost_known": unpriced == 0,
             "cache_reported": cache_reported,
             # The rounds' generating time, summed: tok/s for the whole turn
             # without the tool runs between rounds. None when no round was timed.

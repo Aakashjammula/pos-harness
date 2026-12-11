@@ -14,6 +14,13 @@ model stays a plain `ChatOpenAI`; only the HTTP transport underneath it
 renames those events (and, for a non-streamed reply, moves the reasoning
 text into the summary) so LangChain's own parser picks them up. Nothing
 else in a request or reply is touched.
+
+A second gap: some LM Studio builds stream a tool call's arguments only in
+`response.function_call_arguments.done`, with no `...delta` events before
+it, and langchain-openai builds the arguments from the deltas alone -- so
+every tool call arrived with `{}`. When a call's `done` comes without any
+delta, the transport puts one delta holding the whole arguments in front
+of it.
 """
 
 from __future__ import annotations
@@ -70,6 +77,44 @@ def rewrite_line(line: bytes) -> bytes:
     return b"data: " + json.dumps(rewrite_event(event)).encode()
 
 
+_ARGS_DELTA = "response.function_call_arguments.delta"
+_ARGS_DONE = "response.function_call_arguments.done"
+
+
+class _Rewriter:
+    """Rewrites one stream's lines; remembers which tool calls got deltas."""
+
+    def __init__(self) -> None:
+        self.with_deltas: set[str] = set()
+
+    def line(self, line: bytes) -> bytes:
+        if line.startswith(b"data:"):
+            try:
+                event = json.loads(line[len(b"data:") :])
+            except ValueError:
+                event = None
+            if isinstance(event, dict):
+                kind, item = event.get("type"), str(event.get("item_id"))
+                if kind == _ARGS_DELTA:
+                    self.with_deltas.add(item)
+                elif kind == _ARGS_DONE and item not in self.with_deltas and event.get("arguments"):
+                    self.with_deltas.add(item)
+                    delta = {
+                        "type": _ARGS_DELTA,
+                        "item_id": event.get("item_id"),
+                        "output_index": event.get("output_index"),
+                        "delta": event["arguments"],
+                        "sequence_number": event.get("sequence_number"),
+                    }
+                    # The delta ends the event the server's `event:` line opened;
+                    # the `done` follows as an event of its own.
+                    return (
+                        b"data: " + json.dumps(delta).encode() + b"\n\n"
+                        + f"event: {_ARGS_DONE}".encode() + b"\n" + line
+                    )
+        return rewrite_line(line)
+
+
 def _rewrite_body(body: bytes) -> bytes:
     """A whole (non-streamed) response, with its reasoning in `summary`."""
     try:
@@ -83,25 +128,25 @@ def _rewrite_body(body: bytes) -> bytes:
 
 def _lines(chunks: Iterator[bytes]) -> Iterator[bytes]:
     """Re-splits a byte stream on newlines; an event can span two reads."""
-    pending = b""
+    rewriter, pending = _Rewriter(), b""
     for chunk in chunks:
         pending += chunk
         *whole, pending = pending.split(b"\n")
         for line in whole:
-            yield rewrite_line(line) + b"\n"
+            yield rewriter.line(line) + b"\n"
     if pending:
-        yield rewrite_line(pending)
+        yield rewriter.line(pending)
 
 
 async def _alines(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
-    pending = b""
+    rewriter, pending = _Rewriter(), b""
     async for chunk in chunks:
         pending += chunk
         *whole, pending = pending.split(b"\n")
         for line in whole:
-            yield rewrite_line(line) + b"\n"
+            yield rewriter.line(line) + b"\n"
     if pending:
-        yield rewrite_line(pending)
+        yield rewriter.line(pending)
 
 
 class _Stream(httpx.SyncByteStream):

@@ -39,12 +39,31 @@ export interface Round {
   gen_ms?: number | null;
 }
 
+export interface CallBreakdown {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number | null;
+  cost_known: boolean;
+  estimated: boolean;
+}
+
 export interface Usage {
   input_tokens?: number;
   output_tokens?: number;
   total_tokens?: number;
   context_window?: number;
-  cost_usd?: number;
+  /** Estimated from list prices; null when no call's price was known. */
+  cost_usd?: number | null;
+  /** False when some call had no known price: `cost_usd` leaves it out.
+   * Absent on turns recorded before this was tracked. */
+  cost_known?: boolean;
+  /** True when some call's tokens were counted here because the provider
+   * reported none (a round that was stopped or failed). */
+  estimated?: boolean;
+  /** Every model call of the turn by what it was for: "chat", "compaction"
+   * (summarizing a long chat), "retry", "title". */
+  breakdown?: Record<string, CallBreakdown>;
   cache_read?: number;
   cache_creation?: number;
   // A breakdown of output_tokens, not an addition to it: hidden thinking,
@@ -79,12 +98,23 @@ export function latencyOf(usage?: { ttft_ms?: number | null; total_ms?: number }
   return usage?.total_ms != null ? { ttft: usage.ttft_ms ?? null, total: usage.total_ms } : undefined;
 }
 
+export interface TurnAttachment {
+  filename: string;
+  name: string;
+  mime: string;
+  kind: "image" | "file";
+  url: string;
+  path?: string;
+}
+
 export interface TranscriptLine {
   id: string;
   who: "you" | "bot" | "system" | "error";
   text: string;
-  /** Images sent with your message, as data: URLs for the thumbnails. */
+  /** Images sent with your message, as data: or /sessions/.../attachments/... URLs. */
   images?: string[];
+  /** Non-image file attachments (PDFs, docs, CSVs, etc.) saved in data/uploads/<thread_id>/. */
+  attachments?: TurnAttachment[];
   /** Tool calls seen while the reply is still streaming. Replaced by
    * `usage.tool_calls` once the turn finishes. */
   liveCalls?: ToolCall[];

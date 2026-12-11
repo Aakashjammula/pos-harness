@@ -1,4 +1,5 @@
 import { API_URL } from "./config";
+import type { TurnAttachment } from "./types";
 
 export interface FileEntry {
   name: string;
@@ -94,16 +95,24 @@ export function readBase64(file: File): Promise<string> {
   });
 }
 
-/** Copies a document into the open folder's uploads/; returns its path there. */
-export async function uploadDocument(folder: string, file: File): Promise<string> {
-  const res = await fetch(`${API_URL}/fs/upload`, {
+/** Saves a document or image into data/uploads/<thread_id>/ (works in Chat and Code mode). */
+export async function uploadThreadAttachment(
+  file: File,
+  threadId?: string | null,
+): Promise<TurnAttachment & { thread_id: string }> {
+  const res = await fetch(`${API_URL}/attachments/upload`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ folder, name: file.name, data: await readBase64(file) }),
+    body: JSON.stringify({
+      ...(threadId ? { thread_id: threadId } : {}),
+      name: file.name,
+      mime: file.type || "application/octet-stream",
+      data: await readBase64(file),
+    }),
   });
   if (!res.ok) {
     const detail = await res.json().then((d) => d.detail).catch(() => null);
     throw new Error(typeof detail === "string" ? detail : `Upload failed (${res.status})`);
   }
-  return (await res.json()).path;
+  return res.json();
 }
