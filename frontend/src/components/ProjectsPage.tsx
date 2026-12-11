@@ -197,13 +197,14 @@ export function ProjectsPage({
     try {
       await deleteProjectFile(targetId, filename);
       setFiles((prev) => prev.filter((f) => f.name !== filename));
-      let updatedProj: ChatProject | null = null;
+      const existing = projects.find((p) => p.id === targetId);
+      const updatedProj = existing
+        ? { ...existing, files: (existing.files ?? []).filter((f) => f.name !== filename) }
+        : null;
       setProjects((prev) =>
-        prev.map((p) => {
-          if (p.id !== targetId) return p;
-          updatedProj = { ...p, files: (p.files ?? []).filter((f) => f.name !== filename) };
-          return updatedProj;
-        }),
+        prev.map((p) =>
+          p.id === targetId ? { ...p, files: (p.files ?? []).filter((f) => f.name !== filename) } : p,
+        ),
       );
       if (activeProjectId === targetId && updatedProj) onSelectProject(updatedProj);
     } catch (e) {

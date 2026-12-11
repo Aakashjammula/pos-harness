@@ -375,8 +375,9 @@ def notes_prompt(messages: list[Any], window: int, focus: str | None = None) -> 
     if focus:
         clean_focus = " ".join(focus.replace('"', "'").split())[:500]
         if clean_focus:
+            escaped_focus = clean_focus.replace("{", "{{").replace("}", "}}")
             marker = "\n\nWrite exactly these four sections:"
-            template = template.replace(marker, "\n" + FOCUS_RULE.format(focus=clean_focus) + marker, 1)
+            template = template.replace(marker, "\n" + FOCUS_RULE.format(focus=escaped_focus) + marker, 1)
     return template.format(conversation=conversation, words=int(notes_tokens(window) * 0.6))
 
 
