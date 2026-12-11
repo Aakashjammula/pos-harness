@@ -600,18 +600,14 @@ export function ChatPanel({
             Features
           </button>
         )}
-        {chatMode && onOpenProjects && (
+        {chatMode && activeProjectName && onOpenProjects && (
           <button
             type="button"
             onClick={onOpenProjects}
-            title="Assign a Chat Project (shared instructions & knowledge files)"
-            className={`rounded-full border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
-              activeProjectName
-                ? "border-accent/50 bg-accent/10 text-accent"
-                : "border-border text-text-muted hover:border-text-muted hover:text-text"
-            }`}
+            title="Active Chat Project — click to switch or edit"
+            className="rounded-full border border-accent/50 bg-accent/10 px-2.5 py-1 text-[12.5px] font-medium text-accent transition-colors hover:border-accent"
           >
-            {activeProjectName ? `Project: ${activeProjectName}` : "Projects"}
+            {activeProjectName}
           </button>
         )}
         {lines.some((l) => l.usage) && (

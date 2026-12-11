@@ -93,7 +93,7 @@ export function MemoryEditorModal({ folder, onClose }: MemoryEditorModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Edit AGENTS.md memory"
-        className="flex w-full max-w-[680px] flex-col rounded-xl border border-border bg-surface shadow-[var(--shadow)]"
+        className="flex w-full max-w-[680px] flex-col rounded-xl border border-border bg-bg shadow-[var(--shadow)]"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
@@ -271,7 +271,7 @@ export function DoctorModal({ folder, model, onClose }: DoctorModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Diagnostics (/doctor)"
-        className="flex w-full max-w-[600px] flex-col rounded-xl border border-border bg-surface shadow-[var(--shadow)]"
+        className="flex w-full max-w-[600px] flex-col rounded-xl border border-border bg-bg shadow-[var(--shadow)]"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>

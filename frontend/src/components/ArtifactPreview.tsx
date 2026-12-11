@@ -98,7 +98,7 @@ export function ArtifactPreview({
 
   const card = (
     <div
-      className={`flex flex-col overflow-hidden rounded-xl border border-border bg-surface ${
+      className={`flex flex-col overflow-hidden rounded-xl border border-border bg-bg ${
         mode === "modal" ? "h-[82vh] w-full max-w-[960px] shadow-[var(--shadow)]" : "h-full w-full"
       } ${className}`}
     >
@@ -174,7 +174,7 @@ export function ArtifactPreview({
       </div>
 
       {/* Body */}
-      <div className="min-h-0 flex-1 overflow-auto bg-surface">
+      <div className="min-h-0 flex-1 overflow-auto bg-bg">
         {view === "code" ? (
           <pre className="m-0 h-full overflow-auto bg-surface-sunken p-4 font-mono text-[13px] leading-relaxed text-text">
             <code>{artifact.code}</code>

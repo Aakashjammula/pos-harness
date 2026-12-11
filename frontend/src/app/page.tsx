@@ -29,7 +29,7 @@ import { checkFolderTrust, setFolderTrust } from "@/lib/files";
 import { compactThread } from "@/lib/commands";
 import { DoctorModal, MemoryEditorModal } from "@/components/CommandModals";
 import { assignSessionProject, getSessionProject, type ChatProject } from "@/lib/projects";
-import { ProjectsModal } from "@/components/ProjectsModal";
+import { ProjectsPage } from "@/components/ProjectsPage";
 import { ArtifactPreview, type ArtifactItem } from "@/components/ArtifactPreview";
 import { ApprovalCard } from "@/components/ApprovalCard";
 import { FeaturesDialog } from "@/components/FeaturesDialog";
@@ -413,6 +413,7 @@ export default function Home() {
         setChatSandbox(sandbox_level ?? null);
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setShowScheduled(false);
+        setShowProjectsModal(false);
         if (summary.unread) {
           // Opening a scheduled run's chat is reading it.
           await markSessionRead(summary.id);
@@ -447,6 +448,7 @@ export default function Home() {
       setChatSandbox(null);
       setOpenedMissing(false);
       setShowScheduled(false);
+      setShowProjectsModal(false);
     },
     [session, workspace, setAppMode]
   );
@@ -487,6 +489,7 @@ export default function Home() {
       session.newChat();
       setOpenedMissing(false);
       setShowScheduled(false);
+      setShowProjectsModal(false);
       if (next === "chat") {
         setShowFiles(false);
         setShowFeatures(false);
@@ -501,6 +504,7 @@ export default function Home() {
     setChatSandbox(null);
     setOpenedMissing(false);
     setShowScheduled(false);
+    setShowProjectsModal(false);
     if (!isChatMode) {
       workspace.setFolder(null);
       workspace.openFolder();
@@ -557,12 +561,37 @@ export default function Home() {
         }}
         onOpenFolder={workspace.openFolder}
         onOpenSettings={() => setShowSettings(true)}
-        onOpenScheduled={() => setShowScheduled(true)}
+        onOpenScheduled={() => {
+          setShowProjectsModal(false);
+          setShowScheduled(true);
+        }}
         scheduledOpen={showScheduled}
+        onOpenProjects={() => {
+          setShowScheduled(false);
+          setShowTrace(false);
+          setShowProjectsModal(true);
+        }}
+        projectsOpen={showProjectsModal}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
-      {showScheduled ? (
+      {showProjectsModal ? (
+        <ProjectsPage
+          activeProjectId={activeProject?.id ?? null}
+          onSelectProject={async (proj) => {
+            setActiveProject(proj);
+            if (session.threadId) {
+              await assignSessionProject(session.threadId, proj?.id ?? null).catch(() => {});
+            }
+          }}
+          onStartChatInProject={(proj) => {
+            setActiveProject(proj);
+            setShowProjectsModal(false);
+            session.newChat();
+          }}
+          onBack={() => setShowProjectsModal(false)}
+        />
+      ) : showScheduled ? (
         <ScheduledPage
           folders={[...new Set((sessions ?? []).map((s) => s.folder).filter((f): f is string => !!f))]}
           currentFolder={workspace.folderPath}
@@ -790,19 +819,6 @@ export default function Home() {
           folder={isChatMode ? null : workspace.folderPath}
           model={model || null}
           onClose={() => setShowDoctorModal(false)}
-        />
-      )}
-      {showProjectsModal && (
-        <ProjectsModal
-          open={showProjectsModal}
-          activeProjectId={activeProject?.id ?? null}
-          onSelectProject={async (proj) => {
-            setActiveProject(proj);
-            if (session.threadId) {
-              await assignSessionProject(session.threadId, proj?.id ?? null).catch(() => {});
-            }
-          }}
-          onClose={() => setShowProjectsModal(false)}
         />
       )}
       {activeArtifact && (

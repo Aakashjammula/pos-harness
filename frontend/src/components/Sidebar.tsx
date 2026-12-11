@@ -21,6 +21,9 @@ interface SidebarProps {
   onOpenScheduled: () => void;
   /** Highlights the Scheduled entry while its page is open. */
   scheduledOpen?: boolean;
+  onOpenProjects?: () => void;
+  /** Highlights the Projects entry while its page is open. */
+  projectsOpen?: boolean;
   /** Narrow screens: the list is a drawer, shown while this is true. */
   open?: boolean;
   onClose?: () => void;
@@ -52,6 +55,8 @@ export function Sidebar({
   onOpenSettings,
   onOpenScheduled,
   scheduledOpen = false,
+  onOpenProjects,
+  projectsOpen = false,
   open = false,
   onClose,
 }: SidebarProps) {
@@ -298,11 +303,25 @@ export function Sidebar({
         </button>
       )}
 
+      {appMode === "chat" && onOpenProjects && (
+        <button
+          type="button"
+          onClick={close(onOpenProjects)}
+          aria-current={projectsOpen ? "page" : undefined}
+          className={`mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+            projectsOpen ? "bg-surface-sunken text-text" : "text-text-muted"
+          }`}
+        >
+          <FolderIcon className="h-4 w-4 shrink-0" />
+          Projects
+        </button>
+      )}
+
       <button
         type="button"
         onClick={close(onOpenScheduled)}
         aria-current={scheduledOpen ? "page" : undefined}
-        className={`mx-2 ${appMode === "chat" ? "mt-1.5 " : ""}flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+        className={`mx-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
           scheduledOpen ? "bg-surface-sunken text-text" : "text-text-muted"
         }`}
       >
