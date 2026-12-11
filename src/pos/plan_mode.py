@@ -24,7 +24,7 @@ from pos import features
 
 REFUSAL_PREFIX = "Plan mode: "
 # Tools that only read, or only talk to the user, whatever the mode.
-READ_TOOLS = {"ls", "read_file", "glob", "grep", "skill", "submit_plan"}
+READ_TOOLS = {"ls", "read_file", "glob", "grep", "skill", "submit_plan", "explore_codebase"}
 WRITE_TOOLS = {"write_file", "edit_file"}
 _PATH_ARGS = ("file_path", "path")
 

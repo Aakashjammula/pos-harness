@@ -46,7 +46,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Literal
 
@@ -700,6 +700,12 @@ def _stored_turn_event(thread_id: str, turn_id: int) -> dict | None:
         conn.close()
 
 
+def _folder_trusted(folder: str | None) -> bool:
+    """Whether a Code-mode run may treat `folder` as trusted (its own seam, so
+    tests can trust their temp folders without touching the trust store)."""
+    return folders.is_trusted(folder)
+
+
 async def run_turn(body: ChatBody, unattended: Unattended | None = None) -> AsyncIterator[str]:
     """Runs one turn of a chat and yields it as server-sent events (_run_turn).
 
@@ -931,19 +937,36 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         recheck = None
         if unattended is None and thread_id and body.edit_of is None:
             recheck = await asyncio.to_thread(_pending_calls, thread_id)
-        if body.restricted and not is_chat_mode:
+        # Trust is decided here, not by the client: a request that leaves
+        # `restricted` out (an older tab, a trust check still loading, a
+        # script) must not run an untrusted folder as trusted. Scheduled
+        # runs keep what the user set up when creating them.
+        restricted = (
+            not is_chat_mode
+            and unattended is None
+            and (body.restricted or not await asyncio.to_thread(_folder_trusted, body.folder))
+        )
+        if restricted:
             if permission_mode in ("auto", "full"):
                 permission_mode = "manual"
             chat_level = "strict"
         project_ctx = ""
         if is_chat_mode:
-            if body.project_id:
-                await asyncio.to_thread(projects_mod.assign_session, thread_id, body.project_id)
-            proj = await asyncio.to_thread(
-                lambda: projects_mod.get_project(body.project_id) if body.project_id else projects_mod.get_session_project(thread_id)
-            )
-            if proj:
-                project_ctx = await asyncio.to_thread(projects_mod.build_project_context, proj["id"])
+            try:
+                if body.project_id:
+                    await asyncio.to_thread(projects_mod.assign_session, thread_id, body.project_id)
+                proj = await asyncio.to_thread(
+                    lambda: projects_mod.get_project(body.project_id) if body.project_id else projects_mod.get_session_project(thread_id)
+                )
+                if proj:
+                    project_ctx = await asyncio.to_thread(projects_mod.build_project_context, proj["id"])
+            except (LookupError, ValueError):
+                # The project was deleted (maybe in another tab) or the id is
+                # bad: the chat goes on without it instead of failing on
+                # every message.
+                with suppress(LookupError, ValueError):
+                    await asyncio.to_thread(projects_mod.assign_session, thread_id, None)
+                project_ctx = ""
         # "Always allow in this chat", saved so it survives a restart.
         always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
         # Before the agent: its shell commands watch this too, so Stop
@@ -974,7 +997,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
                 sandbox_level=chat_level,
-                trusted=is_chat_mode or not body.restricted,
+                trusted=not restricted,
                 extra_instructions=project_ctx,
                 # Only a level this model has, in its provider's words; a
                 # model without thinking, or a level saved under another

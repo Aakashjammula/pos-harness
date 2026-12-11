@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import BaseModel
 
 from pos import agent, compaction, config, db, folders, mcp, providers, sandbox, skills
@@ -142,69 +142,123 @@ def save_memory(body: MemorySaveBody) -> dict[str, Any]:
 
 
 @router.post("/compact")
-def compact_thread(body: CompactBody, request: Request) -> dict[str, Any]:
-    """Compacts older messages in a thread's checkpoint into a summary note."""
+async def compact_thread(body: CompactBody, request: Request) -> dict[str, Any]:
+    """Compacts older messages of the branch on show into a summary note.
+
+    Under the chat's lock, and refused while a reply runs: both write the
+    chat's checkpoints. The result is a new checkpoint (child of the one it
+    compacts), and the branch's last turn moves to it -- so the next message
+    goes on from the compacted state, and the old one stays as history.
+    """
+    import asyncio
+
+    from pos import app as app_mod
+    from pos import branches
+
     checkpointer = getattr(request.app.state, "checkpointer", None)
     if checkpointer is None:
         raise HTTPException(status_code=404, detail="Checkpointer is not available.")
+    async with app_mod._LOCKS.setdefault(body.thread_id, asyncio.Lock()):
+        run = app_mod._RUNS.get(body.thread_id)
+        if run is not None and not (run.finished or run.worker).done():
+            raise HTTPException(status_code=409, detail="Stop the reply before compacting.")
+        return await asyncio.to_thread(_compact, checkpointer, body, branches)
 
-    tup = checkpointer.get_tuple({"configurable": {"thread_id": body.thread_id}})
-    if tup is None:
-        raise HTTPException(status_code=404, detail=f"No checkpoint found for thread '{body.thread_id}'.")
 
-    channel_values = tup.checkpoint.get("channel_values") or {}
-    messages = list(channel_values.get("messages") or [])
-    if len(messages) < 4:
-        return {"compacted": False, "reason": "Chat is already short."}
+def _compact(checkpointer: Any, body: CompactBody, branches: Any) -> dict[str, Any]:
+    from langgraph.checkpoint.base import create_checkpoint
 
-    tokens_before = compaction.count_tokens(messages)
-    cutoff_index = max(1, len(messages) - 2)
-    if not getattr(messages[cutoff_index], "id", None):
-        messages[cutoff_index] = messages[cutoff_index].model_copy(
-            update={"id": f"msg-{uuid.uuid4().hex[:12]}"}
+    conn = db.connect()
+    try:
+        head = branches.head(conn, body.thread_id)
+        if head is not None and head["role"] == "assistant" and head["end_checkpoint"]:
+            column, base_id = "end_checkpoint", head["end_checkpoint"]
+        elif head is not None and head["role"] == "user" and head["base_checkpoint"]:
+            column, base_id = "base_checkpoint", head["base_checkpoint"]
+        else:
+            column, base_id = None, None
+        cfg: dict[str, Any] = {"thread_id": body.thread_id, "checkpoint_ns": ""}
+        if base_id:
+            cfg["checkpoint_id"] = base_id
+        tup = checkpointer.get_tuple({"configurable": cfg})
+        if tup is None:
+            raise HTTPException(status_code=404, detail=f"No checkpoint found for thread '{body.thread_id}'.")
+
+        channel_values = tup.checkpoint.get("channel_values") or {}
+        messages = list(channel_values.get("messages") or [])
+        if len(messages) < 4:
+            return {"compacted": False, "reason": "Chat is already short."}
+
+        tokens_before = compaction.count_tokens(messages)
+        cutoff_index = max(1, len(messages) - 2)
+        # A tool result must stay with the call that asked for it: a kept
+        # tail opening on one is refused by the providers (HTTP 400).
+        while cutoff_index > 0 and isinstance(messages[cutoff_index], ToolMessage):
+            cutoff_index -= 1
+        if cutoff_index < 1:
+            return {"compacted": False, "reason": "Nothing old enough to compact."}
+        if not getattr(messages[cutoff_index], "id", None):
+            messages[cutoff_index] = messages[cutoff_index].model_copy(
+                update={"id": f"msg-{uuid.uuid4().hex[:12]}"}
+            )
+        cutoff_id = messages[cutoff_index].id
+
+        before = messages[:cutoff_index]
+        notes = compaction.fallback_notes(before)
+        focus_text = (body.focus or "").strip()
+        if focus_text:
+            notes = f"Focus: {focus_text}\n\n{notes}"
+
+        calls, changed_files = compaction.tool_log(before)
+        users = compaction.user_messages(before)
+        window = config.CONTEXT_WINDOW_OVERRIDE or 64_000
+        note = compaction.build_note(
+            users=users,
+            notes=notes,
+            calls=calls,
+            files=changed_files,
+            history_path=None,
+            window=window,
         )
-    cutoff_id = messages[cutoff_index].id
 
-    before = messages[:cutoff_index]
-    notes = compaction.fallback_notes(before)
-    focus_text = (body.focus or "").strip()
-    if focus_text:
-        notes = f"Focus: {focus_text}\n\n{notes}"
+        prev_event = channel_values.get(compaction.EVENT_KEY) or {}
+        new_event = {
+            "cutoff_id": cutoff_id,
+            "note": note,
+            "note_id": f"compaction-{uuid.uuid4().hex[:12]}",
+            "notes": notes,
+            "count": (prev_event.get("count") or 0) + 1,
+            "ai_total": sum(isinstance(m, AIMessage) for m in messages),
+            "quick": 0,
+            "history": prev_event.get("history"),
+            "usage": prev_event.get("usage") or {},
+        }
 
-    calls, changed_files = compaction.tool_log(before)
-    users = compaction.user_messages(before)
-    window = config.CONTEXT_WINDOW_OVERRIDE or 64_000
-    note = compaction.build_note(
-        users=users,
-        notes=notes,
-        calls=calls,
-        files=changed_files,
-        history_path=None,
-        window=window,
-    )
+        effective_after = compaction.CompactionMiddleware.effective(messages, new_event)
+        tokens_after = compaction.count_tokens(effective_after)
+        saved_tokens = max(0, tokens_before - tokens_after)
 
-    prev_event = channel_values.get(compaction.EVENT_KEY) or {}
-    new_event = {
-        "cutoff_id": cutoff_id,
-        "note": note,
-        "note_id": f"compaction-{uuid.uuid4().hex[:12]}",
-        "notes": notes,
-        "count": (prev_event.get("count") or 0) + 1,
-        "ai_total": sum(isinstance(m, AIMessage) for m in messages),
-        "quick": 0,
-        "history": prev_event.get("history"),
-        "usage": prev_event.get("usage") or {},
-    }
-
-    effective_after = compaction.CompactionMiddleware.effective(messages, new_event)
-    tokens_after = compaction.count_tokens(effective_after)
-    saved_tokens = max(0, tokens_before - tokens_after)
-
-    new_checkpoint = copy.deepcopy(tup.checkpoint)
-    new_values = new_checkpoint.setdefault("channel_values", {})
-    new_values["messages"] = messages
-    new_values[compaction.EVENT_KEY] = new_event
-    checkpointer.put(tup.config, new_checkpoint, tup.metadata or {}, {})
+        # A new checkpoint, not the old one rewritten: its parent is the
+        # one compacted, and the channels written get new versions.
+        values = dict(copy.deepcopy(channel_values))
+        values["messages"] = messages
+        values[compaction.EVENT_KEY] = new_event
+        versions = dict(tup.checkpoint.get("channel_versions") or {})
+        new_versions = {}
+        for channel in ("messages", compaction.EVENT_KEY):
+            new_versions[channel] = checkpointer.get_next_version(versions.get(channel), None)
+        versions.update(new_versions)
+        step = int((tup.metadata or {}).get("step", 0)) + 1
+        base = {**tup.checkpoint, "channel_values": values, "channel_versions": versions}
+        new_checkpoint = create_checkpoint(base, None, step)
+        metadata = {**(tup.metadata or {}), "source": "update", "step": step, "parents": {}}
+        saved = checkpointer.put(tup.config, new_checkpoint, metadata, new_versions)
+        new_id = saved["configurable"]["checkpoint_id"]
+        if column is not None:
+            conn.execute(f"UPDATE turns SET {column} = ? WHERE id = ?", (new_id, head["id"]))
+            conn.commit()
+    finally:
+        conn.close()
 
     return {
         "compacted": True,

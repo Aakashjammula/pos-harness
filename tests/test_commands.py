@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.sqlite import SqliteSaver
 
@@ -53,6 +53,7 @@ def test_doctor_without_and_with_folder(tmp_path):
     assert body2["folder"]["trusted"] is False
     assert "AGENTS.md" in body2["folder"]["risks"]
 
+    folders.remember(str(proj))
     folders.trust_folder(str(proj))
     r3 = client.get("/commands/doctor", params={"folder": str(proj)})
     assert r3.status_code == 200
@@ -177,3 +178,34 @@ def test_compact_thread_lifecycle(tmp_path):
         assert event is not None
         assert event["cutoff_id"] == "m5"
         assert "Focus: keep invoice pagination details" in event["note"]
+
+
+def test_compact_keeps_tool_call_with_its_result_and_writes_a_new_checkpoint():
+    with SqliteSaver.from_conn_string(":memory:") as saver:
+        client = _make_client(checkpointer=saver)
+        cfg = {"configurable": {"thread_id": "tools", "checkpoint_ns": ""}}
+        cp = empty_checkpoint()
+        cp["channel_values"] = {
+            "messages": [
+                HumanMessage("Look at the repo.", id="u1"),
+                AIMessage("Done. " + ("details " * 300), id="a1"),
+                HumanMessage("Read main.py.", id="u2"),
+                AIMessage("", id="a2", tool_calls=[{"id": "c1", "name": "read_file", "args": {"file_path": "main.py"}}]),
+                ToolMessage("print('hi')", tool_call_id="c1", id="t1"),
+                AIMessage("It prints hi.", id="a3"),
+            ]
+        }
+        old = saver.put(cfg, cp, {"source": "loop", "step": 4, "parents": {}}, {})
+        old_id = old["configurable"]["checkpoint_id"]
+
+        r = client.post("/commands/compact", json={"thread_id": "tools"})
+        assert r.status_code == 200 and r.json()["compacted"] is True
+
+        tup = saver.get_tuple({"configurable": {"thread_id": "tools"}})
+        # The kept tail starts at the call, not at its orphaned result.
+        assert tup.checkpoint["channel_values"][compaction.EVENT_KEY]["cutoff_id"] == "a2"
+        # A new checkpoint, child of the compacted one, which is left as it was.
+        assert tup.config["configurable"]["checkpoint_id"] != old_id
+        assert tup.parent_config["configurable"]["checkpoint_id"] == old_id
+        before = saver.get_tuple({"configurable": {"thread_id": "tools", "checkpoint_ns": "", "checkpoint_id": old_id}})
+        assert compaction.EVENT_KEY not in before.checkpoint["channel_values"]

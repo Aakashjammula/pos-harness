@@ -8,8 +8,11 @@ parent conversation's 32K-64K context clean on local models.
 
 from __future__ import annotations
 
+import asyncio
 import fnmatch
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +27,11 @@ MAX_SEARCH_MATCHES = 30
 MAX_SNIPPET_LINES = 150
 _MAX_SEARCH_FILE_BYTES = 1_048_576  # 1 MiB
 _MAX_MATCH_LINE_CHARS = 200
+# One search reads at most this many files, for at most this long: with no
+# match, an unbounded walk of a big repo (build output, vendored code) ties
+# up the run for minutes.
+MAX_SEARCH_FILES = 5_000
+SEARCH_SECONDS = 10.0
 _BINARY_PROBE_BYTES = 4096
 
 EXPLORE_SYSTEM_PROMPT = (
@@ -141,6 +149,9 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
         match_full_path = "/" in pattern
         matches: list[str] = []
         truncated = False
+        scanned = 0
+        deadline = time.monotonic() + SEARCH_SECONDS
+        cut_short = ""
 
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(
@@ -148,6 +159,9 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
             )
             current_dir = Path(dirpath)
             for filename in sorted(filenames):
+                if scanned >= MAX_SEARCH_FILES or time.monotonic() > deadline:
+                    cut_short = f"\n... (search stopped after {scanned} files; narrow it with `glob` or a path)"
+                    break
                 file_path = current_dir / filename
                 try:
                     resolved = file_path.resolve()
@@ -167,6 +181,7 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
                     continue
                 if _is_binary_file(resolved):
                     continue
+                scanned += 1
                 try:
                     with resolved.open("r", encoding="utf-8", errors="replace") as fh:
                         for lineno, line in enumerate(fh, start=1):
@@ -182,15 +197,15 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
                     continue
                 if truncated:
                     break
-            if truncated:
+            if truncated or cut_short:
                 break
 
         if not matches:
-            return "No matches found."
+            return "No matches found." + cut_short
         out = "\n".join(matches)
         if truncated:
             out += f"\n... (truncated at {MAX_SEARCH_MATCHES} matches)"
-        return out
+        return out + cut_short
 
     def read_snippet(path: str, start_line: int = 1, end_line: int = 120) -> str:
         """Read a bounded range of lines from a text file (max 150 lines)."""
@@ -234,6 +249,9 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
     ]
 
 
+_STOPPED = "Explore stopped: the user pressed Stop."
+
+
 def _run_tool_call(tool_map: dict[str, BaseTool], call: dict[str, Any]) -> ToolMessage:
     """Execute one read-only tool call safely, returning a ToolMessage."""
     name = str(call.get("name") or "")
@@ -259,8 +277,13 @@ def make_explore_tool(
     *,
     max_steps: int = 8,
     max_result_chars: int = 2400,
+    stop: threading.Event | None = None,
 ) -> BaseTool:
-    """Build the `explore_codebase` read-only subagent tool scoped to `root_dir`."""
+    """Build the `explore_codebase` read-only subagent tool scoped to `root_dir`.
+
+    `stop` is the run's Stop: checked before each model call and tool call,
+    so pressing Stop doesn't wait out up to `max_steps` more model calls.
+    """
     root = Path(root_dir).resolve()
     steps_limit = max(1, int(max_steps))
     ro_tools = make_read_only_tools(root)
@@ -274,6 +297,9 @@ def make_explore_tool(
         rel = target.relative_to(root).as_posix()
         prompt = question if rel in ("", ".") else f"Focus on `{rel}`.\n\nQuestion: {question}"
         return [SystemMessage(content=EXPLORE_SYSTEM_PROMPT), HumanMessage(content=prompt)], None
+
+    def _stopped() -> bool:
+        return stop is not None and stop.is_set()
 
     def _finish_at_limit(last_response: Any) -> str:
         partial = _extract_text(last_response) if last_response is not None else ""
@@ -297,6 +323,8 @@ def make_explore_tool(
             bound = model.bind_tools(ro_tools)
             last_response: Any = None
             for _ in range(steps_limit):
+                if _stopped():
+                    return _STOPPED
                 response = bound.invoke(messages)
                 last_response = response
                 messages.append(response)
@@ -305,6 +333,8 @@ def make_explore_tool(
                     answer = _extract_text(response) or "(no answer returned)"
                     return _truncate(answer, max_result_chars)
                 for call in tool_calls:
+                    if _stopped():
+                        return _STOPPED
                     messages.append(_run_tool_call(tool_map, call))
             return _finish_at_limit(last_response)
         except Exception as exc:
@@ -321,10 +351,12 @@ def make_explore_tool(
             bound = model.bind_tools(ro_tools)
             last_response: Any = None
             for _ in range(steps_limit):
+                if _stopped():
+                    return _STOPPED
                 if hasattr(bound, "ainvoke"):
                     response = await bound.ainvoke(messages)
                 else:
-                    response = bound.invoke(messages)
+                    response = await asyncio.to_thread(bound.invoke, messages)
                 last_response = response
                 messages.append(response)
                 tool_calls = getattr(response, "tool_calls", None) or []
@@ -332,7 +364,11 @@ def make_explore_tool(
                     answer = _extract_text(response) or "(no answer returned)"
                     return _truncate(answer, max_result_chars)
                 for call in tool_calls:
-                    messages.append(_run_tool_call(tool_map, call))
+                    if _stopped():
+                        return _STOPPED
+                    # Off the event loop: a search reads files, and a
+                    # blocked loop can't even take a Stop request.
+                    messages.append(await asyncio.to_thread(_run_tool_call, tool_map, call))
             return _finish_at_limit(last_response)
         except Exception as exc:
             return _truncate(f"Explore failed: {exc}", max_result_chars)

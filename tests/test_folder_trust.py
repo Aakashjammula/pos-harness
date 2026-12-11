@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from pos import app as app_mod
@@ -41,3 +42,51 @@ def test_folder_trust_lifecycle_and_risk_scan(tmp_path):
     assert r.status_code == 200
     assert r.json()["trusted"] is False
     assert folders.is_trusted(str(proj)) is False
+
+
+def test_trusting_a_folder_does_not_open_it(tmp_path):
+    """POST /fs/trust must not be a back door into the file panel."""
+    never_opened = tmp_path / "elsewhere"
+    never_opened.mkdir()
+    client = TestClient(app_mod.app)
+
+    r = client.post("/fs/trust", json={"folder": str(never_opened), "trusted": True})
+    assert r.status_code == 400
+    assert folders.is_trusted(str(never_opened)) is False
+    assert folders.is_opened(str(never_opened)) is False
+
+
+@pytest.mark.untrusted_folders
+@pytest.mark.parametrize("restricted_flag", [None, False])
+def test_server_restricts_untrusted_folder_whatever_the_client_sends(tmp_path, monkeypatch, restricted_flag):
+    """A request that leaves out `restricted` (or says False) still runs an
+    untrusted folder restricted: no repo AGENTS.md, Manual, Offline."""
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    folders.remember(str(proj))
+    seen: dict = {}
+
+    def capture(*a, **k):
+        seen.update(k)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(app_mod.agent_mod, "build_agent", capture)
+    body = {"message": "hi", "folder": str(proj), "model": "lmstudio:x", "permission_mode": "full", "sandbox_level": "network"}
+    if restricted_flag is not None:
+        body["restricted"] = restricted_flag
+    with TestClient(app_mod.app) as client:
+        with client.stream("POST", "/chat/stream", json=body) as r:
+            r.read()
+
+    assert seen["trusted"] is False
+    assert seen["permission_mode"] == "manual"
+    assert seen["sandbox_level"] == "strict"
+
+    # Once trusted, the same request runs as asked.
+    folders.trust_folder(str(proj))
+    seen.clear()
+    with TestClient(app_mod.app) as client:
+        with client.stream("POST", "/chat/stream", json=body) as r:
+            r.read()
+    assert seen["trusted"] is True
+    assert seen["permission_mode"] == "full"

@@ -298,3 +298,42 @@ def test_a_later_message_is_editable_from_the_start(chat):
 def test_no_turn_event_for_a_chat_deleted_mid_reply():
     # The chat (and so the turn) went while the reply ran: nothing to announce.
     assert app_mod._stored_turn_event("no-such-chat", 12345) is None
+
+
+def test_the_next_message_goes_on_from_a_compacted_chat(chat, monkeypatch):
+    """/compact writes a new checkpoint; the branch's last turn moves to it,
+    so the next run starts compacted instead of forking from the old one."""
+    import dataclasses
+
+    from pos import pricing
+
+    real_plan = pricing.plan_for
+    # A known window, so the agent applies compaction (unknown models skip it).
+    monkeypatch.setattr(pricing, "plan_for", lambda *a, **k: dataclasses.replace(real_plan(*a, **k), context_window=64_000))
+    send, session, client, state, folder = chat
+    send("one")
+    send("two")
+    r = client.post("/commands/compact", json={"thread_id": state["thread"]})
+    assert r.status_code == 200 and r.json()["compacted"] is True
+    Echo.seen = []
+    send("three")
+    asked = Echo.seen[-1]
+    # "one" is folded into the compaction note, not sent as its own message.
+    assert "one" not in asked
+    assert asked[-1] == "three"
+    assert _texts(session())[-2:] == ["three", "echo: three"]
+
+
+def test_a_chat_whose_project_was_deleted_still_replies(chat):
+    """A stale project id (deleted in another tab) must not crash every send."""
+    _, _, client, _, _ = chat
+    body = {"message": "hi", "chat_mode": True, "model": "lmstudio:x", "project_id": "does-not-exist"}
+    events = {}
+    with client.stream("POST", "/chat/stream", json=body) as r:
+        for block in r.iter_text():
+            for part in block.split("\n\n"):
+                lines = dict(line.split(": ", 1) for line in part.splitlines() if ": " in line)
+                if "event" in lines:
+                    events[lines["event"]] = json.loads(lines["data"])
+    assert "error" not in events, events.get("error")
+    assert "done" in events

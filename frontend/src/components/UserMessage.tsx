@@ -3,6 +3,7 @@ import { API_URL } from "@/lib/config";
 import type { TranscriptLine } from "@/lib/types";
 import { parseServerTime, timeAgo } from "@/lib/format";
 import { CopyButton } from "./CopyButton";
+import { ImageViewer } from "./ImageViewer";
 import { ChevronIcon, PencilIcon, RetryIcon } from "./icons";
 
 interface UserMessageProps {
@@ -22,6 +23,7 @@ const action = "flex h-7 w-7 items-center justify-center rounded-md hover:bg-sur
 export function UserMessage({ line, canAct, onResend, onSwitch }: UserMessageProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
+  const [viewing, setViewing] = useState<string | null>(null);
   const areaRef = useRef<HTMLTextAreaElement>(null);
   const versions = line.versions ?? [];
   const at = line.turnId != null ? versions.indexOf(line.turnId) : -1;
@@ -101,36 +103,52 @@ export function UserMessage({ line, canAct, onResend, onSwitch }: UserMessagePro
   const exact = Number.isNaN(sentAt) ? "" : new Date(sentAt).toLocaleString();
   return (
     <div className="group/you mb-8 flex flex-col items-end">
+      {viewing && <ImageViewer src={viewing} alt="attached" onClose={() => setViewing(null)} />}
+      {/* Attachments sit above the bubble, like Claude: images large and
+          right-aligned, files as chips. One image gets the full width; more
+          share a row. */}
+      {line.images && line.images.length > 0 && (
+        <div className="mb-2 flex max-w-[85%] flex-wrap justify-end gap-2">
+          {line.images.map((src, n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => setViewing(src)}
+              className="max-w-[480px] cursor-zoom-in overflow-hidden rounded-xl border border-border transition-opacity hover:opacity-90"
+              aria-label="View image"
+            >
+              <img
+                src={src}
+                alt="attached"
+                className={`block object-cover ${line.images!.length === 1 ? "max-h-60 max-w-full" : "h-32 w-32"}`}
+              />
+            </button>
+          ))}
+        </div>
+      )}
+      {line.attachments && line.attachments.length > 0 && (
+        <div className="mb-2 flex max-w-[85%] flex-wrap justify-end gap-1.5">
+          {line.attachments.map((att) => (
+            <a
+              key={att.filename}
+              href={`${API_URL}${att.url}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-sunken px-2.5 py-1 text-[12.5px] text-text-muted hover:border-text-muted hover:text-text"
+            >
+              <span>📎</span>
+              <span className="max-w-[200px] truncate">{att.name}</span>
+            </a>
+          ))}
+        </div>
+      )}
       {/* Your own message stays literal -- a line starting with "#" or "-" is
           text you typed, not a heading. */}
-      <div className="max-w-[85%] rounded-[20px] bg-user-bubble px-4 py-2.5 text-[16px] leading-7 break-words whitespace-pre-wrap">
-        {line.images && line.images.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
-            {line.images.map((src, n) => (
-              <a key={n} href={src} target="_blank" rel="noreferrer">
-                <img src={src} alt="attached" className="max-h-40 max-w-[220px] rounded-lg object-cover" />
-              </a>
-            ))}
-          </div>
-        )}
-        {line.attachments && line.attachments.length > 0 && (
-          <div className="mb-1.5 flex flex-wrap gap-1.5">
-            {line.attachments.map((att) => (
-              <a
-                key={att.filename}
-                href={`${API_URL}${att.url}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface-sunken px-2.5 py-1 text-[12.5px] text-text-muted hover:border-text-muted hover:text-text"
-              >
-                <span>📎</span>
-                <span className="max-w-[200px] truncate">{att.name}</span>
-              </a>
-            ))}
-          </div>
-        )}
-        {line.text}
-      </div>
+      {line.text && (
+        <div className="max-w-[85%] rounded-[20px] bg-user-bubble px-4 py-2.5 text-[16px] leading-7 break-words whitespace-pre-wrap">
+          {line.text}
+        </div>
+      )}
       <div className="mt-1 -mr-1 flex items-center gap-0.5 text-text-faint opacity-0 transition-opacity group-hover/you:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
         {line.createdAt && (
           <span className="px-1 text-[12px]" title={exact}>

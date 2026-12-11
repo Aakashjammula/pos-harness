@@ -193,13 +193,18 @@ def is_trusted(folder: str | None) -> bool:
 
 
 def trust_folder(folder: str) -> str:
-    """Marks `folder` as trusted (and opened)."""
+    """Marks `folder`, one the user already opened, as trusted.
+
+    Raises:
+        FolderError: as require_opened. Trusting is not a way to open a
+            folder: that would let anything calling the API expose `/` or
+            `~` to the file panel.
+    """
     from pos import db
 
-    require_folder(folder)
+    require_opened(folder)
     real = _real(folder)
     with db.connect() as conn:
-        conn.execute("INSERT OR IGNORE INTO opened_folders (folder) VALUES (?)", (real,))
         conn.execute("INSERT OR IGNORE INTO trusted_folders (folder) VALUES (?)", (real,))
         conn.commit()
     return real

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -619,7 +620,10 @@ class PathHintMiddleware(AgentMiddleware):
             # Saved in the chat, not on disk: no command can reach it.
             content = _JQ_EXAMPLE.sub("Read it in parts with read_file's offset and limit.", content)
         else:
-            content = _JQ_SUGGESTION.sub(lambda m: f"execute(command='jq . {shlex.quote(m[1].lstrip('/'))}')", content)
+            content = _JQ_SUGGESTION.sub(
+                lambda m: f"execute(command='jq . {shlex.quote(m[1] if m[1].startswith('/tmp/') else m[1].lstrip('/'))}')",
+                content,
+            )
         if _NOT_FOUND.match(content.strip()) and path and real.is_dir():
             return f"Error: {path} is a folder, not a file. List it with ls (path='{path}') or glob."
         if "codec can't decode" in content and real.is_file():
@@ -1131,6 +1135,10 @@ SHORT_PARAM_DESCRIPTIONS = {
 # tokens): pos's prompt already says the shell doesn't share the file tools'
 # paths, so all that is left to say is the one folder the shell can't see.
 _SCRATCH_NOTE = f"Files under `{_SCRATCH}` (saved long tool results) exist only for the file tools, not the shell."
+_TMP_RESULTS_NOTE = (
+    "Long tool results are saved under `/tmp/large_tool_results/`, which the shell sees at the same path: "
+    "process one with a command (python, jq) rather than reading it all."
+)
 
 
 def _short_args(schema: type[BaseModel], descriptions: dict[str, str]) -> type[BaseModel]:
@@ -1168,18 +1176,57 @@ class _FilesystemMiddleware(FilesystemMiddleware):
         # With no system_prompt of ours, the only text the parent adds is its
         # shell-paths section (when `execute` is on): swap it for one line.
         if request.system_message is not before:
-            request = request.override(system_message=append_to_system_message(before, _SCRATCH_NOTE))
+            shared = getattr(self.backend, "artifacts_root", _SCRATCH) == "/tmp/"
+            note = _TMP_RESULTS_NOTE if shared else _SCRATCH_NOTE
+            request = request.override(system_message=append_to_system_message(before, note))
         return request
 
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
         if request.tool_call.get("name") == "skill":
             return handler(request)
-        return super().wrap_tool_call(request, handler)
+        return super().wrap_tool_call(request, lambda r: _readable_json(handler(r)))
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         if request.tool_call.get("name") == "skill":
             return await handler(request)
-        return await super().awrap_tool_call(request, handler)
+
+        async def readable(r: Any) -> Any:
+            return _readable_json(await handler(r))
+
+        return await super().awrap_tool_call(request, readable)
+
+
+# A one-line JSON result longer than this is broken into lines.
+_PRETTY_JSON_MIN_CHARS = 2_000
+
+
+def _readable_json(result: Any) -> Any:
+    """A long one-line JSON tool result (MCP servers send them so), broken
+    into lines. Saved to a file as one line, it can't be paged with
+    read_file's offset/limit: one line, truncated, is all the model gets --
+    and then it guesses the rest."""
+    if not isinstance(result, ToolMessage):
+        return result
+    content = result.content
+    if isinstance(content, list):
+        texts = [b for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        if len(texts) != 1 or len(content) != 1:
+            return result
+        text = texts[0].get("text")
+    else:
+        text = content
+    if not isinstance(text, str) or len(text) < _PRETTY_JSON_MIN_CHARS or "\n" in text.strip():
+        return result
+    stripped = text.strip()
+    if not stripped.startswith(("{", "[")):
+        return result
+    try:
+        data = json.loads(stripped)
+    except ValueError:
+        return result
+    pretty = json.dumps(data, indent=1, ensure_ascii=False)
+    new_content: Any = [{**content[0], "text": pretty}] if isinstance(content, list) else pretty
+    return result.model_copy(update={"content": new_content})
 
 
 def _cache_key(model_name: str | None, folder: str | None, permission_mode: str) -> str:
@@ -1335,10 +1382,16 @@ def build_agent(
     extra_tools = list(extra_tools or [])
     # The file tools' view: the folder, plus the chat's own scratch space
     # (saved long results, the compacted transcript).
+    tmp_route = _tmp_route(folder, chat_tmp)
     files_backend = _FolderWithScratch(
         default=project,
-        routes={**skill_routes(), **_tmp_route(folder, chat_tmp), _SCRATCH: StateBackend()},
-        artifacts_root=_SCRATCH,
+        routes={**skill_routes(), **tmp_route, _SCRATCH: StateBackend()},
+        # Long tool results go where a command can read them too -- the
+        # chat's sandbox /tmp, the same files for the shell and the file
+        # tools -- so the model can process one with python or jq instead
+        # of paging it in. Without that route (no sandbox), they stay in the
+        # chat's state, which only the file tools see.
+        artifacts_root="/tmp/" if tmp_route else _SCRATCH,
     )
     middleware = [
         PatchToolCallsMiddleware(),
@@ -1421,7 +1474,7 @@ def build_agent(
     # Sorted by name inside the registry, so two builds list the same tools.
     tools.extend(mcp_tools)
     tools.extend(extra_tools)
-    tools.append(subagent.make_explore_tool(model, folder))
+    tools.append(subagent.make_explore_tool(model, folder, stop=stop))
     if skills:
         tools.append(skills_mod.make_skill_tool(
             skill_dirs(), lambda: {s["name"] for s in enabled_skills()},

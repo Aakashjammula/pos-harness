@@ -640,16 +640,19 @@ export default function Home() {
                 }}
                 onAnswer={(answer) => {
                   // Approving switches the mode the build runs in.
-                  const mode = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "manual" : permissionMode;
+                  const picked = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "manual" : permissionMode;
+                  // An untrusted folder stays Manual + Offline, plan approved or not.
+                  const mode = isRestricted && (picked === "auto" || picked === "full") ? "manual" : picked;
                   if (mode !== permissionMode) setPermissionMode(mode);
                   session.sendText("", {
                     folder: isChatMode ? null : workspace.folderPath,
                     chatMode: isChatMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode: mode,
-                    sandboxLevel: chatSandbox,
+                    sandboxLevel: isRestricted ? "strict" : chatSandbox,
+                    restricted: isRestricted,
                     model,
-                    resume: answer,
+                    resume: isRestricted && answer.plan === "approve_auto" ? { ...answer, plan: "approve_manual" } : answer,
                   });
                 }}
               />
@@ -661,8 +664,9 @@ export default function Home() {
                     folder: isChatMode ? null : workspace.folderPath,
                     chatMode: isChatMode,
                     reasoningEffort: effectiveLevel,
-                    permissionMode,
-                    sandboxLevel: chatSandbox,
+                    permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+                    sandboxLevel: isRestricted ? "strict" : chatSandbox,
+                    restricted: isRestricted,
                     model,
                     resume: { decision, always },
                   })
