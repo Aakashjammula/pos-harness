@@ -259,7 +259,8 @@ def test_backfill_makes_rows_for_existing_chats(tmp_path: Path, monkeypatch: pyt
 
     s = usage_mod.summary()
     assert s["legacy"]["messages"] == 4 and s["legacy"]["cost"] == 1.5
-    assert s["totals"]["cost"] == pytest.approx(2.0) and s["messages"] == 1 + 4
+    # Legacy ledger rows count replies, not user messages, so messages stays 1.
+    assert s["totals"]["cost"] == pytest.approx(2.0) and s["messages"] == 1
     assert s["sessions"]["total"] == 1  # b had no activity
 
 
@@ -320,9 +321,29 @@ def test_legacy_ledger_is_in_the_totals_and_its_own_line():
     s = usage_mod.summary(now=NOW)
     assert s["legacy"] == {"messages": 3, "input": 30, "output": 3, "total": 33, "cache_read": 0,
                            "cache_creation": 0, "cost": 0.75, "unpriced": 1}
+    assert s["messages"] == 1 and s["replies"] == 1
     assert s["totals"]["cost"] == pytest.approx(1.0) and s["totals"]["unpriced"] == 1
+    assert s["totals"]["total"] == 110 + 33
     assert {m["model"] for m in s["by_model"]} == {"gone", "m1"}
     assert s["totals"]["cost_by_kind"]["chat"] == pytest.approx(0.25)  # the ledger never said
+
+
+def test_favorite_model_ranks_by_tokens_not_cost():
+    """A free local model with more tokens beats an expensive cloud model."""
+    _session("local")
+    _exchange("local", "2026-12-10 10:00:00",
+              {"input_tokens": 9000, "output_tokens": 1000, "total_tokens": 10000, "cost_usd": 0.0, "cost_known": True},
+              model="qwen4-35b")
+    _session("paid")
+    _exchange("paid", "2026-12-10 11:00:00",
+              {"input_tokens": 400, "output_tokens": 100, "total_tokens": 500, "cost_usd": 52.0, "cost_known": True},
+              model="expensive-model")
+    stats.refresh_session("local")
+    stats.refresh_session("paid")
+
+    s = usage_mod.summary(now=NOW)
+    assert s["favorite_model"] == "qwen4-35b"
+    assert [m["model"] for m in s["by_model"]] == ["qwen4-35b", "expensive-model"]
 
 
 def test_api_shape_and_forget_deleted():

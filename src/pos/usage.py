@@ -182,7 +182,8 @@ def summary(range_key: str = "all", tz: str | None = None, now: datetime | None 
     model_total = sum(m["input"] + m["output"] for m in models.values()) or 1
     by_model = sorted(
         ({"model": name, **vals, "share": (vals["input"] + vals["output"]) / model_total} for name, vals in models.items()),
-        key=lambda m: m["share"],
+        # Rank by token volume (replies on tie), never cost -- local models are $0.
+        key=lambda m: (m["input"] + m["output"], m["messages"]),
         reverse=True,
     )
 
@@ -203,9 +204,10 @@ def summary(range_key: str = "all", tz: str | None = None, now: datetime | None 
     return {
         "range": range_key,
         "sessions": {k: sessions.get(k, 0) for k in ("total", "active", "deleted", "chat", "code", "scheduled")},
-        # Messages the user sent; replies are the answers to them. Carrying
-        # on after an approval or plan answer is neither.
-        "messages": total.get("messages", 0) + legacy["messages"],
+        # Messages the user sent (session_stats only; legacy ledger rows counted
+        # assistant replies, not user messages, so they stay on the legacy line).
+        # Carrying on after an approval or plan answer is neither.
+        "messages": total.get("messages", 0),
         "replies": total.get("replies", 0),
         "edits": total.get("edits", 0),
         "active_days": len(active),

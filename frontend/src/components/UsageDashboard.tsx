@@ -21,15 +21,19 @@ function Tile({ label, value, sub }: { label: string; value: string; sub?: strin
     <div className="rounded-lg border border-border bg-surface-sunken px-3 py-2.5">
       <div className="text-[11.5px] text-text-faint">{label}</div>
       <div className="mt-0.5 truncate text-[15px] font-semibold text-text">{value}</div>
-      {sub && <div className="mt-0.5 truncate text-[11px] text-text-faint">{sub}</div>}
+      {sub && (
+        <div className="mt-0.5 truncate text-[11px] text-text-faint" title={sub}>
+          {sub}
+        </div>
+      )}
     </div>
   );
 }
 
 const usd = (v: number) => `$${v.toFixed(4)}`;
 
-/** "3 errors", "1 error"; the plural is the only grammar this page needs. */
-const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** "3 errors", "1 error", "3 replies"; irregular plurals pass `plural`. */
+const count = (n: number, word: string, plural = `${word}s`) => `${n} ${n === 1 ? word : plural}`;
 
 function formatHour(hour: number | null): string {
   if (hour === null) return "—";
@@ -38,30 +42,112 @@ function formatHour(hour: number | null): string {
   return `${h} ${suffix}`;
 }
 
-/** Day squares, shaded by that day's token volume -- one hue, light to dark,
- * which is the rule for magnitude. Every day of the range is a square, so an
- * idle day shows as a gap rather than vanishing. */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["", "Mon", "", "Wed", "", "Fri", ""];
+
+/** Parses "YYYY-MM-DD" as a local calendar date (no UTC midnight shift). */
+function parseLocalDay(iso: string): Date {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+function formatDayLabel(iso: string): string {
+  const dt = parseLocalDay(iso);
+  return `${MONTHS[dt.getMonth()]} ${dt.getDate()}, ${dt.getFullYear()}`;
+}
+
+/** Calendar heatmap, shaded by each local day's token volume -- one hue,
+ * light to dark, arranged in Sun–Sat week columns with month and weekday
+ * labels and a hover readout for the date, messages and tokens. */
 function Heatmap({ data }: { data: UsageSummary["by_day"] }) {
+  const [hovered, setHovered] = useState<UsageSummary["by_day"][number] | null>(null);
   if (data.length === 0) return null;
   const max = Math.max(...data.map((d) => d.input + d.output), 1);
 
+  type Cell = UsageSummary["by_day"][number] | null;
+  const weeks: Cell[][] = [];
+  const firstDow = parseLocalDay(data[0].day).getDay();
+  let col: Cell[] = Array(firstDow).fill(null);
+  for (const d of data) {
+    col.push(d);
+    if (col.length === 7) {
+      weeks.push(col);
+      col = [];
+    }
+  }
+  if (col.length > 0) {
+    while (col.length < 7) col.push(null);
+    weeks.push(col);
+  }
+
+  // Month label on the first column that introduces a new month (skipping
+  // labels that would collide with one placed in the previous 2 columns).
+  const monthLabels: string[] = [];
+  let lastMonth = -1;
+  let lastLabelCol = -3;
+  weeks.forEach((w, idx) => {
+    const first = w.find((c) => c !== null);
+    if (!first) {
+      monthLabels.push("");
+      return;
+    }
+    const m = parseLocalDay(first.day).getMonth();
+    if (m !== lastMonth && idx - lastLabelCol >= 2) {
+      monthLabels.push(MONTHS[m]);
+      lastMonth = m;
+      lastLabelCol = idx;
+    } else {
+      monthLabels.push("");
+      if (m !== lastMonth) lastMonth = m;
+    }
+  });
+
   return (
-    <div className="flex flex-wrap gap-[3px]">
-      {data.map((d) => {
-        const total = d.input + d.output;
-        // Four steps rather than a continuous ramp: easier to read, and
-        // every step stays distinguishable against the surface.
-        const step = total === 0 ? 0 : Math.ceil((total / max) * 4);
-        const opacity = [0.08, 0.3, 0.5, 0.75, 1][step];
-        return (
-          <div
-            key={d.day}
-            title={`${d.day}: ${formatTokens(total)} tokens · ${d.messages} messages · $${d.cost.toFixed(4)}`}
-            className="h-[13px] w-[13px] rounded-[3px]"
-            style={{ backgroundColor: OUTPUT_COLOR, opacity }}
-          />
-        );
-      })}
+    <div className="grid gap-1.5">
+      <div className="overflow-x-auto pb-0.5">
+        <div className="inline-grid gap-[3px]">
+          <div className="flex items-end gap-[3px] pl-[26px] text-[10px] leading-none text-text-faint">
+            {monthLabels.map((label, idx) => (
+              <div key={idx} className="w-[13px] shrink-0 overflow-visible whitespace-nowrap">
+                {label}
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-[3px]">
+            <div className="grid w-[23px] shrink-0 grid-rows-7 gap-[3px] pr-1 text-right text-[10px] leading-[13px] text-text-faint">
+              {WEEKDAYS.map((wd, idx) => (
+                <span key={idx}>{wd}</span>
+              ))}
+            </div>
+            {weeks.map((week, wIdx) => (
+              <div key={wIdx} className="grid grid-rows-7 gap-[3px]">
+                {week.map((d, dIdx) => {
+                  if (!d) return <div key={dIdx} className="h-[13px] w-[13px]" />;
+                  const total = d.input + d.output;
+                  const step = total === 0 ? 0 : Math.ceil((total / max) * 4);
+                  const opacity = [0.08, 0.3, 0.5, 0.75, 1][step];
+                  const tip = `${formatDayLabel(d.day)}: ${count(d.messages, "message")} · ${formatTokens(total)} tokens`;
+                  return (
+                    <div
+                      key={d.day}
+                      title={tip}
+                      onMouseEnter={() => setHovered(d)}
+                      onMouseLeave={() => setHovered((cur) => (cur?.day === d.day ? null : cur))}
+                      className="h-[13px] w-[13px] rounded-[3px] transition-transform hover:scale-110"
+                      style={{ backgroundColor: OUTPUT_COLOR, opacity }}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="min-h-[15px] text-[11px] text-text-faint">
+        {hovered
+          ? `${formatDayLabel(hovered.day)} · ${count(hovered.messages, "message")} · ${formatTokens(hovered.input + hovered.output)} tokens`
+          : `${formatDayLabel(data[0].day)} – ${formatDayLabel(data[data.length - 1].day)}`}
+      </div>
     </div>
   );
 }
@@ -147,7 +233,7 @@ function CostNotes({ data }: { data: UsageSummary }) {
       {parts.length > 0 && <div>Cost: {parts.map(([k, v]) => `${k} ${usd(v)}`).join(" · ")}</div>}
       {!!data.totals.unpriced && (
         <div>
-          Cost unknown or only partly known for {count(data.totals.unpriced, "reply")}; the total leaves that part
+          Cost unknown or only partly known for {count(data.totals.unpriced, "reply", "replies")}; the total leaves that part
           out.
         </div>
       )}
@@ -255,9 +341,9 @@ export function UsageDashboard() {
             <Tile
               label="Sessions"
               value={String(data.sessions.total)}
-              sub={`${data.sessions.chat} chat · ${data.sessions.code} code · ${data.sessions.deleted} deleted`}
+              sub={`${data.sessions.chat} chat · ${data.sessions.code} code · ${data.sessions.deleted} deleted${data.legacy ? " (+ older)" : ""}`}
             />
-            <Tile label="Messages" value={String(data.messages)} sub={count(data.replies, "reply")} />
+            <Tile label="Messages" value={String(data.messages)} sub={count(data.replies, "reply", "replies")} />
             <Tile
               label="Total tokens"
               value={formatTokens(data.totals.total)}
@@ -279,11 +365,12 @@ export function UsageDashboard() {
           <Activity data={data} />
           <CostNotes data={data} />
           {data.legacy && (
-            // Chats deleted before pos kept per-chat stats: counted in
-            // every total above, with nothing else about them known.
+            // Chats deleted before pos kept per-chat stats: tokens and cost are
+            // in the totals above; message/session counts stay separate.
             <div className="text-[11.5px] text-text-faint">
-              Older deleted chats: {count(data.legacy.messages, "message")},{" "}
-              {formatTokens(data.legacy.input + data.legacy.output)} tokens, {usd(data.legacy.cost)}. Details unknown.
+              Older deleted chats: {count(data.legacy.messages, "reply", "replies")},{" "}
+              {formatTokens(data.legacy.input + data.legacy.output)} tokens, {usd(data.legacy.cost)} (included in token
+              &amp; cost totals). Details unknown.
             </div>
           )}
           {(data.sessions.deleted > 0 || data.legacy) && (
