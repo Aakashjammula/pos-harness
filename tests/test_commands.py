@@ -209,3 +209,34 @@ def test_compact_keeps_tool_call_with_its_result_and_writes_a_new_checkpoint():
         assert tup.parent_config["configurable"]["checkpoint_id"] == old_id
         before = saver.get_tuple({"configurable": {"thread_id": "tools", "checkpoint_ns": "", "checkpoint_id": old_id}})
         assert compaction.EVENT_KEY not in before.checkpoint["channel_values"]
+
+
+def test_permissions_routes(tmp_path, monkeypatch):
+    monkeypatch.setenv("POS_PERMISSIONS_FILE", str(tmp_path / "permissions.json"))
+    client = _make_client()
+
+    # Empty state returns valid schema (regression for ResponseValidationError)
+    r0 = client.get("/commands/permissions")
+    assert r0.status_code == 200
+    assert r0.json() == {"global": [], "project": [], "project_allow_active": False}
+
+    # Add a global rule
+    r_add = client.post("/commands/permissions", json={"rule": "Allow(Bash(pytest *))", "scope": "global"})
+    assert r_add.status_code == 200
+    assert r_add.json() == {"saved": True, "rule": "Allow(execute(pytest *))"}
+
+    # List reflects saved rule
+    r1 = client.get("/commands/permissions")
+    assert r1.status_code == 200
+    assert r1.json() == {
+        "global": ["Allow(execute(pytest *))"],
+        "project": [],
+        "project_allow_active": False,
+    }
+
+    # Delete removes the rule
+    r_del = client.request("DELETE", "/commands/permissions", json={"rule": "Allow(Bash(pytest *))", "scope": "global"})
+    assert r_del.status_code == 200
+    assert r_del.json() == {"removed": True}
+    assert client.get("/commands/permissions").json()["global"] == []
+
