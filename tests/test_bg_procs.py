@@ -54,9 +54,7 @@ def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
 
 
 def _py_cmd(code: str) -> str:
-    if sys.platform == "win32":
-        return subprocess.list2cmdline([sys.executable, "-u", "-c", code])
-    return f"{shlex.quote(sys.executable)} -u -c {shlex.quote(code)}"
+    return f"{shlex.quote(Path(sys.executable).as_posix())} -u -c {shlex.quote(code)}"
 
 
 @pytest.fixture
@@ -137,13 +135,9 @@ def test_stop_kills_child_processes_in_group(tmp_path: Path, mgr: BackgroundProc
         "time.sleep(60)\n",
         encoding="utf-8",
     )
-    cmd = (
-        subprocess.list2cmdline([sys.executable, "-u", str(script)])
-        if sys.platform == "win32"
-        else f"{shlex.quote(sys.executable)} -u {shlex.quote(str(script))}"
-    )
+    cmd = f"{shlex.quote(Path(sys.executable).as_posix())} -u {shlex.quote(script.as_posix())}"
     info = mgr.start(cmd, folder=str(tmp_path), thread_id="t-group", startup_wait=0.4)
-    assert info["running"] is True
+    assert info["running"] is True, info
 
     # Wait until child pid file is written.
     deadline = time.monotonic() + 3.0
