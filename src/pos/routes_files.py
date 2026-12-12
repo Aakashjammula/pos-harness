@@ -55,6 +55,8 @@ def _chooser_root() -> Path:
 def _inside_chooser_root(path: str | None) -> Path:
     """`path` (default: the root), resolved; a 403 outside the root, a 404 if
     it is not a folder. Resolved first, so `..` and links can't climb out."""
+    from pos import db
+
     root = _chooser_root()
     if not path:
         return root
@@ -67,6 +69,12 @@ def _inside_chooser_root(path: str | None) -> Path:
         raise HTTPException(status_code=404, detail="No such folder.") from e
     if target != root and root not in target.parents:
         raise HTTPException(status_code=403, detail=f"Only folders inside {root} can be opened.")
+    data_dir = Path(db.DB_DIR).resolve()
+    if target == data_dir or data_dir in target.parents:
+        raise HTTPException(status_code=403, detail="pos's own data folder cannot be opened.")
+    rel = target.relative_to(root)
+    if any(part.startswith(".") for part in rel.parts):
+        raise HTTPException(status_code=403, detail="Hidden folders cannot be opened.")
     if not target.is_dir():
         raise HTTPException(status_code=404, detail="No such folder.")
     return target
@@ -75,16 +83,25 @@ def _inside_chooser_root(path: str | None) -> Path:
 @router.get("/fs/folders")
 def list_folders(path: str | None = None):
     """The subfolders of `path` (default: the root), for the folder chooser."""
+    from pos import db
+
     root = _chooser_root()
     target = _inside_chooser_root(path)
+    data_dir = Path(db.DB_DIR).resolve()
     found = []
     try:
         for entry in target.iterdir():
             if entry.name.startswith(".") or entry.name in files.HEAVY_DIRS:
                 continue
             try:
-                # A link that leads out of the root is left out, not followed.
-                if entry.is_dir() and (entry.resolve() == root or root in entry.resolve().parents):
+                # A link that leads out of the root (or into pos's data dir) is left out, not followed.
+                resolved = entry.resolve()
+                if (
+                    entry.is_dir()
+                    and (resolved == root or root in resolved.parents)
+                    and resolved != data_dir
+                    and data_dir not in resolved.parents
+                ):
                     found.append({"name": entry.name, "path": str(entry)})
             except OSError:
                 continue  # unreadable, or a broken link

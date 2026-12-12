@@ -19,6 +19,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, StructuredTool
 
+from pos import meter
 from pos.guards import is_secret_path
 
 IGNORED_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__"})
@@ -40,6 +41,23 @@ EXPLORE_SYSTEM_PROMPT = (
 )
 
 
+def _in_data_dir(root: Path, target: Path) -> bool:
+    """Whether `target` lands inside pos's own data folder (DB_DIR), except
+    for a chat-mode session's own scratch folder under DB_DIR/chats/<id>."""
+    from pos import db
+
+    try:
+        data = Path(db.DB_DIR).resolve()
+    except (OSError, RuntimeError):
+        return False
+    if not (target == data or data in target.parents):
+        return False
+    chats_dir = (data / "chats").resolve()
+    if root.parent == chats_dir and (target == root or root in target.parents):
+        return False
+    return True
+
+
 def _resolve_inside(root: Path, path: str) -> Path:
     """Resolve `path` strictly within `root`, rejecting escapes and secret paths."""
     raw = (path or ".").strip()
@@ -54,6 +72,8 @@ def _resolve_inside(root: Path, path: str) -> Path:
         raise ValueError(f"Refused: path {path!r} is outside the workspace root.") from exc
     if rel.parts and is_secret_path(rel.as_posix()):
         raise ValueError(f"Refused: path {path!r} is a protected secret path.")
+    if _in_data_dir(root, target):
+        raise ValueError(f"Refused: path {path!r} is in pos's own data folder.")
     return target
 
 
@@ -127,7 +147,7 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
                 rel = resolved.relative_to(root)
             except (ValueError, OSError):
                 continue
-            if is_secret_path(rel.as_posix()):
+            if is_secret_path(rel.as_posix()) or _in_data_dir(root, resolved):
                 continue
             if len(entries) >= MAX_LIST_ENTRIES:
                 truncated = True
@@ -154,10 +174,13 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
         cut_short = ""
 
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(
-                d for d in dirnames if d not in IGNORED_DIRS and not is_secret_path(d)
-            )
             current_dir = Path(dirpath)
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in IGNORED_DIRS
+                and not is_secret_path(d)
+                and not _in_data_dir(root, (current_dir / d).resolve())
+            )
             for filename in sorted(filenames):
                 if scanned >= MAX_SEARCH_FILES or time.monotonic() > deadline:
                     cut_short = f"\n... (search stopped after {scanned} files; narrow it with `glob` or a path)"
@@ -169,7 +192,7 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
                 except (ValueError, OSError):
                     continue
                 rel_posix = rel.as_posix()
-                if is_secret_path(rel_posix):
+                if is_secret_path(rel_posix) or _in_data_dir(root, resolved):
                     continue
                 target_name = rel_posix if match_full_path else filename
                 if not fnmatch.fnmatch(target_name, pattern):
@@ -217,6 +240,12 @@ def make_read_only_tools(root_dir: str | Path) -> list[BaseTool]:
             return f"Error: file not found: {path}"
         if target.is_dir():
             return f"Error: path is a directory, not a file: {path}"
+        try:
+            size = target.stat().st_size
+        except OSError as exc:
+            return f"Error: could not read {path}: {exc}"
+        if size > _MAX_SEARCH_FILE_BYTES:
+            return f"Error: file is too large to read ({size} bytes; limit is {_MAX_SEARCH_FILE_BYTES} bytes): {path}"
         if _is_binary_file(target):
             return f"Error: binary file cannot be read as text: {path}"
 
@@ -269,6 +298,13 @@ def _run_tool_call(tool_map: dict[str, BaseTool], call: dict[str, Any]) -> ToolM
     except Exception as exc:
         output = f"Error running {name}: {exc}"
     return ToolMessage(content=str(output), tool_call_id=call_id, name=name)
+
+
+# Tags the explorer's model calls so the turn's usage meter files them under
+# "explore" rather than "chat": they still count toward the turn's totals
+# (the run's callbacks reach them as usual), but the Usage page can show
+# what exploring cost on its own.
+_METERED = {"metadata": {meter.KIND_KEY: meter.EXPLORE}}
 
 
 def make_explore_tool(
@@ -325,7 +361,7 @@ def make_explore_tool(
             for _ in range(steps_limit):
                 if _stopped():
                     return _STOPPED
-                response = bound.invoke(messages)
+                response = bound.invoke(messages, config=_METERED)
                 last_response = response
                 messages.append(response)
                 tool_calls = getattr(response, "tool_calls", None) or []
@@ -354,9 +390,9 @@ def make_explore_tool(
                 if _stopped():
                     return _STOPPED
                 if hasattr(bound, "ainvoke"):
-                    response = await bound.ainvoke(messages)
+                    response = await bound.ainvoke(messages, config=_METERED)
                 else:
-                    response = await asyncio.to_thread(bound.invoke, messages)
+                    response = await asyncio.to_thread(bound.invoke, messages, config=_METERED)
                 last_response = response
                 messages.append(response)
                 tool_calls = getattr(response, "tool_calls", None) or []

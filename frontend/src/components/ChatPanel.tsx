@@ -11,6 +11,7 @@ import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadThreadAttachment } from "@/lib/files";
+import { listCustomCommands } from "@/lib/commands";
 import { fetchSettings, fetchTools } from "@/lib/tools";
 import type { ImageAttachment } from "@/lib/chatStream";
 
@@ -98,10 +99,14 @@ interface ChatPanelProps {
   activeProjectName?: string | null;
   /** Opens the Chat Mode Projects modal. */
   onOpenProjects?: () => void;
+  /** Bumps when Settings closes so enabled skills refresh. */
+  settingsVersion?: number;
 }
 
 /** What "/" offers at the start of the box. */
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const MAX_ATTACHMENTS = 8;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
 interface Attachment {
   id: string;
@@ -220,6 +225,7 @@ export function ChatPanel({
   onSlashCommand,
   activeProjectName,
   onOpenProjects,
+  settingsVersion = 0,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -250,6 +256,14 @@ export function ChatPanel({
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on chat change
     setQueued(null);
+    setAttachments((prev) => {
+      prev.forEach((a) => a.url && URL.revokeObjectURL(a.url));
+      return [];
+    });
+    setAttachError(null);
+    setVisionOffer(null);
+    setLevelChanged(false);
+    setMenu(null);
   }, [chatVersion]);
   // The "/" or "@" popup, its file results, and the highlighted row.
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -259,41 +273,103 @@ export function ChatPanel({
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const attachmentsRef = useRef<Attachment[]>([]);
+  attachmentsRef.current = attachments;
+  useEffect(() => {
+    return () => {
+      attachmentsRef.current.forEach((a) => a.url && URL.revokeObjectURL(a.url));
+    };
+  }, []);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const chatVersionRef = useRef(chatVersion);
+  chatVersionRef.current = chatVersion;
   // Set when images are attached but the model can't see: offers a switch.
   const [visionOffer, setVisionOffer] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // Skills run as commands too, like Claude Code: "/pdf fill this form".
+  // Skills and custom file-based commands (.pos/commands/*.md, /review) run as "/" commands too.
   const [skillCommands, setSkillCommands] = useState<MenuItem[]>([]);
+  const [customCommands, setCustomCommands] = useState<MenuItem[]>([]);
   useEffect(() => {
+    let live = true;
     fetchTools()
-      .then(({ skills }) =>
-        setSkillCommands((skills ?? []).map((sk) => ({ key: `skill:${sk.name}`, label: `/${sk.name}`, detail: sk.description.slice(0, 80), icon: "✦" })))
-      )
+      .then(({ skills }) => {
+        if (!live) return;
+        setSkillCommands(
+          (skills ?? [])
+            .filter((sk) => sk.enabled)
+            .map((sk) => ({ key: `skill:${sk.name}`, label: `/${sk.name}`, detail: sk.description.slice(0, 80), icon: "✦" })),
+        );
+      })
       .catch(() => {});
-  }, []);
+    return () => {
+      live = false;
+    };
+  }, [settingsVersion]);
+  useEffect(() => {
+    let live = true;
+    listCustomCommands(chatMode ? null : folderPath)
+      .then((cmds) => {
+        if (!live) return;
+        setCustomCommands(
+          cmds.map((c) => ({
+            key: `custom:${c.name}`,
+            label: `/${c.name}`,
+            detail: c.description || (c.argument_hint ? `Args: ${c.argument_hint}` : "Custom command"),
+            icon: "⌘",
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [folderPath, chatMode, settingsVersion]);
 
   function addFiles(files: FileList | File[]) {
-    setAttachError(null);
-    const added = Array.from(files).map((file) => ({
+    const incoming = Array.from(files);
+    const errors: string[] = [];
+    const sized = incoming.filter((file) => {
+      if (file.size > MAX_FILE_BYTES) {
+        errors.push(`${file.name} exceeds the 20 MB limit.`);
+        return false;
+      }
+      return true;
+    });
+    const remaining = Math.max(0, MAX_ATTACHMENTS - attachmentsRef.current.length);
+    if (sized.length > remaining) {
+      errors.push(`Up to ${MAX_ATTACHMENTS} files can be attached at once.`);
+    }
+    const accepted = sized.slice(0, remaining).map((file) => ({
       id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`,
       file,
       image: IMAGE_TYPES.includes(file.type),
       url: IMAGE_TYPES.includes(file.type) ? URL.createObjectURL(file) : null,
     }));
-    setAttachments((prev) => [...prev, ...added].slice(0, 8));
+    setAttachError(errors.length ? errors.join(" ") : null);
+    if (accepted.length) {
+      setAttachments((prev) => [...prev, ...accepted]);
+    }
   }
   function removeAttachment(id: string) {
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.url) URL.revokeObjectURL(target.url);
+      return prev.filter((a) => a.id !== id);
+    });
   }
+
+  const availableCommands = useMemo(
+    () => COMMANDS.filter((c) => (chatMode ? c.key !== "files" && c.key !== "init" : c.key !== "projects")),
+    [chatMode],
+  );
 
   const menuItems: MenuItem[] = useMemo(() => {
     if (!menu) return [];
-    if (menu.kind === "command") return [...COMMANDS, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
+    if (menu.kind === "command") return [...availableCommands, ...customCommands, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
     if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : visionModels.includes(m) ? "👁" : "" }));
     return fileItems;
-  }, [menu, models, model, fileItems, skillCommands, visionModels]);
+  }, [menu, availableCommands, customCommands, models, model, fileItems, skillCommands, visionModels]);
 
   // Files come from the server, a moment after typing pauses.
   const fileQuery = menu?.kind === "file" ? menu.query : null;
@@ -338,9 +414,14 @@ export function ChatPanel({
     }
     if (menu.kind === "command") {
       setMenu(null);
-      if (item.key.startsWith("skill:")) {
-        // Leaves "/pdf " in the box for the request; sent as an instruction.
+      if (item.key.startsWith("skill:") || item.key.startsWith("custom:")) {
+        // Leaves "/review " or "/pdf " in the box so optional args can be typed before Enter.
         setTextValue(`${item.label} `);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+        return;
+      }
+      if (item.key === "compact") {
+        setTextValue("/compact ");
         requestAnimationFrame(() => textareaRef.current?.focus());
         return;
       }
@@ -353,7 +434,6 @@ export function ChatPanel({
       else if (item.key === "help") setShowHelp(true);
       else if (item.key === "model") setMenu({ kind: "model", query: "", start: 0 });
       else if (
-        item.key === "compact" ||
         item.key === "init" ||
         item.key === "memory" ||
         item.key === "doctor" ||
@@ -404,7 +484,7 @@ export function ChatPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [locked]);
 
   // Follows the reply as it streams -- but only while you are at the
   // bottom. Scrolled up to read, you stay put and get a "Jump to latest".
@@ -465,6 +545,7 @@ export function ChatPanel({
   async function handleSend(useModel?: string) {
     let value = textValue.trim();
     if ((!value && !attachments.length) || locked || sending) return;
+    const sendChatVersion = chatVersionRef.current;
     // "/pdf do X" runs the pdf skill, the way Claude Code runs a skill.
     const skill = /^\/([\w-]+)\s*([\s\S]*)$/.exec(value);
     if (skill && skillCommands.some((c) => c.label === `/${skill[1]}`)) {
@@ -476,6 +557,7 @@ export function ChatPanel({
       if (images.length && !vision && !useModel) {
         // Offer the vision model chosen in Settings, else the first one there is.
         const preferred = await fetchSettings().then((s) => s.vision_model).catch(() => "");
+        if (chatVersionRef.current !== sendChatVersion) return;
         const offer = visionModels.includes(preferred) ? preferred : visionModels[0];
         if (!offer) {
           setAttachError(`${model} can't see images, and no model that can is available. Load one in LM Studio (e.g. Gemma 4 E4B).`);
@@ -496,6 +578,7 @@ export function ChatPanel({
         const uploadedDocs: TurnAttachment[] = [];
         for (const d of docs) {
           const saved = await uploadThreadAttachment(d.file, targetThreadId);
+          if (chatVersionRef.current !== sendChatVersion) return;
           targetThreadId = saved.thread_id;
           uploadedDocs.push({
             filename: saved.filename,
@@ -509,6 +592,7 @@ export function ChatPanel({
         const imageData: ImageAttachment[] = await Promise.all(
           images.map(async (im) => ({ name: im.file.name || "image.png", mime: im.file.type, data: await readBase64(im.file) }))
         );
+        if (chatVersionRef.current !== sendChatVersion) return;
         const docNotes = uploadedDocs
           .map((d) => (d.path ? `[attached file: ${d.name} (${d.path})]` : `[attached file: ${d.name}]`))
           .join("\n");
@@ -521,6 +605,7 @@ export function ChatPanel({
         onSendText(message, imageData, useModel, uploadedDocs, targetThreadId);
         setLevelChanged(false);
       } catch (e) {
+        if (chatVersionRef.current !== sendChatVersion) return;
         setAttachError(e instanceof Error ? e.message : "Upload failed.");
       } finally {
         setSending(false);
@@ -600,18 +685,14 @@ export function ChatPanel({
             Features
           </button>
         )}
-        {chatMode && onOpenProjects && (
+        {chatMode && activeProjectName && onOpenProjects && (
           <button
             type="button"
             onClick={onOpenProjects}
-            title="Assign a Chat Project (shared instructions & knowledge files)"
-            className={`rounded-full border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
-              activeProjectName
-                ? "border-accent/50 bg-accent/10 text-accent"
-                : "border-border text-text-muted hover:border-text-muted hover:text-text"
-            }`}
+            title="Active Chat Project — click to switch or edit"
+            className="max-w-[180px] truncate rounded-full border border-accent/50 bg-accent/10 px-2.5 py-1 text-[12.5px] font-medium text-accent transition-colors hover:border-accent"
           >
-            {activeProjectName ? `Project: ${activeProjectName}` : "Projects"}
+            {activeProjectName}
           </button>
         )}
         {lines.some((l) => l.usage) && (
@@ -786,7 +867,7 @@ export function ChatPanel({
             </div>
             <div>
               <span className="font-mono text-text">/</span> — a command at the start:{" "}
-              {COMMANDS.map((c) => c.label).join(", ")}.
+              {availableCommands.map((c) => c.label).join(", ")}.
             </div>
             <div>
               <span className="font-mono text-text">Esc</span> stops a reply; typing while it runs queues your
@@ -853,7 +934,10 @@ export function ChatPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setAttachments((prev) => prev.filter((a) => !a.image));
+                  setAttachments((prev) => {
+                    prev.filter((a) => a.image).forEach((a) => a.url && URL.revokeObjectURL(a.url));
+                    return prev.filter((a) => !a.image);
+                  });
                   setVisionOffer(null);
                 }}
                 className="rounded-md border border-border px-2.5 py-1 hover:text-text"
@@ -940,13 +1024,14 @@ export function ChatPanel({
               whole conversation and costs more than usual.
             </div>
           )}
-          <div className="mt-2 flex items-center justify-between">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-y-1.5">
             <PlusMenu
               onAddFile={mentionFile}
               onUpload={() => fileInputRef.current?.click()}
               disabled={locked}
+              canMentionFiles={!chatMode}
             />
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-1">
               {models.length > 1 ? (
                 <Dropdown
                   value={model}
@@ -959,11 +1044,43 @@ export function ChatPanel({
               ) : (
                 <span className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-text">{model}</span>
               )}
+              <span
+                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-surface-sunken/70 px-1.5 py-1"
+                aria-label="Model capabilities"
+              >
+                <span
+                  title={levels.length > 0 ? "Thinking: available" : "Thinking: not available"}
+                  className={levels.length > 0 ? "text-text-muted" : "text-text-faint/35"}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2a7 7 0 0 0-4 12.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3A7 7 0 0 0 12 2z" />
+                    <path d="M9 21h6" />
+                  </svg>
+                </span>
+                <span title="Tools: enabled" className="text-text-muted">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                  </svg>
+                </span>
+                <span
+                  title={vision ? "Vision: available" : "Vision: not available"}
+                  className={vision ? "text-text-muted" : "text-text-faint/35"}
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </span>
+              </span>
               {levels.length > 0 && (
                 <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
               )}
-              <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
-              <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+              {!chatMode && (
+                <>
+                  <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
+                  <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+                </>
+              )}
               <ContextMeter
                 used={contextUsed}
                 window={contextWindow}
@@ -989,7 +1106,7 @@ export function ChatPanel({
                 <button
                   type="button"
                   onClick={() => void handleSend()}
-                  disabled={locked}
+                  disabled={locked || sending}
                   aria-label="Send"
                   className="ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-text text-bg transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
                 >

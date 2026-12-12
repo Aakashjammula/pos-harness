@@ -56,12 +56,27 @@ export function Mermaid({ code }: { code: string }) {
     <div className="my-4 overflow-hidden rounded-xl border border-border first:mt-0 last:mb-0">
       <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[12px] text-text-muted">
         <span>Diagram</span>
-        <CopyButton
-          text={code}
-          label="Copy source"
-          showLabel
-          className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-sunken hover:text-text"
-        />
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent("pos:preview-artifact", {
+                  detail: { language: "mermaid", code },
+                }),
+              )
+            }
+            className="rounded-md border border-border px-2 py-0.5 text-[11.5px] font-medium text-text hover:border-accent hover:text-accent"
+          >
+            Preview
+          </button>
+          <CopyButton
+            text={code}
+            label="Copy source"
+            showLabel
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:bg-surface-sunken hover:text-text"
+          />
+        </div>
       </div>
       <div className="overflow-x-auto p-3 [&_svg]:mx-auto [&_svg]:max-w-full" dangerouslySetInnerHTML={{ __html: svg }} />
     </div>

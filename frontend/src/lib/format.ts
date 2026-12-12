@@ -155,7 +155,12 @@ export function usageRows(usage?: Usage, latency?: Latency): [string, string][] 
   else if (usage?.cost_usd) rows.push(["Cost (est.)", usd(usage.cost_usd)]);
   // The calls that are not rounds of the reply, each on its own line: what
   // compacting a long chat cost is otherwise invisible in the total.
-  const LABELS: Record<string, string> = { compaction: "Compaction", retry: "Retried call", title: "Title" };
+  const LABELS: Record<string, string> = {
+    compaction: "Compaction",
+    retry: "Retried call",
+    title: "Title",
+    explore: "Explore subagent",
+  };
   for (const [kind, b] of Object.entries(usage?.breakdown ?? {})) {
     if (!LABELS[kind]) continue;
     rows.push([`incl. ${LABELS[kind]}`, b.cost_usd == null ? "unknown" : usd(b.cost_usd)]);

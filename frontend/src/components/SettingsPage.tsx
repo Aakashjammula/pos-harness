@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ModelInfo } from "@/lib/models";
 import {
   fetchSettings,
@@ -13,11 +13,14 @@ import { AddConnector } from "./AddConnector";
 import { AddLocalConnector } from "./AddLocalConnector";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { listTrustedFolders, setFolderTrust } from "@/lib/files";
+import { addPermissionRule, getHooks, getPermissionRules, removePermissionRule } from "@/lib/commands";
 import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, type Preset, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
+import { exportSessionsUrl } from "@/lib/usage";
+import { useClickOutside } from "@/hooks/useClickOutside";
 
 interface SettingsPageProps {
   models: ModelInfo[];
@@ -27,6 +30,7 @@ interface SettingsPageProps {
   level: string;
   onLevelChange: (level: string) => void;
   onProvidersChanged: () => void;
+  onTrustChanged?: () => void;
   onBack: () => void;
 }
 
@@ -129,7 +133,7 @@ function Initial({ name }: { name: string }) {
 
 /** Settings as a window over the chat, menu on the left (like claude.ai),
  * with back/forward through everything opened inside it. */
-export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onBack }: SettingsPageProps) {
+export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onTrustChanged, onBack }: SettingsPageProps) {
   const [history, setHistory] = useState<View[]>([{ tab: "general" }]);
   const [at, setAt] = useState(0);
   const view = history[at];
@@ -151,22 +155,49 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
     reload();
     fetchSettings().then(setSettings).catch(() => {});
   }, [reload]);
+  const escapeInterceptRef = useRef<(() => boolean) | null>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onBack();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (escapeInterceptRef.current?.()) return;
+      onBack();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onBack]);
 
   // Connectors restart after a change; poll a few times so the new state shows
   // (a sign-in finishes whenever the user completes it in the other tab).
-  const reloadSoon = () => {
-    [1500, 5000, 10000, 20000, 40000].forEach((ms) => setTimeout(reload, ms));
-  };
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const scheduleReload = useCallback(
+    (ms: number) => {
+      const id = setTimeout(() => {
+        timersRef.current = timersRef.current.filter((t) => t !== id);
+        reload();
+      }, ms);
+      timersRef.current.push(id);
+    },
+    [reload],
+  );
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach(clearTimeout);
+      timersRef.current = [];
+    };
+  }, []);
+
+  const reloadSoon = useCallback(() => {
+    [1500, 5000, 10000, 20000, 40000].forEach(scheduleReload);
+  }, [scheduleReload]);
   // Saving restarts the connectors; their new state shows a few seconds later.
   const update = async (changes: Partial<UiSettings>) => {
-    setSettings(await saveSettings(changes));
-    setTimeout(reload, 1500);
-    setTimeout(reload, 6000);
+    try {
+      setSettings(await saveSettings(changes));
+      scheduleReload(1500);
+      scheduleReload(6000);
+    } catch {
+      // keep previous settings if save fails
+    }
   };
 
   const shown = NAV.filter((t) => t === "-" || !query || LABELS[t].toLowerCase().includes(query.toLowerCase()));
@@ -192,8 +223,8 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
             ✕
           </button>
         </div>
-        <div className="flex min-h-0 flex-1">
-          <nav className="flex w-[210px] shrink-0 flex-col gap-0.5 border-r border-border p-3">
+        <div className="flex min-h-0 flex-1 max-[680px]:flex-col">
+          <nav className="flex w-[210px] shrink-0 flex-col gap-0.5 border-r border-border p-3 max-[680px]:max-h-[180px] max-[680px]:w-full max-[680px]:overflow-y-auto max-[680px]:border-r-0 max-[680px]:border-b">
             <SearchBox value={query} onChange={setQuery} />
             {shown.map((t, i) =>
               t === "-" ? (
@@ -221,8 +252,6 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 levels={levels}
                 level={level}
                 onLevelChange={onLevelChange}
-                visionModel={settings?.vision_model ?? ""}
-                onVisionModelChange={(m) => update({ vision_model: m })}
               />
             )}
             {view.tab === "providers" && <ProvidersSettings onProvidersChanged={onProvidersChanged} />}
@@ -238,7 +267,7 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 <SystemPromptView />
               </>
             )}
-            {view.tab === "safety" && <Safety sandbox={data?.sandbox} />}
+            {view.tab === "safety" && <Safety sandbox={data?.sandbox} onTrustChanged={onTrustChanged} />}
             {view.tab === "plugins" &&
               (view.plugin ? (
                 <PluginDetail
@@ -253,7 +282,14 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                   }}
                 />
               ) : (
-                <Plugins data={data} settings={settings} onUpdate={update} onReload={reloadSoon} onOpen={(p) => go({ tab: "plugins", plugin: p })} />
+                <Plugins
+                  data={data}
+                  settings={settings}
+                  onUpdate={update}
+                  onReload={reloadSoon}
+                  onOpen={(p) => go({ tab: "plugins", plugin: p })}
+                  escapeInterceptRef={escapeInterceptRef}
+                />
               ))}
             {view.tab === "skills" && (
               <Plugins
@@ -264,6 +300,7 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
                 onUpdate={update}
                 onReload={reloadSoon}
                 onOpen={(p) => go({ tab: "plugins", plugin: p })}
+                escapeInterceptRef={escapeInterceptRef}
               />
             )}
             {view.tab === "tools" && (
@@ -294,11 +331,8 @@ function General({
   levels,
   level,
   onLevelChange,
-  visionModel,
-  onVisionModelChange,
-}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged"> & { visionModel: string; onVisionModelChange: (m: string) => void }) {
+}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged" | "onTrustChanged">) {
   const usable = models.filter((m) => !m.error);
-  const seeing = usable.filter((m) => m.vision).map((m) => m.name);
   const selected = models.find((m) => m.name === model);
   return (
     <>
@@ -310,18 +344,19 @@ function General({
           model || "—"
         )}
       </Row>
-      <Row label="For images, use" hint="Offered with one click when you attach an image to a model that can't see.">
-        {seeing.length ? (
-          <Dropdown
-            value={seeing.includes(visionModel) ? visionModel : ""}
-            options={["", ...seeing]}
-            labels={{ "": "First available", ...Object.fromEntries(seeing.map((m) => [m, `👁 ${m}`])) }}
-            onChange={onVisionModelChange}
-            triggerClassName="text-text"
-          />
-        ) : (
-          "No vision model available"
-        )}
+      <Row label="Image vision" hint="Whether the selected model accepts image attachments.">
+        <span className={selected?.vision ? "text-text" : "text-text-faint"}>
+          {selected?.vision ? "Available" : "Not available"}
+        </span>
+      </Row>
+      <Row label="Session data" hint="Download stored chats, turns, tool calls, and usage stats as JSON.">
+        <a
+          href={exportSessionsUrl()}
+          download="pos-sessions-export.json"
+          className="rounded-md border border-border px-2.5 py-1 text-[12.5px] font-medium text-text hover:bg-surface-sunken"
+        >
+          Export JSON
+        </a>
       </Row>
       {levels.length > 0 && (
         <Row label="Thinking" hint="Only the levels this model has.">
@@ -349,14 +384,47 @@ function General({
   );
 }
 
-function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
+function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustChanged?: () => void }) {
   const [trusted, setTrusted] = useState<{ folder: string; trusted_at: string }[]>([]);
+  const [rules, setRules] = useState<string[]>([]);
+  const [newRule, setNewRule] = useState("");
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const [hookCounts, setHookCounts] = useState<Record<string, number>>({});
   useEffect(() => {
     listTrustedFolders().then(setTrusted).catch(() => setTrusted([]));
+    getPermissionRules().then((r) => setRules(r.global ?? [])).catch(() => setRules([]));
+    getHooks()
+      .then((h) => setHookCounts(Object.fromEntries(Object.entries(h).map(([k, v]) => [k, Array.isArray(v) ? v.length : 0]))))
+      .catch(() => setHookCounts({}));
   }, []);
+  const handleAddRule = async () => {
+    const trimmed = newRule.trim();
+    if (!trimmed) return;
+    setRuleError(null);
+    try {
+      await addPermissionRule(trimmed, "global");
+      setRules((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+      setNewRule("");
+    } catch (e) {
+      setRuleError(e instanceof Error ? e.message : "Invalid rule.");
+    }
+  };
+  const handleRemoveRule = async (rule: string) => {
+    try {
+      await removePermissionRule(rule, "global");
+      setRules((prev) => prev.filter((r) => r !== rule));
+    } catch {
+      // keep rule if delete failed
+    }
+  };
   const revoke = async (folder: string) => {
-    await setFolderTrust(folder, false);
-    setTrusted((prev) => prev.filter((f) => f.folder !== folder));
+    try {
+      await setFolderTrust(folder, false);
+      setTrusted((prev) => prev.filter((f) => f.folder !== folder));
+      onTrustChanged?.();
+    } catch {
+      // keep folder in list if revoke fails
+    }
   };
   return (
     <>
@@ -398,6 +466,63 @@ function Safety({ sandbox }: { sandbox?: SandboxInfo }) {
             ))
           )}
         </div>
+      </div>
+
+      <div className="mt-6">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">Permission rules</h3>
+        <p className="m-0 mt-1 text-[12px] text-text-faint">
+          Persistent global allow/deny patterns (e.g. Allow(Bash(pytest *)) or Deny(Bash(rm -rf *))). Deny always wins.
+        </p>
+        <div className="mt-2.5 flex gap-2">
+          <input
+            value={newRule}
+            onChange={(e) => setNewRule(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleAddRule();
+            }}
+            placeholder="Allow(Bash(pytest *))"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-surface-sunken px-3 py-1.5 font-mono text-[12px] text-text outline-none placeholder:text-text-faint focus:border-accent"
+          />
+          <button
+            type="button"
+            onClick={() => void handleAddRule()}
+            className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-[12px] font-medium text-text hover:bg-surface-sunken"
+          >
+            Add rule
+          </button>
+        </div>
+        {ruleError && <div className="mt-1.5 text-[12px] text-danger">{ruleError}</div>}
+        <div className="mt-2.5 divide-y divide-border rounded-xl border border-border">
+          {rules.length === 0 ? (
+            <div className="px-3.5 py-2.5 text-[12.5px] text-text-faint">No custom permission rules yet.</div>
+          ) : (
+            rules.map((r) => (
+              <div key={r} className="flex items-center justify-between gap-3 px-3.5 py-2">
+                <span className="min-w-0 truncate font-mono text-[12px] text-text">{r}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveRule(r)}
+                  className="shrink-0 rounded-md border border-border px-2.5 py-1 text-[12px] text-text-muted hover:bg-surface-sunken hover:text-danger"
+                >
+                  Remove
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="mt-6">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">Lifecycle hooks</h3>
+        <p className="m-0 mt-1 text-[12px] text-text-faint">
+          Configured in ~/.config/pos/hooks.json (or .pos/hooks.json in trusted repos):{" "}
+          {Object.values(hookCounts).reduce((a, b) => a + b, 0) === 0
+            ? "none active."
+            : Object.entries(hookCounts)
+                .filter(([, n]) => n > 0)
+                .map(([k, n]) => `${k} (${n})`)
+                .join(" · ")}
+        </p>
       </div>
     </>
   );
@@ -551,12 +676,42 @@ function Plugins({
   onOpen,
   onReload,
   initialKind = "all",
-}: PluginProps & { onOpen: (name: string) => void; onReload: () => void; initialKind?: Kind }) {
+  escapeInterceptRef,
+}: PluginProps & {
+  onOpen: (name: string) => void;
+  onReload: () => void;
+  initialKind?: Kind;
+  escapeInterceptRef?: React.RefObject<(() => boolean) | null>;
+}) {
   const [q, setQ] = useState("");
   const [kind, setKind] = useState<Kind>(initialKind);
   const [adding, setAdding] = useState<{ preset?: Preset } | null>(null);
   const [addingLocal, setAddingLocal] = useState<{ preset?: LocalPreset } | null>(null);
-  const [menu, setMenu] = useState(false);
+  const [addMenu, setAddMenu] = useState(false);
+  const addMenuRef = useRef<HTMLDivElement>(null);
+  const closeAddMenu = useCallback(() => setAddMenu(false), []);
+  useClickOutside(addMenuRef, closeAddMenu, addMenu);
+  useEffect(() => {
+    if (!escapeInterceptRef) return;
+    escapeInterceptRef.current = () => {
+      if (adding) {
+        setAdding(null);
+        return true;
+      }
+      if (addingLocal) {
+        setAddingLocal(null);
+        return true;
+      }
+      if (addMenu) {
+        setAddMenu(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      escapeInterceptRef.current = null;
+    };
+  }, [escapeInterceptRef, adding, addingLocal, addMenu]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [catalog, setCatalog] = useState<{ presets: Preset[]; local_presets?: LocalPreset[]; categories: string[] } | null>(null);
   const servers = useServers(data);
@@ -630,16 +785,16 @@ function Plugins({
     <>
       <div className="flex items-start justify-between gap-3">
         <Title sub="Connectors give the agent tools from outside; skills teach it how to do specific kinds of work.">Plugins</Title>
-        <div className="relative">
-          <button type="button" onClick={() => setMenu((v) => !v)} className="rounded-lg bg-text px-3 py-1.5 text-[13px] font-medium text-bg">
+        <div ref={addMenuRef} className="relative">
+          <button type="button" onClick={() => setAddMenu((v) => !v)} className="rounded-lg bg-text px-3 py-1.5 text-[13px] font-medium text-bg">
             Add ▾
           </button>
-          {menu && (
+          {addMenu && (
             <div className="absolute right-0 z-10 mt-1 w-[210px] overflow-hidden rounded-lg border border-border bg-bg py-1 shadow-xl">
               <button
                 type="button"
                 onClick={() => {
-                  setMenu(false);
+                  setAddMenu(false);
                   setAdding({});
                 }}
                 className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
@@ -649,7 +804,7 @@ function Plugins({
               <button
                 type="button"
                 onClick={() => {
-                  setMenu(false);
+                  setAddMenu(false);
                   setAddingLocal({});
                 }}
                 className="block w-full px-3 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
@@ -703,7 +858,11 @@ function Plugins({
                 <div className="grid min-w-0 flex-1 gap-0.5">
                   <span className="text-[13.5px] font-medium capitalize text-text">{c.name}</span>
                   <span className="truncate text-[12px] text-text-faint">
-                    {custom.has(c.name) ? `Custom connector · ${host(custom.get(c.name)?.url ?? "")}` : "Connector · built in"} ·{" "}
+                    {custom.has(c.name)
+                      ? custom.get(c.name)?.url
+                        ? `Custom connector · ${host(custom.get(c.name)?.url ?? "")}`
+                        : `Local connector · ${custom.get(c.name)?.command ?? ""}`
+                      : "Connector · built in"} ·{" "}
                     {c.status === "running"
                       ? `${c.tools.length} tool${c.tools.length === 1 ? "" : "s"}`
                       : c.status.replace(/^not configured: /, "")}
@@ -801,7 +960,7 @@ function Plugins({
 
 function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: PluginProps & { name: string; onReload: () => void; onRemoved: () => void }) {
   const c = useConnectors(data).find((x) => x.name === name);
-  const info = useServers(data).find((s) => s.name === name && s.url);
+  const info = useServers(data).find((s) => s.name === name && !s.builtin);
   const [note, setNote] = useState<string | null>(null);
   if (!c) return <p className="text-[13px] text-text-faint">{data ? "Not found." : "Loading…"}</p>;
   const signIn = async () => {
@@ -821,7 +980,13 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
         <Initial name={c.name} />
         <div className="grid flex-1 gap-0.5">
           <h2 className="m-0 text-[16px] font-semibold capitalize text-text">{c.name}</h2>
-          <span className="text-[12px] text-text-faint">{info ? `Custom connector · ${info.url}` : "Connector · built in"}</span>
+          <span className="text-[12px] text-text-faint">
+            {info
+              ? info.url
+                ? `Custom connector · ${info.url}`
+                : `Local connector · ${[info.command, ...(info.args ?? [])].filter(Boolean).join(" ")}`
+              : "Connector · built in"}
+          </span>
         </div>
         {statusBadge(c.status)}
       </div>
@@ -862,8 +1027,13 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
           <button
             type="button"
             onClick={async () => {
-              await removeServer(name);
-              onRemoved();
+              setNote(null);
+              try {
+                await removeServer(name);
+                onRemoved();
+              } catch (e) {
+                setNote(e instanceof Error ? e.message : "Could not remove connector.");
+              }
             }}
             className="rounded-lg border border-border px-2.5 py-1 text-[12.5px] text-danger hover:bg-surface-sunken"
           >

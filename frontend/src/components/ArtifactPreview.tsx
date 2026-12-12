@@ -98,14 +98,14 @@ export function ArtifactPreview({
 
   const card = (
     <div
-      className={`flex flex-col overflow-hidden rounded-xl border border-border bg-surface ${
+      className={`flex flex-col overflow-hidden rounded-xl border border-border bg-bg ${
         mode === "modal" ? "h-[82vh] w-full max-w-[960px] shadow-[var(--shadow)]" : "h-full w-full"
       } ${className}`}
     >
       {/* Header toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-sunken px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-[11px] font-medium uppercase text-text-muted ring-1 ring-border">
+          <span className="rounded bg-bg px-1.5 py-0.5 font-mono text-[11px] font-medium uppercase text-text-muted ring-1 ring-border">
             {artifact.language}
           </span>
           <span className="truncate text-[13px] font-medium text-text">{label}</span>
@@ -115,7 +115,7 @@ export function ArtifactPreview({
           <div
             role="tablist"
             aria-label="Artifact view"
-            className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-[12px]"
+            className="inline-flex rounded-lg border border-border bg-bg p-0.5 text-[12px]"
           >
             <button
               type="button"
@@ -149,13 +149,13 @@ export function ArtifactPreview({
             text={artifact.code}
             label="Copy"
             showLabel
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-text-muted hover:text-text"
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-bg px-2 py-1 text-[12px] text-text-muted hover:text-text"
           />
 
           <button
             type="button"
             onClick={handleDownload}
-            className="rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-text-muted hover:text-text"
+            className="rounded-lg border border-border bg-bg px-2 py-1 text-[12px] text-text-muted hover:text-text"
           >
             Download
           </button>
@@ -165,7 +165,7 @@ export function ArtifactPreview({
               type="button"
               onClick={onClose}
               aria-label="Close artifact preview"
-              className="rounded-lg border border-border bg-surface px-2 py-1 text-[12px] text-text-muted hover:text-text"
+              className="rounded-lg border border-border bg-bg px-2 py-1 text-[12px] text-text-muted hover:text-text"
             >
               Close
             </button>
@@ -174,7 +174,7 @@ export function ArtifactPreview({
       </div>
 
       {/* Body */}
-      <div className="min-h-0 flex-1 overflow-auto bg-surface">
+      <div className="min-h-0 flex-1 overflow-auto bg-bg">
         {view === "code" ? (
           <pre className="m-0 h-full overflow-auto bg-surface-sunken p-4 font-mono text-[13px] leading-relaxed text-text">
             <code>{artifact.code}</code>

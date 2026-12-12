@@ -78,10 +78,13 @@ def search_sessions(
             SELECT s.id,
                    s.title,
                    s.folder,
-                   COALESCE(MAX(t.created_at), s.created_at) AS updated_at
+                   COALESCE(
+                       ss.last_active_at,
+                       (SELECT MAX(t.created_at) FROM turns t WHERE t.thread_id = s.id),
+                       s.created_at
+                   ) AS updated_at
               FROM sessions s
-              LEFT JOIN turns t ON t.thread_id = s.id
-             GROUP BY s.id
+              LEFT JOIN session_stats ss ON ss.session_id = s.id
              ORDER BY updated_at DESC, s.created_at DESC
              LIMIT ?
             """,
@@ -98,12 +101,15 @@ def search_sessions(
             SELECT s.id,
                    s.title,
                    s.folder,
-                   COALESCE(MAX(t.created_at), s.created_at) AS updated_at
+                   COALESCE(
+                       ss.last_active_at,
+                       (SELECT MAX(t.created_at) FROM turns t WHERE t.thread_id = s.id),
+                       s.created_at
+                   ) AS updated_at
               FROM sessions s
-              LEFT JOIN turns t ON t.thread_id = s.id
+              LEFT JOIN session_stats ss ON ss.session_id = s.id
              WHERE s.title IS NOT NULL
                AND LOWER(s.title) LIKE LOWER(?) ESCAPE '\\'
-             GROUP BY s.id
              ORDER BY updated_at DESC, s.created_at DESC
              LIMIT ?
             """,
@@ -136,18 +142,18 @@ def search_sessions(
                     f"""
                     SELECT thread_id, text
                       FROM turns
-                     WHERE thread_id IN ({placeholders})
-                       AND LOWER(text) LIKE LOWER(?) ESCAPE '\\'
-                     ORDER BY id DESC
+                     WHERE id IN (
+                         SELECT MAX(id)
+                           FROM turns
+                          WHERE thread_id IN ({placeholders})
+                            AND LOWER(text) LIKE LOWER(?) ESCAPE '\\'
+                          GROUP BY thread_id
+                     )
                     """,  # noqa: S608 -- placeholders are '?' literals
                     (*candidate_ids, pattern),
                 ).fetchall()
 
-                matched_turn_by_session: dict[str, str] = {}
-                for tr in turn_rows:
-                    tid = tr["thread_id"]
-                    if tid not in matched_turn_by_session:
-                        matched_turn_by_session[tid] = tr["text"]
+                matched_turn_by_session = {tr["thread_id"]: tr["text"] for tr in turn_rows}
 
                 for sid in candidate_ids:
                     if sid in matched_turn_by_session:

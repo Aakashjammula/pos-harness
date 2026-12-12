@@ -126,7 +126,7 @@ function Fenced({ node }: { node: any }) {
     code && "children" in code ? code.children.map((c: { value?: unknown }) => ("value" in c ? String(c.value) : "")).join("") : "";
   // Once the reply is done, every block is as complete as it will get.
   const open = streaming && !isClosed(source, node?.position);
-  if (language === "mermaid") {
+  if (language.toLowerCase() === "mermaid") {
     return open ? (
       <CodeBlock code={text.replace(/\n$/, "")} language="mermaid" open note="the diagram appears when it is complete" />
     ) : (

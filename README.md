@@ -24,9 +24,10 @@
 
 pos is an open-source agent harness — the loop, tools, skills and guardrails
 around a model — built for the models you run yourself. Plan mode, skills,
-MCP connectors and a sandboxed shell, tuned to spend as few tokens as possible,
-so a 4B model in LM Studio can plan and build real projects. Bigger models
-(OpenAI, Azure) work too.
+Chat & Code modes, Projects, MCP connectors and a sandboxed shell, tuned to
+spend as few tokens as possible, so a 4B–35B local model in llama.cpp,
+LM Studio or Ollama can plan and build real projects. Cloud models (Anthropic,
+Google Gemini, OpenAI, Azure, OpenRouter, DeepSeek, Groq…) work too.
 
 ![Plan mode: the plan, HLD and LLD beside the chat](.github/screenshots/plan-mode.png)
 
@@ -73,12 +74,17 @@ Click **Open folder**, pick a project and start chatting. The
 
 ## What's inside
 
+- **Chat & Code modes + Projects** — switch between general Chat (with Claude-style Projects for shared instructions & reference files) and Code mode (folder-scoped agent).
+- **Live Artifacts** — sandboxed in-app preview for HTML, SVG, and Mermaid diagrams with Code/Preview toggle, Copy, and Download.
+- **31 model providers** — built-in llama.cpp, LM Studio, Ollama, OpenAI, and Azure, plus a searchable catalog with native Anthropic (Claude) & Google Gemini and 24 one-click cloud/local presets.
 - **[Plan mode](docs/USAGE.md#plan-mode)** — plans with HLD, LLD and Changes docs (Mermaid diagrams), approve or revise, then build.
-- **[Modes](docs/USAGE.md#modes)** — Manual, Auto (safe), Full auto and Plan: from asking before every change to never asking.
-- **[Connectors](docs/USAGE.md#connectors)** — 71 one-click MCP presets (Linear, Notion, Sentry, Stripe, Supabase, Context7…), OAuth sign-in, or any custom server.
-- **[Skills](docs/USAGE.md#skills)** — 21 built in, from PDF, Word, Excel and PowerPoint to TDD, code review and planning; switch each on or off, or add your own.
+- **[Modes](docs/USAGE.md#modes) & Folder Trust** — Manual, Auto (safe), Full auto and Plan, plus per-folder trust prompts that lock untrusted repos to Manual + Offline and ignore repo `AGENTS.md`.
+- **Slash commands & Search** — `/compact [focus]`, `/init`, `/memory` (in-app `AGENTS.md` editor), `/doctor`, `/projects`, and instant search across all chats.
+- **Explore subagent** — isolated read-only `explore_codebase` tool that keeps main context clean on 32K–64K local models.
+- **[Connectors](docs/USAGE.md#connectors)** — 71 remote MCP presets (OAuth) + 9 local `uvx`/stdio presets (PostgreSQL, SQLite, Docker, Gmail, Obsidian, Blender, Git, Fetch, Time), or any custom server.
+- **[Skills](docs/USAGE.md#skills)** — 23 built in (PDF, Word, Excel, PowerPoint, `uv`, `yt-dlp`, TDD, code review, planning…); switch each on or off, or add your own.
 - **[Files changed](docs/USAGE.md#files-changed)** — exactly what a turn or a whole feature changed, file by file.
-- **[Trace](docs/USAGE.md#trace)** — every step of a chat with tokens, cache hits, cost and timing.
+- **[Trace](docs/USAGE.md#trace) & Usage** — step-by-step trace graph, per-chat persistent usage stats, calendar activity heatmap, model breakdown, and JSON session export.
 - **[Scheduled tasks](docs/USAGE.md#scheduled-tasks)** — run a prompt daily, weekly or every few hours, read-only by default, with spending limits and optional email.
 - **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
 

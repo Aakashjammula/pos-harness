@@ -37,7 +37,7 @@ export function Dropdown({ value, options, onChange, triggerClassName, placement
       {open && (
         <div
           role="listbox"
-          className={`absolute right-0 z-10 min-w-[150px] overflow-hidden rounded-lg border border-border bg-bg py-1 shadow-[var(--shadow)] ${
+          className={`absolute right-0 z-10 max-h-60 min-w-[150px] overflow-y-auto rounded-lg border border-border bg-bg py-1 shadow-[var(--shadow)] ${
             placement === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
           }`}
         >

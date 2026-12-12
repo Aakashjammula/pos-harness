@@ -93,6 +93,8 @@ export interface CompactResult {
   tokens_after?: number;
   saved_tokens?: number;
   messages_compacted?: number;
+  /** False when the model couldn't write the notes and automatic ones were used. */
+  summarized?: boolean;
 }
 
 async function parseError(res: Response, fallback: string): Promise<string> {
@@ -148,5 +150,75 @@ export async function compactThread(
     }),
   });
   if (!res.ok) throw new Error(await parseError(res, "POST /commands/compact failed"));
+  return res.json();
+}
+
+export interface CustomCommandInfo {
+  name: string;
+  description: string;
+  argument_hint: string;
+  source: string;
+  builtin: boolean;
+}
+
+export async function listCustomCommands(folder?: string | null): Promise<CustomCommandInfo[]> {
+  const qs = folder ? `?folder=${encodeURIComponent(folder)}` : "";
+  const res = await fetch(`${API_URL}/commands/custom${qs}`);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.commands ?? [];
+}
+
+export async function expandCustomCommand(
+  name: string,
+  args = "",
+  folder?: string | null,
+): Promise<string | null> {
+  const res = await fetch(`${API_URL}/commands/custom/expand`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, arguments: args, folder: folder || undefined }),
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(await parseError(res, "POST /commands/custom/expand failed"));
+  const data = await res.json();
+  return typeof data.expanded === "string" ? data.expanded : null;
+}
+
+export interface PermissionRulesResponse {
+  global: string[];
+  project: string[];
+  project_allow_active: boolean;
+}
+
+export async function getPermissionRules(folder?: string | null): Promise<PermissionRulesResponse> {
+  const qs = folder ? `?folder=${encodeURIComponent(folder)}` : "";
+  const res = await fetch(`${API_URL}/commands/permissions${qs}`);
+  if (!res.ok) throw new Error(await parseError(res, "GET /commands/permissions failed"));
+  return res.json();
+}
+
+export async function addPermissionRule(rule: string, scope: "global" | "project" = "global", folder?: string | null): Promise<void> {
+  const res = await fetch(`${API_URL}/commands/permissions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rule, scope, folder: folder || undefined }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "POST /commands/permissions failed"));
+}
+
+export async function removePermissionRule(rule: string, scope: "global" | "project" = "global", folder?: string | null): Promise<void> {
+  const res = await fetch(`${API_URL}/commands/permissions`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rule, scope, folder: folder || undefined }),
+  });
+  if (!res.ok) throw new Error(await parseError(res, "DELETE /commands/permissions failed"));
+}
+
+export async function getHooks(folder?: string | null): Promise<Record<string, { matcher?: string; command: string; timeout?: number }[]>> {
+  const qs = folder ? `?folder=${encodeURIComponent(folder)}` : "";
+  const res = await fetch(`${API_URL}/commands/hooks${qs}`);
+  if (!res.ok) return {};
   return res.json();
 }

@@ -211,22 +211,48 @@ class DbTokenStorage(TokenStorage):
         _set(self.name, "meta", meta.model_dump_json(exclude_none=True), self.url)
 
 
+async def _safe_discovery_url(url: str) -> bool:
+    """Whether `url` is an http(s) URL pointing to a non-private address."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return False
+    return not await _is_private(parts.hostname)
+
+
 async def discover_auth_server(server_url: str) -> OAuthMetadata | None:
     """The authorization server's settings for an MCP server, from the
     well-known addresses (RFC 9728 protected resource, then RFC 8414)."""
+    if not await _safe_discovery_url(server_url):
+        return None
     parts = urlsplit(server_url)
     origin = f"{parts.scheme}://{parts.netloc}"
+
+    async def guard(request: httpx.Request) -> None:
+        if request.url.scheme not in ("http", "https") or not request.url.host:
+            raise _Blocked(str(request.url))
+        if await _is_private(request.url.host):
+            raise _Blocked(str(request.url))
+
     issuers: list[str] = []
-    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        timeout=10,
+        follow_redirects=False,
+        event_hooks={"request": [guard]},
+    ) as client:
         for prm in (f"{origin}/.well-known/oauth-protected-resource{parts.path}", f"{origin}/.well-known/oauth-protected-resource"):
             try:
                 r = await client.get(prm)
                 if r.status_code == 200:
                     issuers = [str(s).rstrip("/") for s in r.json().get("authorization_servers") or []]
                     break
-            except (httpx.HTTPError, ValueError):
+            except (_Blocked, httpx.HTTPError, ValueError):
                 continue
         for issuer in issuers or [origin]:
+            if not await _safe_discovery_url(issuer):
+                continue
             ip = urlsplit(issuer)
             base, path = f"{ip.scheme}://{ip.netloc}", ip.path
             for url in (f"{base}/.well-known/oauth-authorization-server{path}", f"{base}/.well-known/openid-configuration{path}"):
@@ -234,7 +260,7 @@ async def discover_auth_server(server_url: str) -> OAuthMetadata | None:
                     r = await client.get(url)
                     if r.status_code == 200:
                         return OAuthMetadata.model_validate(r.json())
-                except (httpx.HTTPError, ValueError):
+                except (_Blocked, httpx.HTTPError, ValueError):
                     continue
     return None
 
@@ -381,6 +407,20 @@ def cancel_login(name: str) -> None:
         task.cancel()
 
 
+def _allowed_auth_url(url: str) -> bool:
+    """Whether an OAuth authorization URL has an https scheme (or http for loopback)."""
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
+    host = (parts.hostname or "").strip("[]").rstrip(".").lower()
+    if parts.scheme == "https":
+        return bool(host)
+    if parts.scheme == "http":
+        return host in ("localhost", "127.0.0.1", "::1")
+    return False
+
+
 async def start_login(name: str, url: str) -> tuple[str, asyncio.Task]:
     """Starts signing in; returns the page to open in the browser, and the
     task that finishes the sign-in once the browser comes back."""
@@ -389,6 +429,11 @@ async def start_login(name: str, url: str) -> tuple[str, asyncio.Task]:
     code: asyncio.Future = loop.create_future()
 
     async def redirect(u: str) -> None:
+        if not _allowed_auth_url(u):
+            err = RuntimeError("Refused unsafe authorization URL (must use https, or http on loopback).")
+            if not auth_url.done():
+                auth_url.set_exception(err)
+            raise err
         state = (parse_qs(urlsplit(u).query).get("state") or [""])[0]
         _pending[state] = code
         if not auth_url.done():
@@ -419,7 +464,15 @@ async def start_login(name: str, url: str) -> tuple[str, asyncio.Task]:
     _logins[name] = task
     done, _ = await asyncio.wait({auth_url, task}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
     if auth_url in done:
-        return auth_url.result(), task
+        exc = auth_url.exception()
+        if exc is not None:
+            task.cancel()
+            raise RuntimeError(f"Could not start sign-in: {exc}") from exc
+        result_url = auth_url.result()
+        if not _allowed_auth_url(result_url):
+            task.cancel()
+            raise RuntimeError("Could not start sign-in: unsafe authorization URL.")
+        return result_url, task
     if task in done and task.exception() is None:
         return "", task  # signed in without the browser (tokens still valid)
     task.cancel()
@@ -431,7 +484,22 @@ def complete(code: str, state: str) -> bool:
     future = _pending.pop(state, None)
     if future is None or future.done():
         return False
-    future.set_result((code, state))
+    loop = future.get_loop()
+    if loop.is_closed():
+        return False
+
+    def _resolve() -> None:
+        if not future.done():
+            future.set_result((code, state))
+
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        _resolve()
+    else:
+        loop.call_soon_threadsafe(_resolve)
     return True
 
 

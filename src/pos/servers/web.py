@@ -115,15 +115,35 @@ def html_to_text(html: str, base: str = "") -> tuple[str, str]:
     return " ".join(parser.title.split()), parser.text()
 
 
+def _is_local_host(host: str) -> bool:
+    """Whether `host` names this machine (localhost, ::1, 0.0.0.0, 127.0.0.0/8)."""
+    h = host.strip().strip("[]").rstrip(".").lower()
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
 def _blocked(url: str) -> str | None:
     """Why `url` may not be read, or None. pos itself is never fetched: a
     page could otherwise have the agent call pos's own API."""
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
         return "only http and https URLs can be read"
+    host = (parts.hostname or "").strip("[]").rstrip(".").lower()
+    port = parts.port or (443 if parts.scheme == "https" else 80)
     for origin in filter(None, os.environ.get("POS_BLOCKED_ORIGINS", "").split(";")):
         o = urlsplit(origin)
-        if (parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)) == (o.hostname, o.port):
+        o_host = (o.hostname or "").strip("[]").rstrip(".").lower()
+        o_port = o.port or (443 if o.scheme == "https" else 80)
+        if port == o_port and (host == o_host or (_is_local_host(o_host) and _is_local_host(host))):
             return "pos's own address can't be read"
     return None
 
@@ -133,14 +153,19 @@ def _private(url: str) -> bool:
     private and link-local addresses, `localhost`, `.local`/`.internal`
     names and single-label intranet hosts. Such a URL means nothing to a
     remote service, and sending it there would leak it."""
-    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    host = (urlsplit(url).hostname or "").strip("[]").rstrip(".").lower()
     if not host:
         return False
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+
+
+_MAX_REDIRECTS = 10
 
 
 async def read_url(url: str, start_char: int = 0, max_length: int = MAX_CHARS) -> str:
@@ -149,9 +174,23 @@ async def read_url(url: str, start_char: int = 0, max_length: int = MAX_CHARS) -
     max_length = max(1, min(max_length, MAX_CHARS))
     if why := _blocked(url):
         return f"Error: {why}."
+    current = url
+    origin_private = _private(url)
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=TIMEOUT, headers={"User-Agent": _UA}) as c:
-            r = await c.get(url)
+        async with httpx.AsyncClient(follow_redirects=False, timeout=TIMEOUT, headers={"User-Agent": _UA}) as c:
+            for _ in range(_MAX_REDIRECTS + 1):
+                r = await c.get(current)
+                if r.status_code in (301, 302, 303, 307, 308) and (loc := r.headers.get("location")):
+                    next_url = urljoin(current, loc)
+                    if why := _blocked(next_url):
+                        return f"Error: redirect blocked ({why})."
+                    if not origin_private and _private(next_url):
+                        return "Error: redirect to a private or local address is not allowed."
+                    current = next_url
+                    continue
+                break
+            else:
+                return f"Error: too many redirects fetching {url}."
     except httpx.HTTPError as e:
         return f"Error: could not fetch {url}: {e}"
     if r.status_code >= 400:

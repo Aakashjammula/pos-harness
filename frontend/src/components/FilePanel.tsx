@@ -57,6 +57,7 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
   const [previewKey, setPreviewKey] = useState<string | null>(null);
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const dragging = useRef(false);
+  const loadReqRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     setWidth(readWidth());
@@ -64,10 +65,14 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
 
   const load = useCallback(
     async (path: string) => {
+      const reqId = (loadReqRef.current[path] ?? 0) + 1;
+      loadReqRef.current[path] = reqId;
       try {
         const content = await fetchFile(folder, path);
+        if (loadReqRef.current[path] !== reqId) return;
         setLoaded((prev) => ({ ...prev, [path]: { content } }));
       } catch (e) {
+        if (loadReqRef.current[path] !== reqId) return;
         setLoaded((prev) => ({ ...prev, [path]: { error: (e as Error).message } }));
       }
     },
@@ -96,9 +101,16 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
   }, [version]);
 
   function closeTab(path: string) {
+    loadReqRef.current[path] = (loadReqRef.current[path] ?? 0) + 1;
     const index = tabs.indexOf(path);
     const next = tabs.filter((t) => t !== path);
     setTabs(next);
+    setLoaded((prev) => {
+      if (!(path in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[path];
+      return copy;
+    });
     if (active === path) setActive(next[Math.min(index, next.length - 1)] ?? null);
   }
 
@@ -201,7 +213,7 @@ export function FilePanel({ folder, version, openRequest, onClose }: FilePanelPr
                 type="button"
                 onClick={() => closeTab(path)}
                 aria-label={`Close ${baseName(path)}`}
-                className="rounded px-1 text-[11px] text-text-faint opacity-0 group-hover:opacity-100 hover:text-text"
+                className="rounded px-1 text-[11px] text-text-faint opacity-0 group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
               >
                 ✕
               </button>

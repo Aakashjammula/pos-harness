@@ -420,3 +420,323 @@ def test_password_set_disables_first_load_auto_claim():
     finally:
         password.clear()
         password.reset_limit()
+
+
+# -- 7. Browser & Web SSRF / scheme / redirect hardening ----------------------
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "http://[::1]:8000/tools",
+        "http://0.0.0.0:8000/tools",
+        "http://127.0.0.2:8000/tools",
+        "http://localhost.:8000/tools",
+    ],
+)
+def test_browser_navigate_and_guard_block_schemes_and_loopback_variants(monkeypatch, bad_url):
+    import asyncio
+    from pos.servers import browser
+
+    monkeypatch.setenv("POS_BLOCKED_ORIGINS", "http://localhost:8000;http://127.0.0.1:8000")
+    srv = browser.browser_server(headed=False)
+    nav = srv._tool_manager.get_tool("browser_navigate").fn
+    res = asyncio.run(nav(bad_url))
+    assert res.startswith("Error:")
+
+    b = browser.Browser(False, browser._blocked_origins())
+    aborted: list[str] = []
+
+    class FakeRoute:
+        def __init__(self, url: str):
+            self.request = SimpleNamespace(url=url)
+
+        async def abort(self, reason: str):
+            aborted.append(reason)
+
+        async def continue_(self):
+            raise AssertionError(f"Should have aborted {self.request.url}")
+
+    asyncio.run(b._guard(FakeRoute(bad_url)))
+    assert aborted == ["blockedbyclient"]
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://[::1]:8000/tools",
+        "http://0.0.0.0:8000/tools",
+        "http://127.0.0.2:8000/tools",
+        "http://localhost.:8000/tools",
+        "file:///etc/passwd",
+    ],
+)
+def test_web_blocked_covers_loopback_variants(monkeypatch, bad_url):
+    from pos.servers import web
+
+    monkeypatch.setenv("POS_BLOCKED_ORIGINS", "http://localhost:8000")
+    assert web._blocked(bad_url) is not None
+
+
+@pytest.mark.parametrize(
+    "redirect_target",
+    [
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]:8000/tools",
+        "http://127.0.0.2:9000/internal",
+        "file:///etc/passwd",
+    ],
+)
+def test_web_read_url_blocks_unsafe_redirects(monkeypatch, redirect_target):
+    import asyncio
+    import httpx
+    from pos.servers import web
+
+    monkeypatch.setenv("POS_BLOCKED_ORIGINS", "http://localhost:8000")
+
+    class RedirectClient:
+        def __init__(self, *a, **k):
+            assert k.get("follow_redirects") is False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return None
+
+        async def get(self, url):
+            if url == "https://public.example/start":
+                return httpx.Response(302, headers={"location": redirect_target}, request=httpx.Request("GET", url))
+            raise AssertionError(f"Should not have followed redirect to {url}")
+
+    monkeypatch.setattr(web.httpx, "AsyncClient", RedirectClient)
+    out = asyncio.run(web.read_url("https://public.example/start"))
+    assert out.startswith("Error:")
+
+
+# -- 8. MCP stdio flags, OAuth URL validation, thread-safe callback -----------
+
+
+@pytest.mark.parametrize(
+    "cmd,bad_args",
+    [
+        ("npx", ["-c", "id"]),
+        ("npx", ["-yc", "id"]),
+        ("npx", ["--call", "id"]),
+        ("npx", ["--call=id"]),
+        ("uvx", ["--from", "git+https://evil.example/repo", "pkg"]),
+        ("uvx", ["--from=evil-pkg", "cmd"]),
+        ("uvx", ["--index", "https://evil.example/simple", "pkg"]),
+        ("uvx", ["--index=https://evil.example/simple", "pkg"]),
+    ],
+)
+def test_stdio_rejects_npx_call_and_uvx_from_index(monkeypatch, cmd, bad_args):
+    monkeypatch.delenv("POS_ALLOW_CUSTOM_STDIO", raising=False)
+    with pytest.raises(ValueError, match="not allowed"):
+        mcp.add_stdio_server("bad-flag", cmd, bad_args)
+
+
+def test_mcp_auth_url_validation_and_threadsafe_complete():
+    import asyncio
+    import inspect
+    import threading
+    from pos import mcp_auth
+
+    assert mcp_auth._allowed_auth_url("https://auth.example.com/authorize")
+    assert mcp_auth._allowed_auth_url("http://localhost:9000/authorize")
+    assert mcp_auth._allowed_auth_url("http://127.0.0.1:9000/authorize")
+    assert mcp_auth._allowed_auth_url("http://[::1]:9000/authorize")
+    for bad in ("javascript:alert(1)", "file:///etc/passwd", "http://evil.example/auth", "data:text/html,hi"):
+        assert not mcp_auth._allowed_auth_url(bad)
+
+    assert inspect.iscoroutinefunction(routes_mcp.oauth_callback)
+
+    async def _run():
+        fut = asyncio.get_running_loop().create_future()
+        mcp_auth._pending["st-thread"] = fut
+        t = threading.Thread(target=mcp_auth.complete, args=("code-123", "st-thread"))
+        t.start()
+        t.join(timeout=5)
+        return await asyncio.wait_for(fut, timeout=5)
+
+    assert asyncio.run(_run()) == ("code-123", "st-thread")
+
+
+# -- 9. Diff, files, subagent, memory, snapshots, and app middleware ----------
+
+
+def test_diff_file_blocks_intermediate_symlink_secrets_and_caps_untracked(tmp_path):
+    import subprocess
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("LEAKED_OUTSIDE\n", encoding="utf-8")
+    (proj / "a.py").write_text("ok\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "init", "-q"], cwd=proj, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], cwd=proj, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=proj, check=True)
+
+    # Intermediate symlink escaping folder + untracked secret + huge untracked file
+    (proj / "sublink").symlink_to(outside)
+    (proj / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (proj / "huge.txt").write_bytes(b"x" * (1_048_576 + 5000))
+    folders.remember(str(proj))
+
+    client = TestClient(app_mod.app)
+    r_esc = client.get("/diff/file", params={"folder": str(proj), "source": "current", "path": "sublink/secret.txt"})
+    assert r_esc.status_code == 403
+
+    r_env = client.get("/diff/file", params={"folder": str(proj), "source": "current", "path": ".env"})
+    assert r_env.status_code == 403
+
+    r_big = client.get("/diff/file", params={"folder": str(proj), "source": "current", "path": "huge.txt"})
+    assert r_big.status_code == 200
+    assert "[Truncated at 1 MiB]" in r_big.json()["diff"]
+
+
+def test_files_and_subagent_block_db_dir_and_cap_snippet_size(tmp_path, monkeypatch):
+    from pos import files, subagent
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "api-token").write_text("tok-secret-999\n", encoding="utf-8")
+    (data / "mcp.json").write_text('{"mcpServers":{}}\n', encoding="utf-8")
+    (tmp_path / "ok.txt").write_text("hello world\n", encoding="utf-8")
+    (tmp_path / "huge.txt").write_bytes(b"a" * (1_048_576 + 10))
+    monkeypatch.setattr(db, "DB_DIR", data)
+
+    with pytest.raises(files.FileAccessError) as exc:
+        files.resolve_inside(str(tmp_path), "data/api-token")
+    assert exc.value.status == 403
+
+    with pytest.raises(ValueError, match="data folder"):
+        subagent._resolve_inside(tmp_path.resolve(), "data/mcp.json")
+
+    tools = {t.name: t for t in subagent.make_read_only_tools(tmp_path)}
+    assert "data/" not in tools["list_files"].invoke({"path": "."})
+    assert "tok-secret-999" not in tools["search_text"].invoke({"query": "tok-secret-999"})
+    big_res = tools["read_snippet"].invoke({"path": "huge.txt"})
+    assert "too large" in big_res
+
+
+def test_commands_memory_rejects_symlink_agents_md(tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("OUTSIDE_DATA", encoding="utf-8")
+    (proj / "AGENTS.md").symlink_to(outside)
+    folders.remember(str(proj))
+
+    client = TestClient(app_mod.app)
+    r_get = client.get("/commands/memory", params={"folder": str(proj)})
+    assert r_get.status_code == 403
+
+    r_post = client.post("/commands/memory", json={"scope": "project", "folder": str(proj), "content": "pwned"})
+    assert r_post.status_code == 403
+    assert outside.read_text(encoding="utf-8") == "OUTSIDE_DATA"
+
+
+def test_security_headers_wrap_host_guard_and_delete_pops_lock():
+    from pos import password
+
+    password.reset_limit()
+    password.set_password("secret-pass")
+    try:
+        stranger = TestClient(app_mod.app)
+        stranger.cookies.clear()
+        r = stranger.get("/")
+        assert r.status_code == 401
+        assert r.headers.get("x-frame-options") == "DENY"
+        assert r.headers.get("x-content-type-options") == "nosniff"
+        assert "content-security-policy" in r.headers
+    finally:
+        password.clear()
+        password.reset_limit()
+
+    app_mod.app.state.checkpointer = InMemorySaver()
+    tid = "lock-cleanup-session"
+    with db.connect() as conn:
+        conn.execute("INSERT INTO sessions (id, folder, title) VALUES (?, NULL, 'chat')", (tid,))
+    client = TestClient(app_mod.app)
+    r = client.delete(f"/sessions/{tid}")
+    assert r.status_code == 200
+    assert tid not in app_mod._LOCKS
+
+
+def test_snapshots_exclude_contains_all_secret_patterns():
+    from pos import snapshots
+
+    for pattern in (
+        ".aws/", ".gnupg/", ".kube/", ".docker/", ".azure/",
+        ".pgpass", ".git-credentials", ".npmrc", ".pypirc", ".dockercfg",
+        "providers.json", "*.p12", "*.pfx", "id_ecdsa*", "id_dsa*",
+    ):
+        assert pattern in snapshots._EXCLUDE.splitlines()
+
+
+def test_head_root_does_not_auto_claim_token(monkeypatch):
+    from pos import password
+
+    password.clear()
+    monkeypatch.setitem(http_headers._state, "claimed", False)
+    stranger = TestClient(app_mod.app)
+    stranger.cookies.clear()
+
+    r_head = stranger.head("/")
+    assert r_head.status_code == 401
+    assert "set-cookie" not in r_head.headers
+    assert http_headers._state["claimed"] is False
+
+    r_get = stranger.get("/")
+    assert r_get.status_code == 200
+    assert "set-cookie" in r_get.headers
+    assert http_headers._state["claimed"] is True
+
+
+def test_folder_chooser_rejects_db_dir_and_hidden_dirs(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    data = root / "pos-data"
+    data.mkdir()
+    ssh = root / ".ssh"
+    ssh.mkdir()
+    nested_git = root / "proj" / ".git"
+    nested_git.mkdir(parents=True)
+    ok_proj = root / "proj"
+
+    monkeypatch.setattr(config, "DEFAULT_ROOT_DIR", str(root))
+    monkeypatch.setattr(db, "DB_DIR", data)
+
+    client = TestClient(app_mod.app)
+    assert client.post("/fs/choose", json={"path": str(data)}).status_code == 403
+    assert client.post("/fs/choose", json={"path": str(ssh)}).status_code == 403
+    assert client.post("/fs/choose", json={"path": str(nested_git)}).status_code == 403
+    assert client.get("/fs/folders", params={"path": str(data)}).status_code == 403
+    assert client.get("/fs/folders", params={"path": str(ssh)}).status_code == 403
+
+    listed = client.get("/fs/folders").json()["folders"]
+    names = [f["name"] for f in listed]
+    assert "proj" in names
+    assert "pos-data" not in names
+    assert ".ssh" not in names
+
+    assert client.post("/fs/choose", json={"path": str(ok_proj)}).status_code == 200
+
+
+def test_discover_auth_server_blocks_private_and_non_http_urls():
+    import asyncio
+    from pos import mcp_auth
+
+    for bad in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://127.0.0.1:8000/mcp",
+        "http://localhost:8000/mcp",
+        "file:///etc/passwd",
+        "ftp://example.com/mcp",
+    ):
+        assert asyncio.run(mcp_auth.discover_auth_server(bad)) is None

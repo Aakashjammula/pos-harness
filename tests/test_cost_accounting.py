@@ -20,7 +20,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import app as app_mod
-from pos import config, db, meter, models, pricing, trace
+from pos import config, db, meter, models, pricing, stats, trace
 from pos import usage as usage_mod
 
 # $1/M input, $0.10/M cached, $1.25/M cache write, $10/M output.
@@ -272,9 +272,11 @@ def test_usage_page_counts_unpriced_and_compaction():
         ):
             conn.execute("INSERT INTO turns (thread_id, role, text, usage_json) VALUES ('s', 'assistant', '', ?)",
                          (json.dumps(u),))
+        conn.execute("INSERT INTO sessions (id, title) VALUES ('s', 'x')")
+        stats.refresh(conn, "s")
     totals = usage_mod.summary()["totals"]
     assert totals["cost"] == pytest.approx(0.35)
-    assert totals["unpriced"] == 1 and totals["compaction_cost"] == pytest.approx(0.2)
+    assert totals["unpriced"] == 1 and totals["cost_by_kind"]["compaction"] == pytest.approx(0.2)
 
 
 def test_deleted_chats_keep_their_unpriced_count():

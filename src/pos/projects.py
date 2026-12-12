@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import shutil
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,6 +42,10 @@ CREATE INDEX IF NOT EXISTS idx_project_sessions_project ON project_sessions (pro
 """
 
 
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_PATHS: dict[Path, tuple[int, int]] = {}
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Lazily creates the project tables and enables foreign-key cascades."""
     conn.execute("PRAGMA foreign_keys = ON")
@@ -49,7 +54,17 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
 def _connect() -> sqlite3.Connection:
     conn = db.connect()
-    ensure_schema(conn)
+    conn.execute("PRAGMA foreign_keys = ON")
+    path = Path(db.DB_PATH).resolve()
+    fid, size = db._file_id(path)
+    if _INITIALIZED_PATHS.get(path) != fid or size == 0:
+        with _SCHEMA_LOCK:
+            fid, size = db._file_id(path)
+            if _INITIALIZED_PATHS.get(path) != fid or size == 0:
+                ensure_schema(conn)
+                new_fid, new_size = db._file_id(path)
+                if new_size > 0:
+                    _INITIALIZED_PATHS[path] = new_fid
     return conn
 
 

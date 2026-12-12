@@ -35,12 +35,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import concurrent.futures
 import dataclasses
 import json
 import logging
 import mimetypes
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import time
@@ -51,7 +53,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from langchain.messages import AIMessage, ToolMessage
 from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
@@ -60,12 +62,14 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from pos import agent as agent_mod
+from pos import bg_procs
 from pos import config
 from pos import branches
 from pos import db
 from pos import errors
 from pos import files
 from pos import folders
+from pos import hooks
 from pos import http_headers
 from pos import mcp
 from pos import meter as meter_mod
@@ -85,6 +89,7 @@ from pos import routes_search
 from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
+from pos import stats
 from pos import features, snapshots
 from pos import titles
 from pos import trace as trace_mod
@@ -499,6 +504,9 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
         conversation and does not make this thread any bigger.
     """
     call = meter_mod.priced(meter_mod.TITLE, spec, title_usage, title_usage.get("model_name"))
+    # Which model it ran on, so the usage page counts it there and not
+    # under the chat's model (stats._title_model).
+    title_model = title_usage.get("model_name") or (config.split_model(spec)[1] if spec else None)
 
     merged = dict(usage)
     merged["input_tokens"] = (usage.get("input_tokens") or 0) + call.input_tokens
@@ -513,7 +521,7 @@ def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
         merged["cost_usd"] = (usage.get("cost_usd") or 0.0) + call.cost_usd
         merged["cost_known"] = turn_known
     breakdown = dict(usage.get("breakdown") or {})
-    breakdown[meter_mod.TITLE] = meter_mod.summarize([call])["breakdown"][meter_mod.TITLE]
+    breakdown[meter_mod.TITLE] = {**meter_mod.summarize([call])["breakdown"][meter_mod.TITLE], "model": title_model}
     merged["breakdown"] = breakdown
     return merged
 
@@ -527,8 +535,19 @@ def _start_mcp() -> None:
 
 def _restart_mcp() -> None:
     """Restarts the connectors so a changed setting takes effect."""
-    mcp.registry.stop()
-    _start_mcp()
+    try:
+        mcp.registry.restart(mcp.load_configs())
+    except Exception:
+        logger.exception("MCP connectors failed to restart")
+
+
+def _sqlite_shutdown_maintenance() -> None:
+    try:
+        with db.connect() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA optimize")
+    except Exception:  # noqa: BLE001 -- best-effort shutdown maintenance
+        pass
 
 
 @asynccontextmanager
@@ -567,7 +586,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             await schedules.scheduler.stop()
             await starting
+            await asyncio.to_thread(bg_procs.manager.stop_all)
             await asyncio.to_thread(mcp.registry.stop)
+    await asyncio.to_thread(_sqlite_shutdown_maintenance)
 
 
 logger = logging.getLogger(__name__)
@@ -579,8 +600,8 @@ app = FastAPI(lifespan=lifespan)
 # no Node, nothing to build, one port.
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-http_headers.add_security_headers(app)
 http_headers.add_host_guard(app, STATIC_DIR)
+http_headers.add_security_headers(app)
 app.include_router(routes_files.router)
 app.include_router(routes_mcp.router)
 app.include_router(routes_features.router)
@@ -674,9 +695,12 @@ def _metered(usage: dict, measured: dict) -> dict:
     if not measured.get("calls"):
         return usage
     out = dict(usage)
+    trace_reasoning = out.get("reasoning_tokens") or 0
     for key in ("input_tokens", "output_tokens", "total_tokens", "cache_read", "cache_creation",
                 "reasoning_tokens", "cost_usd", "cost_known", "estimated", "breakdown"):
         out[key] = measured[key]
+    if not out.get("reasoning_tokens") and trace_reasoning:
+        out["reasoning_tokens"] = trace_reasoning
     out["calls"] = measured["calls"]
     return out
 
@@ -792,7 +816,16 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 "INSERT INTO sessions (id, folder, title, sandbox_level) VALUES (?, ?, ?, ?)",
                 (thread_id, None if is_chat_mode else body.folder, provisional, body.sandbox_level),
             )
+            stats.refresh(conn, thread_id)
             conn.commit()
+            if not is_chat_mode and body.folder:
+                await asyncio.to_thread(
+                    hooks.run_hooks,
+                    "SessionStart",
+                    {"event": "SessionStart", "thread_id": thread_id, "folder": body.folder},
+                    folder=body.folder,
+                    trusted=not body.restricted,
+                )
         elif stored is not None:
             if (stored["folder"] is None) != is_chat_mode:
                 if stored["folder"] is None:
@@ -1037,6 +1070,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             waiting = None  # an edit starts afresh; what the old branch waited on stays there
         plan_waiting = _plan_waiting(waiting)
         pending = [] if plan_waiting or not waiting else waiting["action_requests"]
+        # Whether this run answers an approval card with no (a Reject, or a
+        # new message sent instead): kept with the reply, for the usage page.
+        rejected = False
         if body.resume is not None and body.resume.plan and not plan_waiting:
             yield _sse("error", {"message": "No plan in this chat is waiting for an answer."})
             return
@@ -1078,10 +1114,12 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             decisions = [{"type": body.resume.decision}] * len(pending)
             if unattended is not None and unattended.decisions is not None:
                 decisions = unattended.decisions
+            rejected = any(d.get("type") == "reject" for d in decisions)
             agent_input: Any = Command(resume={"decisions": decisions})
         elif pending:
             # A new message while an approval waits: decline what was
             # waiting, passing the message on as the user's reason.
+            rejected = True
             agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
         else:
             agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
@@ -1211,6 +1249,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
             payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
             payload["usage"]["snapshot"] = snapshot
+            if rejected:
+                payload["usage"]["rejected_approval"] = True
             if stopped:
                 payload["finish_reason"] = "stopped"
             # A failed run's reply is just "error": whatever card the state
@@ -1235,7 +1275,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             save = db.connect()
             try:
                 end = (getattr(after, "config", None) or {}).get("configurable", {}).get("checkpoint_id")
-                branches.add(
+                reply_turn["id"] = branches.add(
                     save,
                     thread_id,
                     "assistant",
@@ -1257,6 +1297,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                             "UPDATE turns SET base_checkpoint = ? WHERE id = ?",
                             (first[-1].config["configurable"]["checkpoint_id"], user_turn_id),
                         )
+                stats.refresh(save, thread_id)
                 save.commit()
             finally:
                 save.close()
@@ -1264,6 +1305,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             return {"error": error} if error else payload
 
         started = time.monotonic()
+        # The reply's turn id, once saved: the title's usage goes on exactly
+        # that turn, whatever was written to the chat since.
+        reply_turn: dict[str, int] = {}
         run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
         run.finished = loop.create_task(finish())
         _BACKGROUND.add(run.finished)
@@ -1310,20 +1354,39 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # Titling is a real billed request. It runs after `done`, so
             # its tokens are folded into the turn that triggered it and
             # sent along for the UI to add -- otherwise the app's totals
-            # sit one call below the provider's on every new chat.
+            # sit one call below the provider's on every new chat. By that
+            # turn's id: the chat's lock is released by now, and the newest
+            # turn may already be the next message's.
             merged = None
-            if title_usage:
+            if title_usage and reply_turn.get("id") is not None:
                 merged = _add_title_usage(payload["usage"], title_usage, config.TITLE_MODEL)
                 conn.execute(
-                    "UPDATE turns SET usage_json = ? WHERE id = (SELECT MAX(id) FROM turns WHERE thread_id = ?)",
-                    (json.dumps(merged), thread_id),
+                    "UPDATE turns SET usage_json = ? WHERE id = ? AND thread_id = ?",
+                    (json.dumps(merged), reply_turn["id"], thread_id),
                 )
+                stats.refresh(conn, thread_id)
                 conn.commit()
             if title or merged:
                 yield _sse("title", {"title": title, "usage": merged})
     finally:
         if conn is not None:
+            # A message refused before its reply ran is a turn too; the
+            # reply's own save refreshed already, and refreshing is
+            # idempotent. Never raises over the turn's real outcome.
+            try:
+                stats.refresh(conn, thread_id)
+                conn.commit()
+            except sqlite3.Error:
+                logger.exception("Usage stats not updated for %s", thread_id)
             conn.close()
+        if not is_chat_mode and body.folder:
+            await asyncio.to_thread(
+                hooks.run_hooks,
+                "Stop",
+                {"event": "Stop", "thread_id": thread_id, "folder": body.folder},
+                folder=body.folder,
+                trusted=not body.restricted,
+            )
         if locked:  # an early return before the run was registered
             lock.release()
 
@@ -1513,7 +1576,8 @@ async def delete_session(session_id: str):
     # A reply still running would save its turn after the delete and leave
     # an orphan behind: stop it and let it finish saving first.
     # Under the chat's lock, so a request about to start can't recreate it.
-    async with _LOCKS.setdefault(session_id, asyncio.Lock()):
+    lock = _LOCKS.setdefault(session_id, asyncio.Lock())
+    async with lock:
         run = _RUNS.get(session_id)
         if run is not None:
             await _wait_for_run(run)
@@ -1524,6 +1588,9 @@ async def delete_session(session_id: str):
         await asyncio.to_thread(folders.delete_chat_scratch_dir, session_id)
         await asyncio.to_thread(folders.delete_thread_uploads, session_id)
         await asyncio.to_thread(sandbox.remove_tmp, session_id)
+        await asyncio.to_thread(bg_procs.manager.stop_thread, session_id)
+    if _LOCKS.get(session_id) is lock and not lock.locked():
+        _LOCKS.pop(session_id, None)
     return {"deleted": session_id}
 
 
@@ -1786,20 +1853,114 @@ def recreate_session_folder(session_id: str):
 
 
 @app.get("/usage")
-def get_usage(range: str = "all"):  # noqa: A002 -- matches the query param's name
+def get_usage(range: str = "all", tz: str | None = None):  # noqa: A002 -- matches the query param's name
     """Aggregated usage stats for the settings dashboard, and where the
-    prices behind its costs came from (models.source)."""
-    return {**usage.summary(range), "prices": models_mod.source()}
+    prices behind its costs came from (models.source).
+
+    `tz` is the browser's IANA time zone, so days and the peak hour are the
+    user's; left out, they are UTC's (see usage.summary).
+    """
+    return {**usage.summary(range, tz), "prices": models_mod.source()}
+
+
+@app.get("/usage/export")
+def export_sessions(tz: str | None = None):
+    """Exports stored sessions, turns, and session_stats as a JSON file for
+    offline evaluation or inspection, streamed directly from SQLite cursors."""
+    from datetime import UTC, datetime
+
+    def _maybe_json(raw: str | None) -> Any:
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+
+    exported_at = datetime.now(UTC).isoformat()
+    summary_data = usage.summary("all", tz)
+
+    def _stream() -> Iterator[str]:
+        yield '{"exported_at":'
+        yield json.dumps(exported_at)
+        yield ',"summary":'
+        yield json.dumps(summary_data)
+        yield ',"session_stats":['
+        conn = db.connect()
+        try:
+            first_stat = True
+            for r in conn.execute("SELECT * FROM session_stats ORDER BY updated_at DESC"):
+                row = dict(r)
+                for col in ("tools_json", "finish_json", "cost_kinds_json", "models_json", "activity_json"):
+                    if col in row:
+                        row[col] = _maybe_json(row[col])
+                if not first_stat:
+                    yield ","
+                first_stat = False
+                yield json.dumps(row)
+
+            yield '],"sessions":['
+            first_session = True
+            for s in conn.execute(
+                "SELECT id, folder, title, created_at, schedule_id, sandbox_level FROM sessions ORDER BY created_at DESC"
+            ):
+                if not first_session:
+                    yield ","
+                first_session = False
+                s_dict = dict(s)
+                sid = s_dict["id"]
+                yield json.dumps(s_dict)[:-1]
+                yield ',"turns":['
+                first_turn = True
+                for t in conn.execute(
+                    "SELECT id, thread_id, parent_id, role, text, model, finish_reason, reasoning_effort, "
+                    "usage_json, tool_calls_json, created_at FROM turns WHERE thread_id = ? ORDER BY id ASC",
+                    (sid,),
+                ):
+                    item = dict(t)
+                    item["usage"] = _maybe_json(item.pop("usage_json", None))
+                    item["tool_calls"] = _maybe_json(item.pop("tool_calls_json", None))
+                    if not first_turn:
+                        yield ","
+                    first_turn = False
+                    yield json.dumps(item)
+                yield '],"chat_usage":['
+                first_cu = True
+                for c in conn.execute(
+                    "SELECT id, thread_id, kind, model, usage_json, created_at FROM chat_usage "
+                    "WHERE thread_id = ? ORDER BY id ASC",
+                    (sid,),
+                ):
+                    item = dict(c)
+                    item["usage"] = _maybe_json(item.pop("usage_json", None))
+                    if not first_cu:
+                        yield ","
+                    first_cu = False
+                    yield json.dumps(item)
+                yield "]}"
+            yield "]}"
+        finally:
+            conn.close()
+
+    return StreamingResponse(
+        _stream(),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="pos-sessions-export.json"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.delete("/usage/deleted")
 def clear_deleted_usage():
-    """Forgets what deleted chats cost.
+    """Forgets what deleted chats used: their session_stats rows and the
+    older usage ledger.
 
-    Without this the deleted-chat total only ever grows, with no way to
-    start counting again. Surviving chats are untouched.
+    Without this the deleted-chat totals only ever grow, with no way to
+    start counting again. Chats that still exist are untouched.
     """
-    return {"cleared": db.clear_ledger()}
+    return {"cleared": db.forget_deleted_usage()}
 
 
 class SettingsBody(BaseModel):
@@ -1831,7 +1992,9 @@ async def put_settings(body: SettingsBody):
     changes = body.model_dump(exclude_none=True)
     saved = mcp.save_settings(changes)
     if changes.keys() & {"browser_visible", "browser_keep_logins", "disabled"}:  # only these change the connectors
-        asyncio.create_task(asyncio.to_thread(_restart_mcp))
+        task = asyncio.create_task(asyncio.to_thread(_restart_mcp))
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
     return saved
 
 
@@ -1866,10 +2029,17 @@ def list_models():
     other_errors: list[str] = []
     offline_locals: list[str] = []
 
-    for entry in providers_mod.load_all():
-        if not entry.enabled or not entry.is_configured():
-            continue
-        ids, err, status = models_mod.provider_models(entry)
+    enabled_entries = [e for e in providers_mod.load_all() if e.enabled and e.is_configured()]
+    if len(enabled_entries) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(enabled_entries))) as pool:
+            probed = list(zip(enabled_entries, pool.map(models_mod.provider_models, enabled_entries)))
+    elif enabled_entries:
+        probed = [(enabled_entries[0], models_mod.provider_models(enabled_entries[0]))]
+    else:
+        probed = []
+
+    providers_by_id = {e.id: e for e in enabled_entries}
+    for entry, (ids, err, status) in probed:
         for model_id in ids:
             spec = f"{entry.id}:{model_id}"
             if spec not in specs:
@@ -1896,7 +2066,17 @@ def list_models():
     for spec in specs:
         provider, name = config.split_model(spec)
         info = models_mod.lookup(provider, name)
-        plan = pricing.plan_for(spec)
+        prov = providers_by_id.get(provider) or providers_mod.get(provider)
+        if provider == "lmstudio" or (prov is not None and prov.local):
+            plan = pricing.Plan(
+                short=pricing._FREE,
+                long=pricing._FREE,
+                long_threshold=info.long_threshold,
+                context_window=config.CONTEXT_WINDOW_OVERRIDE or info.context_window,
+                known=True,
+            )
+        else:
+            plan = pricing.plan_for(spec)
         out.append({
             "name": spec,
             "provider": provider,

@@ -27,19 +27,25 @@ from pos import mcp, mcp_auth
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _RESTART_LOCK = threading.Lock()
+_BACKGROUND: set[asyncio.Task] = set()
+
+
+def _track_task(task: asyncio.Task) -> asyncio.Task:
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+    return task
 
 
 def _restart() -> None:
     with _RESTART_LOCK:
-        mcp.registry.stop()
         try:
-            mcp.registry.start(mcp.load_configs())
+            mcp.registry.restart(mcp.load_configs())
         except Exception:  # noqa: BLE001 -- connectors never take the app down
             logger.exception("MCP connectors failed to restart")
 
 
 def _restart_soon() -> None:
-    asyncio.get_running_loop().create_task(asyncio.to_thread(_restart))
+    _track_task(asyncio.get_running_loop().create_task(asyncio.to_thread(_restart)))
 
 
 class CheckBody(BaseModel):
@@ -181,12 +187,12 @@ async def login(name: str):
             return
         await asyncio.to_thread(_restart)
 
-    asyncio.get_running_loop().create_task(finish())
+    _track_task(asyncio.get_running_loop().create_task(finish()))
     return {"url": url}
 
 
 @router.get("/mcp/oauth/callback")
-def oauth_callback(code: str = "", state: str = "", error: str = ""):
+async def oauth_callback(code: str = "", state: str = "", error: str = ""):
     ok = bool(code) and mcp_auth.complete(code, state)
     message = "Signed in. You can close this tab and go back to pos." if ok else (
         f"Sign-in didn't finish ({html.escape(error) or 'unknown or expired request'}). Close this tab and try again from pos."

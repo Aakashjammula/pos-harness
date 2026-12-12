@@ -25,6 +25,7 @@ taken, the agent's browser starts with a fresh one instead.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
 import shutil
@@ -194,10 +195,21 @@ class Browser:
                   file=sys.stderr)
             return None
 
-    async def _guard(self, route: Any) -> None:
-        parts = urlsplit(route.request.url)
+    def _is_blocked(self, url: str) -> bool:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").strip("[]").rstrip(".").lower()
         port = parts.port or (443 if parts.scheme == "https" else 80)
-        if (parts.hostname or "", port) in self.blocked:
+        for b_host, b_port in self.blocked:
+            if port != b_port:
+                continue
+            if host == b_host or (_is_local_host(b_host) and _is_local_host(host)):
+                return True
+        return False
+
+    async def _guard(self, route: Any) -> None:
+        url = route.request.url
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or self._is_blocked(url):
             await route.abort("blockedbyclient")
         else:
             await route.continue_()
@@ -269,11 +281,29 @@ async def fill_or_select(loc: Any, text: str) -> bool:
     return False
 
 
+def _is_local_host(host: str) -> bool:
+    """Whether `host` names this machine (localhost, ::1, 0.0.0.0, 127.0.0.0/8)."""
+    h = host.strip().strip("[]").rstrip(".").lower()
+    if not h:
+        return False
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
 def _blocked_origins() -> set[tuple[str, int]]:
     out = set()
     for origin in filter(None, os.environ.get("POS_BLOCKED_ORIGINS", "").split(";")):
         o = urlsplit(origin)
-        out.add((o.hostname or "", o.port or 80))
+        host = (o.hostname or "").strip("[]").rstrip(".").lower()
+        port = o.port or (443 if o.scheme == "https" else 80)
+        out.add((host, port))
     return out
 
 
@@ -287,9 +317,15 @@ def browser_server(headed: bool = False) -> FastMCP:
     @server.tool()
     async def browser_navigate(url: str) -> str:
         """Open a URL in the browser."""
+        target = url.strip()
+        parts = urlsplit(target)
+        if parts.scheme not in ("http", "https"):
+            return "Error: only http and https URLs can be opened."
+        if b._is_blocked(target):
+            return "Error: pos's own address can't be opened."
         page = await b.ensure()
         try:
-            await page.goto(url, timeout=TIMEOUT_MS * 3, wait_until="domcontentloaded")
+            await page.goto(target, timeout=TIMEOUT_MS * 3, wait_until="domcontentloaded")
         except Exception as e:  # noqa: BLE001
             return f"Error: could not open {url}: {str(e).splitlines()[0]}"
         return await b.snapshot()

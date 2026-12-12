@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -49,12 +50,26 @@ class Feature:
     updated: str
 
 
+_SCHEMA_LOCK = threading.Lock()
+_INITIALIZED_PATHS: dict[Path, tuple[int, int]] = {}
+
+
 def _conn() -> Any:
     conn = db.connect()
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS features (id TEXT PRIMARY KEY, folder TEXT, slug TEXT, title TEXT, status TEXT,"
-        " thread_id TEXT, project_kind TEXT, start_snapshot TEXT, end_snapshot TEXT, created TEXT, updated TEXT)"
-    )
+    path = Path(db.DB_PATH).resolve()
+    fid, size = db._file_id(path)
+    if _INITIALIZED_PATHS.get(path) != fid or size == 0:
+        with _SCHEMA_LOCK:
+            fid, size = db._file_id(path)
+            if _INITIALIZED_PATHS.get(path) != fid or size == 0:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS features (id TEXT PRIMARY KEY, folder TEXT, slug TEXT, title TEXT, status TEXT,"
+                    " thread_id TEXT, project_kind TEXT, start_snapshot TEXT, end_snapshot TEXT, created TEXT, updated TEXT)"
+                )
+                conn.commit()
+                new_fid, new_size = db._file_id(path)
+                if new_size > 0:
+                    _INITIALIZED_PATHS[path] = new_fid
     return conn
 
 
@@ -187,6 +202,11 @@ def update(feature_id: str, **fields: Any) -> Feature:
         raise ValueError(f"Can't update {sorted(bad)}")
     if "status" in fields and fields["status"] not in STATUSES:
         raise ValueError(f"Unknown status {fields['status']!r}")
+    if not fields:
+        f = get(feature_id)
+        if f is None:
+            raise KeyError(feature_id)
+        return f
     conn = _conn()
     try:
         sets = ", ".join(f"{k} = ?" for k in fields)

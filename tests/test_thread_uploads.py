@@ -179,3 +179,55 @@ def test_get_thread_attachment_rejects_symlink_inside_uploads(tmp_path, monkeypa
     client = TestClient(app_mod.app)
     assert client.get(f"/sessions/{tid}/attachments/real.txt").status_code == 200
     assert client.get(f"/sessions/{tid}/attachments/link.txt").status_code == 404
+
+
+def test_guard_and_readonly_backend_allow_reading_thread_uploads_but_block_writes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from langchain_core.messages import ToolMessage
+    from pos import agent as agent_mod
+    from pos import db, guards
+
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "api-token").write_text("secret-tok\n", encoding="utf-8")
+    monkeypatch.setenv("POS_DATA_DIR", str(data))
+    monkeypatch.setattr(db, "DB_DIR", data)
+
+    tid1, tid2 = "thread-read-1", "thread-read-2"
+    u1 = folders.thread_uploads_dir(tid1)
+    u2 = folders.thread_uploads_dir(tid2)
+    f1 = u1 / "doc.txt"
+    f1.write_text("hello uploaded\n", encoding="utf-8")
+    f2 = u2 / "other.txt"
+    f2.write_text("other thread\n", encoding="utf-8")
+
+    # Even when open folder contains DB_DIR, GuardMiddleware allows read-only tools on this thread's uploads...
+    guard = guards.GuardMiddleware(str(tmp_path), thread_id=tid1)
+    read_req = SimpleNamespace(tool_call={"name": "read_file", "args": {"file_path": str(f1)}, "id": "c1"})
+    assert guard.wrap_tool_call(read_req, lambda r: "ok-read") == "ok-read"
+
+    # ...blocks writes/deletes on this thread's uploads...
+    write_req = SimpleNamespace(tool_call={"name": "write_file", "args": {"file_path": str(f1)}, "id": "c2"})
+    out_w = guard.wrap_tool_call(write_req, lambda r: "bad")
+    assert isinstance(out_w, ToolMessage) and "Refused" in out_w.content
+
+    del_req = SimpleNamespace(tool_call={"name": "delete", "args": {"path": str(f1)}, "id": "c3"})
+    out_d = guard.wrap_tool_call(del_req, lambda r: "bad")
+    assert isinstance(out_d, ToolMessage) and "Refused" in out_d.content
+
+    # ...blocks reading another thread's uploads or DB_DIR secrets.
+    other_req = SimpleNamespace(tool_call={"name": "read_file", "args": {"file_path": str(f2)}, "id": "c4"})
+    out_o = guard.wrap_tool_call(other_req, lambda r: "bad")
+    assert isinstance(out_o, ToolMessage) and "Refused" in out_o.content
+
+    tok_req = SimpleNamespace(tool_call={"name": "read_file", "args": {"file_path": str(data / "api-token")}, "id": "c5"})
+    out_t = guard.wrap_tool_call(tok_req, lambda r: "bad")
+    assert isinstance(out_t, ToolMessage) and "Refused" in out_t.content
+
+    # And _ReadOnlyFolder mounted at uploads prefix serves reads and refuses writes.
+    ro = agent_mod._ReadOnlyFolder(root_dir=u1, virtual_mode=True, label="an uploads folder")
+    res = ro.read("/doc.txt")
+    assert res.error is None
+    assert "hello uploaded" in res.file_data["content"]
+    assert ro.write("/doc.txt", "x").error is not None
+    assert ro.delete("/doc.txt").error is not None

@@ -34,9 +34,12 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from pydantic import BaseModel, create_model
 
+from pos import bg_procs
 from pos import compaction
 from pos import config
+from pos import hooks
 from pos import mcp
+from pos import perm_rules
 from pos import pricing
 from pos.guards import GuardMiddleware, is_autorun_path
 from pos.prompt import system_prompt
@@ -230,7 +233,7 @@ _CLEARED = "[Old tool result cleared to save context. Run the tool again if you 
 # File writes and edits don't ask: they stay inside the folder -- except for
 # files that run later outside the sandbox (git hooks, .envrc...) or steer
 # future chats (AGENTS.md), which always ask (guards.is_autorun_path).
-NEEDS_APPROVAL = ("execute", "delete")
+NEEDS_APPROVAL = ("execute", "delete", "start_background_command", "stop_background_command")
 WATCHED_WRITES = ("write_file", "edit_file")
 SHELL_OUTPUT_LIMIT = 30_000
 
@@ -332,16 +335,21 @@ class _FolderWithScratch(CompositeBackend):
 
 
 class _ReadOnlyFolder(FilesystemBackend):
-    """A skill's folder for the file tools: readable, never changed.
+    """A read-only folder for the file tools (skills, thread uploads): readable, never changed.
 
     The skill tool gives the model its folder's real path (for running its
     scripts), and the model then reads its files with read_file -- which
     only knew the open folder, so they were "not found". Each skill folder
-    is a route under its own real path; writes are refused, as in the shell.
+    (and per-thread uploads folder) is a route under its own real path;
+    writes are refused, as in the shell.
     """
 
+    def __init__(self, *args: Any, label: str = "a skill folder", **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._label = label
+
     def _refuse(self, path: str) -> str:
-        return f"Refused: {path} is in a skill folder, which is read-only. Write into the open folder instead."
+        return f"Refused: {path} is in {self._label}, which is read-only. Write into the open folder instead."
 
     def write(self, file_path: str, content: str) -> WriteResult:
         return WriteResult(error=self._refuse(file_path))
@@ -866,8 +874,36 @@ def _looks_unsafe(tool: str, args: dict, root: str | None, builtin_servers: set[
     return True
 
 
+class PermRulesDenyMiddleware(AgentMiddleware):
+    """Enforces persistent `Deny(...)` rules before approval or execution in every mode."""
+
+    def __init__(self, root: str, *, trusted: bool = False) -> None:
+        self._root = root
+        self._trusted = trusted
+
+    def _deny_message(self, request: Any) -> ToolMessage | None:
+        call = request.tool_call
+        tool, args = call.get("name", ""), call.get("args") or {}
+        if perm_rules.evaluate(tool, args, folder=self._root, trusted=self._trusted) == "deny":
+            return ToolMessage(
+                content=f"[pos] Denied by persistent permission rule for `{tool}`.",
+                tool_call_id=call.get("id") or "",
+                name=tool,
+                status="error",
+            )
+        return None
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        blocked = self._deny_message(request)
+        return blocked if blocked is not None else handler(request)
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        blocked = self._deny_message(request)
+        return blocked if blocked is not None else await handler(request)
+
+
 def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root: str | None = None,
-              builtin_servers: set[str] | None = None) -> bool:
+              builtin_servers: set[str] | None = None, trusted: bool = True) -> bool:
     """Whether a call waits for approval.
 
     Manual asks for every action that changes things, unless "always allow"
@@ -897,6 +933,8 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root
         if is_autorun_path(path, root):
             return True
     if mode == "full":  # the user turned approvals off; the sandbox still holds
+        return False
+    if perm_rules.evaluate(tool, args, folder=root, trusted=trusted) == "allow":
         return False
     if tool in (*WATCHED_WRITES, "delete"):
         if tool in WATCHED_WRITES:
@@ -1336,12 +1374,17 @@ def build_agent(
     # this is a single-user local app. inherit_env stays False and we pass a
     # curated env instead, so commands get a PATH but not our API keys.
     ro_dirs = sandbox_read_only_dirs()
+    uploads_route: dict[str, Any] = {}
     if thread_id:
         from pos import folders
 
         uploads = folders._thread_uploads_path(thread_id)
         if uploads.is_dir():
-            ro_dirs.append(str(uploads.resolve()))
+            uploads_resolved = uploads.resolve()
+            ro_dirs.append(str(uploads_resolved))
+            uploads_backend = _ReadOnlyFolder(root_dir=uploads_resolved, virtual_mode=True, label="an uploads folder")
+            for prefix in (uploads_resolved.as_posix().rstrip("/"), uploads.as_posix().rstrip("/")):
+                uploads_route[f"{prefix}/"] = uploads_backend
 
     chat_tmp = sandbox.chat_tmp(thread_id or cache_key)
     # The chat's own sandbox level (picked in the composer), else POS_SANDBOX.
@@ -1385,7 +1428,7 @@ def build_agent(
     tmp_route = _tmp_route(folder, chat_tmp)
     files_backend = _FolderWithScratch(
         default=project,
-        routes={**skill_routes(), **tmp_route, _SCRATCH: StateBackend()},
+        routes={**skill_routes(), **uploads_route, **tmp_route, _SCRATCH: StateBackend()},
         # Long tool results go where a command can read them too -- the
         # chat's sandbox /tmp, the same files for the shell and the file
         # tools -- so the model can process one with python or jq instead
@@ -1399,7 +1442,9 @@ def build_agent(
         # Plan mode's gate and private design docs, on the rewritten tool paths.
         *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),
         # After path rewriting, so it judges the tool paths the backend will use.
-        GuardMiddleware(folder),
+        GuardMiddleware(folder, thread_id=thread_id),
+        PermRulesDenyMiddleware(folder, trusted=trusted),
+        hooks.HooksMiddleware(folder, trusted=trusted, thread_id=thread_id),
         NetworkHintMiddleware(level),
         PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
@@ -1432,7 +1477,7 @@ def build_agent(
                 tool: {
                     "allowed_decisions": ["approve", "reject"],
                     "when": lambda req: _ask_or_recheck(
-                        req, recheck, allowed, permission_mode, folder, builtin_servers
+                        req, recheck, allowed, permission_mode, folder, builtin_servers, trusted
                     ),
                 }
                 for tool in [*approval_tools(mcp_read_only), *(t.name for t in extra_tools if t.name in ALWAYS_ASK)]
@@ -1475,6 +1520,8 @@ def build_agent(
     tools.extend(mcp_tools)
     tools.extend(extra_tools)
     tools.append(subagent.make_explore_tool(model, folder, stop=stop))
+    if thread_id and permission_mode not in ("plan", "read_only"):
+        tools.extend(bg_procs.make_background_tools(folder, thread_id))
     if skills:
         tools.append(skills_mod.make_skill_tool(
             skill_dirs(), lambda: {s["name"] for s in enabled_skills()},

@@ -93,7 +93,7 @@ export function MemoryEditorModal({ folder, onClose }: MemoryEditorModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Edit AGENTS.md memory"
-        className="flex w-full max-w-[680px] flex-col rounded-xl border border-border bg-surface shadow-[var(--shadow)]"
+        className="flex w-full max-w-[680px] flex-col rounded-xl border border-border bg-bg shadow-[var(--shadow)]"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
@@ -122,7 +122,7 @@ export function MemoryEditorModal({ folder, onClose }: MemoryEditorModalProps) {
               className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors ${
                 scope === "global"
                   ? "bg-accent text-white"
-                  : "text-text-muted hover:bg-surface hover:text-text"
+                  : "text-text-muted hover:bg-bg hover:text-text"
               }`}
             >
               Global
@@ -139,7 +139,7 @@ export function MemoryEditorModal({ folder, onClose }: MemoryEditorModalProps) {
               className={`rounded-lg px-3 py-1 text-[12.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                 scope === "project"
                   ? "bg-accent text-white"
-                  : "text-text-muted hover:bg-surface hover:text-text"
+                  : "text-text-muted hover:bg-bg hover:text-text"
               }`}
             >
               Project
@@ -271,7 +271,7 @@ export function DoctorModal({ folder, model, onClose }: DoctorModalProps) {
         role="dialog"
         aria-modal="true"
         aria-label="Diagnostics (/doctor)"
-        className="flex w-full max-w-[600px] flex-col rounded-xl border border-border bg-surface shadow-[var(--shadow)]"
+        className="flex w-full max-w-[600px] flex-col rounded-xl border border-border bg-bg shadow-[var(--shadow)]"
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
@@ -381,7 +381,7 @@ export function DoctorModal({ folder, model, onClose }: DoctorModalProps) {
                     {report.providers.map((p) => (
                       <span
                         key={p.id}
-                        className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-[11.5px] text-text-muted"
+                        className="inline-flex items-center gap-1 rounded-md border border-border bg-bg px-2 py-0.5 text-[11.5px] text-text-muted"
                       >
                         <span
                           className={`inline-block h-1.5 w-1.5 rounded-full ${

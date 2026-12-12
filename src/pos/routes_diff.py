@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-from pos import features, folders, snapshots
+from pos import features, files, folders, snapshots
 
 router = APIRouter()
 
@@ -163,18 +163,42 @@ async def diff(folder: str, source: str = "current", thread_id: str | None = Non
     return {"files": [dataclasses.asdict(r) for r in rows], "note": ""}
 
 
+_MAX_UNTRACKED_BYTES = 1_048_576  # 1 MiB
+
+
+def _read_untracked(target: Path) -> str:
+    with target.open("rb") as f:
+        data = f.read(_MAX_UNTRACKED_BYTES + 1)
+    truncated = len(data) > _MAX_UNTRACKED_BYTES
+    if truncated:
+        data = data[:_MAX_UNTRACKED_BYTES]
+    body = data.decode("utf-8", errors="replace")
+    if truncated:
+        body += "\n[Truncated at 1 MiB]"
+    return body
+
+
 @router.get("/diff/file")
 async def diff_file(folder: str, path: str, source: str = "current", thread_id: str | None = None,
                     feature_id: str | None = None, snapshot: str | None = None, until: str | None = None):
     folder = _folder(folder)
     path = _safe_path(path)
+    if files.is_secret(path):
+        raise HTTPException(status_code=403, detail="Files that hold secrets (keys, passwords) are not shown.")
     try:
         if source == "current":
             text = await asyncio.to_thread(_user_git, folder, "diff", *_SAFE_DIFF, "HEAD", "--", path)
-            target = Path(folder) / path
-            if not text and target.is_file() and not target.is_symlink() and await asyncio.to_thread(_untracked, folder, path):
-                body = target.read_text(encoding="utf-8", errors="replace")  # untracked: all of it is new
-                text = f"--- /dev/null\n+++ b/{path}\n" + "".join(f"+{line}\n" for line in body.splitlines())
+            if not text and await asyncio.to_thread(_untracked, folder, path):
+                try:
+                    target = files.resolve_inside(folder, path)
+                except files.FileAccessError as e:
+                    if e.status == 404:
+                        target = None
+                    else:
+                        raise HTTPException(status_code=e.status, detail=e.message) from e
+                if target is not None and target.is_file() and not (Path(folder) / path).is_symlink():
+                    body = await asyncio.to_thread(_read_untracked, target)
+                    text = f"--- /dev/null\n+++ b/{path}\n" + "".join(f"+{line}\n" for line in body.splitlines())
         else:
             thread, a, b = _span(source, folder, thread_id, feature_id, snapshot, until)
             text = await asyncio.to_thread(snapshots.diff_file, folder, thread, a, b, path)

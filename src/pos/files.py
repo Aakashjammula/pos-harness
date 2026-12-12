@@ -53,6 +53,23 @@ def is_secret(name: str) -> bool:
     return is_secret_path(name)
 
 
+def _in_data_dir(base: Path, target: Path) -> bool:
+    """Whether `target` lands inside pos's own data folder (DB_DIR), except
+    for a chat-mode session's own scratch folder under DB_DIR/chats/<id>."""
+    from pos import db
+
+    try:
+        data = Path(db.DB_DIR).resolve()
+    except (OSError, RuntimeError):
+        return False
+    if not (target == data or data in target.parents):
+        return False
+    chats_dir = (data / "chats").resolve()
+    if base.parent == chats_dir and (target == base or base in target.parents):
+        return False
+    return True
+
+
 def resolve_inside(root: str, relative: str) -> Path:
     """The real path of `relative` within `root`, or a refusal.
 
@@ -74,6 +91,8 @@ def resolve_inside(root: str, relative: str) -> Path:
         raise FileAccessError(403, "That path is outside the open folder.")
     if is_secret(target.relative_to(base).as_posix()):
         raise FileAccessError(403, "Files that hold secrets (keys, passwords) are not shown.")
+    if _in_data_dir(base, target):
+        raise FileAccessError(403, "pos's own data folder is not shown.")
     if not target.exists():
         raise FileAccessError(404, "No such file or folder.")
     return target
@@ -130,7 +149,7 @@ def list_dir(root: str, relative: str = "") -> tuple[list[Entry], bool]:
         rel = path.relative_to(base).as_posix()
         try:
             real = path.resolve()
-            escapes = not real.is_relative_to(base)
+            escapes = not real.is_relative_to(base) or _in_data_dir(base, real)
             is_dir = real.is_dir()
             size = None if is_dir else real.stat().st_size
         except OSError:  # a broken link, or one we may not stat
@@ -253,8 +272,14 @@ def search(root: str, query: str, limit: int = 50) -> list[Entry]:
     for dirpath, dirnames, filenames in os.walk(base):
         here = Path(dirpath)
         # Pruned in place, which is what stops os.walk descending.
-        dirnames[:] = sorted(d for d in dirnames if d not in HEAVY_DIRS and not is_secret(d))
-        names = [(d, "dir") for d in dirnames] + [(f, "file") for f in sorted(filenames) if not is_secret(f)]
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in HEAVY_DIRS and not is_secret(d) and not _in_data_dir(base, (here / d).resolve())
+        )
+        names = [(d, "dir") for d in dirnames] + [
+            (f, "file") for f in sorted(filenames)
+            if not is_secret(f) and not _in_data_dir(base, (here / f).resolve())
+        ]
         if not needle:
             # Nothing typed yet: the top level only, folders first.
             dirnames[:] = []

@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import ipaddress
 import json
 import logging
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -61,6 +63,9 @@ _PROVIDER_ALIASES = {
     "dashscope": "alibaba",
     "zhipu": "zhipuai",
     "github_models": "github-models",
+    "together": "togetherai",
+    "fireworks": "fireworks-ai",
+    "moonshot": "moonshotai",
 }
 
 
@@ -125,6 +130,36 @@ def _effort_levels(entry: dict[str, Any]) -> tuple[tuple[str, ...], str | None]:
     return (), None
 
 
+# The thinking levels the installed google-genai SDK can send
+# (types.ThinkingLevel); models.dev also lists "xhigh" for newer Geminis,
+# which this SDK would refuse before the request went out.
+_GEMINI_LEVELS = ("minimal", "low", "medium", "high")
+
+
+def _native_levels(protocol: str, entry: dict[str, Any], levels: tuple[str, ...],
+                   default: str | None) -> tuple[tuple[str, ...], str | None]:
+    """The picker's levels for a Claude or Gemini model, from models.dev's.
+
+    config.build_model turns these into the provider's own settings. Two
+    things models.dev leaves out are added: "off" for a model that can turn
+    thinking off (its "toggle" option), and low/medium/high for one that only
+    takes a token budget (Claude Haiku 4.5, Gemini 2.5), which would
+    otherwise get no picker at all.
+    """
+    kinds = {o.get("type") for o in entry.get("reasoning_options") or []}
+    if protocol == "google_genai":
+        levels = tuple(v for v in levels if v in _GEMINI_LEVELS)
+    if not levels and "budget_tokens" in kinds:
+        # A budget model's own default: Claude doesn't think unless asked,
+        # Gemini 2.5 decides for itself (closest to medium).
+        levels, default = ("low", "medium", "high"), "off" if protocol == "anthropic" else "medium"
+    if levels and "toggle" in kinds and not {"off", "none"} & set(levels):
+        levels = ("off", *levels)
+    if default not in levels:
+        default = "medium" if "medium" in levels else (levels[0] if levels else None)
+    return levels, default
+
+
 def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | None:
     """What to send as `reasoning_effort` for the level the user chose.
 
@@ -143,8 +178,11 @@ def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | 
         return None
     if provider in ("lmstudio", "llamacpp"):
         # LM Studio and llama-server take OpenAI's effort words: "none" is off,
-        # and "on" is their default (any other word means on).
-        return "none" if level == "off" else None
+        # and "on" is their default. A model with real levels (gpt-oss, which
+        # LM Studio lists as low/medium/high) gets its level as is.
+        if level == "off":
+            return "none"
+        return None if level == "on" else level
     return level
 
 
@@ -344,7 +382,19 @@ def catalogue(*, refresh: bool = False) -> dict[str, Any]:
 
     try:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CACHE_PATH.write_text(json.dumps(fresh), encoding="utf-8")
+        fd, tmp = tempfile.mkstemp(dir=CACHE_PATH.parent, prefix=".models.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(fresh, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, CACHE_PATH)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError as e:
         logger.warning("could not cache the model catalogue: %s", e)
     _set_source("download", _iso_day(time.time()))
@@ -471,6 +521,8 @@ def lookup(provider: str, name: str) -> ModelInfo:
     limit = entry.get("limit") or {}
     cost = entry.get("cost") or {}
     levels, level_default = _effort_levels(entry)
+    if prov is not None and prov.protocol in ("anthropic", "google_genai"):
+        levels, level_default = _native_levels(prov.protocol, entry, levels, level_default)
     short = _rates(cost)
 
     # A second tier appears once the prompt passes a size, which is how the
@@ -497,7 +549,64 @@ def lookup(provider: str, name: str) -> ModelInfo:
 
 
 OPENAI_MODELS_URL = "https://api.openai.com/v1/models"
+_OPENAI_ERROR_TTL = 60
 _openai_cache: dict[str, tuple[float, list[str], str | None]] = {}
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+class _NoCrossOriginAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Strips auth headers on cross-origin redirects and blocks link-local / downgrade redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved_new = urllib.parse.urljoin(req.full_url, newurl)
+        old_parts = urllib.parse.urlsplit(req.full_url)
+        new_parts = urllib.parse.urlsplit(resolved_new)
+        old_scheme = old_parts.scheme.lower()
+        new_scheme = new_parts.scheme.lower()
+        new_host = (new_parts.hostname or "").lower()
+
+        if new_scheme not in ("http", "https") or not new_host:
+            raise urllib.error.URLError("Redirect to unsupported URL scheme blocked.")
+
+        if new_host.startswith("169.254."):
+            raise urllib.error.URLError("Redirect to link-local address blocked.")
+        is_loopback = new_host in _LOOPBACK_HOSTS
+        try:
+            ip = ipaddress.ip_address(new_host)
+        except ValueError:
+            ip = None
+        if ip is not None:
+            if ip.is_link_local or (isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped and ip.ipv4_mapped.is_link_local):
+                raise urllib.error.URLError("Redirect to link-local address blocked.")
+            if ip.is_loopback:
+                is_loopback = True
+
+        if old_scheme == "https" and new_scheme == "http" and not is_loopback:
+            raise urllib.error.URLError("Redirect scheme downgrade from https to http blocked.")
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_new)
+        if new_req is None:
+            return None
+
+        old_origin = (old_scheme, (old_parts.hostname or "").lower(), old_parts.port or (443 if old_scheme == "https" else 80))
+        new_origin = (new_scheme, new_host, new_parts.port or (443 if new_scheme == "https" else 80))
+        if old_origin != new_origin:
+            for hdrs in (new_req.headers, new_req.unredirected_hdrs):
+                for k in list(hdrs):
+                    if k.lower() in ("authorization", "x-api-key"):
+                        hdrs.pop(k, None)
+        return new_req
+
+
+_STDLIB_URLOPEN = urllib.request.urlopen
+_SAFE_OPENER = urllib.request.build_opener(_NoCrossOriginAuthRedirect())
+
+
+def _safe_urlopen(request: urllib.request.Request, timeout: float):
+    if urllib.request.urlopen is not _STDLIB_URLOPEN:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return _SAFE_OPENER.open(request, timeout=timeout)
 
 
 def openai_models(api_key: str) -> tuple[list[str], str | None]:
@@ -520,15 +629,17 @@ def openai_models(api_key: str) -> tuple[list[str], str | None]:
     """
     key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
     cached = _openai_cache.get(key_hash)
-    if cached and time.time() - cached[0] < CACHE_TTL_SECONDS:
-        return cached[1], cached[2]
+    if cached:
+        ttl = _OPENAI_ERROR_TTL if cached[2] is not None else CACHE_TTL_SECONDS
+        if time.time() - cached[0] < ttl:
+            return cached[1], cached[2]
 
     request = urllib.request.Request(
         OPENAI_MODELS_URL,
         headers={"Authorization": f"Bearer {api_key}", "User-Agent": "pos-harness"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with _safe_urlopen(request, timeout=15) as response:
             payload = json.loads(response.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         message = (
@@ -629,18 +740,22 @@ _MISSING: dict[tuple[str, str], float] = {}
 MISSING_TTL_SECONDS = 10 * 60
 
 
-def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+def _local_get(host: str, path: str, headers: dict[str, str], timeout: float = 1.5) -> dict[str, Any]:
     key = (host, path)
     if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
         raise urllib.error.HTTPError(f"{host}{path}", 404, "Not Found (remembered)", {}, None)  # type: ignore[arg-type]
-    request = urllib.request.Request(f"{host}{path}", headers=_lmstudio_headers())
+    request = urllib.request.Request(f"{host}{path}", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         if e.code == 404:
             _MISSING[key] = time.time()
         raise
+
+
+def _lmstudio_get(host: str, path: str) -> dict[str, Any]:
+    return _local_get(host, path, _lmstudio_headers())
 
 
 def lmstudio_info(name: str) -> ModelInfo:
@@ -706,6 +821,7 @@ def lmstudio_info(name: str) -> ModelInfo:
     return dataclasses.replace(
         info,
         context_window=entry.get("loaded_context_length") or entry.get("max_context_length"),
+        vision=(entry.get("type") == "vlm"),
     )
 
 
@@ -752,7 +868,7 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
         ids: list[str] = []
         err: str | None = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout or 5.0) as resp:
+            with _safe_urlopen(req, timeout=timeout or 5.0) as resp:
                 payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
             ids = sorted(m["id"] for m in payload.get("data", []) if isinstance(m, dict) and m.get("id"))
         except urllib.error.HTTPError as e:
@@ -774,7 +890,7 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
         ids = []
         err = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout or 5.0) as resp:
+            with _safe_urlopen(req, timeout=timeout or 5.0) as resp:
                 payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
             for m in payload.get("models", []):
                 if not isinstance(m, dict):
@@ -818,7 +934,7 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
 
     req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+        with _safe_urlopen(req, timeout=req_timeout) as resp:
             payload = json.loads(resp.read(_MAX_RESPONSE_BYTES))
     except urllib.error.HTTPError as e:
         if e.code == 503:
@@ -836,18 +952,65 @@ def provider_models(entry: providers.ProviderConfig, timeout: float | None = Non
     return ids, None, "online"
 
 
+def _ollama_show_info(host: str, info: ModelInfo, headers: dict[str, str]) -> ModelInfo:
+    """Probes Ollama's `POST /api/show` for context length, vision, and thinking support."""
+    key = (host, "/api/show")
+    if time.time() - _MISSING.get(key, float("-inf")) < MISSING_TTL_SECONDS:
+        return info
+    body = json.dumps({"name": info.name}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{host}/api/show",
+        data=body,
+        headers={**headers, "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=0.8) as resp:
+            data = json.loads(resp.read(_MAX_RESPONSE_BYTES))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            _MISSING[key] = time.time()
+        return info
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return info
+    if not isinstance(data, dict):
+        return info
+
+    model_info = data.get("model_info") if isinstance(data.get("model_info"), dict) else {}
+    ctx = None
+    for k, v in model_info.items():
+        if (k == "context_length" or k.endswith(".context_length")) and isinstance(v, (int, float)) and v > 0:
+            ctx = int(v)
+            break
+
+    caps = {str(c).lower() for c in (data.get("capabilities") or []) if isinstance(c, str)}
+    has_vision = "vision" in caps
+    has_thinking = "thinking" in caps
+
+    return dataclasses.replace(
+        info,
+        context_window=ctx or info.context_window,
+        vision=info.vision or has_vision,
+        reasoning=info.reasoning or has_thinking,
+        thinking=("off", "on") if has_thinking and not info.thinking else info.thinking,
+        thinking_default="on" if has_thinking and not info.thinking_default else info.thinking_default,
+    )
+
+
 def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     """Reads context length and vision support from a local OpenAI-compatible `/v1/models` response.
 
-    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`, and `/props`)
-    as well as generic local servers that expose `context_length` / `max_context_length`.
+    Works with llama.cpp (`meta.n_ctx`, `architecture.input_modalities`, and `/props`),
+    Ollama (`/api/show`), and generic local servers that expose `context_length` / `max_context_length`.
     """
     info = ModelInfo(name=name, short=_FREE, long=_FREE)
     base_url = entry.resolved_base_url()
     if not base_url:
         return info
+    api_key = entry.resolved_api_key()
     host = base_url.rstrip("/").removesuffix("/v1")
-    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=_auth_headers(entry.resolved_api_key()))
+    headers = _auth_headers(api_key)
+    req = urllib.request.Request(f"{base_url.rstrip('/')}/models", headers=headers)
     payload: dict[str, Any] = {}
     try:
         with urllib.request.urlopen(req, timeout=0.6) as resp:
@@ -855,7 +1018,8 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         payload = {}
 
-    item = next((m for m in payload.get("data", []) if isinstance(m, dict) and m.get("id") == name), None)
+    listed = [m for m in payload.get("data", []) if isinstance(m, dict)]
+    item = next((m for m in listed if m.get("id") == name), None)
     ctx = None
     if item is not None:
         meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
@@ -867,8 +1031,10 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
             context_window=int(ctx) if ctx else None,
             vision="image" in modalities,
         )
+    if entry.id == "ollama":
+        return _ollama_show_info(host, info, headers)
     if not ctx or entry.id == "llamacpp":
-        llama = _llama_server_info(host, info)
+        llama = _llama_server_info(host, info, api_key=api_key, listed=listed)
         info = dataclasses.replace(
             info,
             context_window=llama.context_window or info.context_window,
@@ -877,10 +1043,17 @@ def local_openai_info(entry: providers.ProviderConfig, name: str) -> ModelInfo:
             thinking=llama.thinking or info.thinking,
             thinking_default=llama.thinking_default or info.thinking_default,
         )
+        if not info.context_window and (host, "/props") in _MISSING:
+            info = _ollama_show_info(host, info, headers)
     return info
 
 
-def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
+def _llama_server_info(
+    host: str,
+    info: ModelInfo,
+    api_key: str = "",
+    listed: list[dict[str, Any]] | None = None,
+) -> ModelInfo:
     """What llama.cpp's llama-server says about the model it serves.
 
     It speaks the same OpenAI API as LM Studio but has neither of its model
@@ -890,17 +1063,19 @@ def _llama_server_info(host: str, info: ModelInfo) -> ModelInfo:
     never summarizes, never clears old tool results, and a long chat
     overflows the server.
     """
+    headers = _auth_headers(api_key)
     try:
-        props = _lmstudio_get(host, "/props")
+        props = _local_get(host, "/props", headers)
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         props = {}
     settings = props.get("default_generation_settings") or {}
     window = settings.get("n_ctx") or props.get("n_ctx")
     if not window:
-        try:
-            listed = _lmstudio_get(host, "/v1/models").get("data") or []
-        except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-            listed = []
+        if listed is None:
+            try:
+                listed = _local_get(host, "/v1/models", headers).get("data") or []
+            except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+                listed = []
         entry = next((m for m in listed if m.get("id") == info.name), listed[0] if len(listed) == 1 else None)
         window = ((entry or {}).get("meta") or {}).get("n_ctx_train")
     if not props and not window:

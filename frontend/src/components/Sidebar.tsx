@@ -21,6 +21,9 @@ interface SidebarProps {
   onOpenScheduled: () => void;
   /** Highlights the Scheduled entry while its page is open. */
   scheduledOpen?: boolean;
+  onOpenProjects?: () => void;
+  /** Highlights the Projects entry while its page is open. */
+  projectsOpen?: boolean;
   /** Narrow screens: the list is a drawer, shown while this is true. */
   open?: boolean;
   onClose?: () => void;
@@ -52,6 +55,8 @@ export function Sidebar({
   onOpenSettings,
   onOpenScheduled,
   scheduledOpen = false,
+  onOpenProjects,
+  projectsOpen = false,
   open = false,
   onClose,
 }: SidebarProps) {
@@ -63,6 +68,7 @@ export function Sidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [remoteResults, setRemoteResults] = useState<SessionSearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const trimmedQuery = searchQuery.trim();
 
@@ -86,12 +92,14 @@ export function Sidebar({
       // eslint-disable-next-line react-hooks/set-state-in-effect -- resets search results when query is cleared
       setRemoteResults(null);
       setSearching(false);
+      setSearchError(null);
       return;
     }
 
     const controller = new AbortController();
     setRemoteResults(null);
     setSearching(true);
+    setSearchError(null);
 
     const timer = window.setTimeout(async () => {
       try {
@@ -102,6 +110,7 @@ export function Sidebar({
         }
       } catch {
         if (!controller.signal.aborted) {
+          setSearchError("Couldn't search full chat history.");
           setSearching(false);
         }
       }
@@ -221,7 +230,7 @@ export function Sidebar({
             title="Chat (no folder)"
             onClick={() => onAppModeChange("chat")}
             className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
-              appMode === "chat" ? "bg-surface text-text shadow-xs" : "text-text-faint hover:text-text"
+              appMode === "chat" ? "bg-bg text-text shadow-xs" : "text-text-faint hover:text-text"
             }`}
           >
             <ChatBubbleIcon className="h-3.5 w-3.5" />
@@ -233,7 +242,7 @@ export function Sidebar({
             title="Code (project folder)"
             onClick={() => onAppModeChange("code")}
             className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
-              appMode === "code" ? "bg-surface text-text shadow-xs" : "text-text-faint hover:text-text"
+              appMode === "code" ? "bg-bg text-text shadow-xs" : "text-text-faint hover:text-text"
             }`}
           >
             <CodeIcon className="h-3.5 w-3.5" />
@@ -298,11 +307,25 @@ export function Sidebar({
         </button>
       )}
 
+      {appMode === "chat" && onOpenProjects && (
+        <button
+          type="button"
+          onClick={close(onOpenProjects)}
+          aria-current={projectsOpen ? "page" : undefined}
+          className={`mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+            projectsOpen ? "bg-surface-sunken text-text" : "text-text-muted"
+          }`}
+        >
+          <FolderIcon className="h-4 w-4 shrink-0" />
+          Projects
+        </button>
+      )}
+
       <button
         type="button"
         onClick={close(onOpenScheduled)}
         aria-current={scheduledOpen ? "page" : undefined}
-        className={`mx-2 ${appMode === "chat" ? "mt-1.5 " : ""}flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
+        className={`mx-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
           scheduledOpen ? "bg-surface-sunken text-text" : "text-text-muted"
         }`}
       >
@@ -317,10 +340,17 @@ export function Sidebar({
               <span>Search results</span>
               {searching && <span className="text-[11px] font-normal">Searching…</span>}
             </div>
-            {searchResults.length === 0 ? (
-              <div className="px-2 py-1 text-[12.5px] text-text-faint">
-                {searching ? "Searching…" : "No matching chats."}
+            {searchError && (
+              <div role="alert" className="px-2 py-1 text-[11.5px] text-danger">
+                {searchError}
               </div>
+            )}
+            {searchResults.length === 0 ? (
+              !searchError && (
+                <div className="px-2 py-1 text-[12.5px] text-text-faint">
+                  {searching ? "Searching…" : "No matching chats."}
+                </div>
+              )
             ) : (
               searchResults.map((r) => {
                 const title = (r.title || "Untitled chat").replace(/^⏰\s*/, "");
@@ -407,7 +437,7 @@ export function Sidebar({
                     onClick={() => startRename(s)}
                     aria-label={`Rename ${s.title || "Untitled chat"}`}
                     title="Rename chat"
-                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
+                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-text focus-within:opacity-100 focus-visible:opacity-100"
                   >
                     <PencilIcon className="h-3.5 w-3.5" />
                   </button>
@@ -416,7 +446,7 @@ export function Sidebar({
                     onClick={() => onDeleteSession(s)}
                     aria-label={`Delete ${s.title || "Untitled chat"}`}
                     title="Delete chat"
-                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger focus-visible:opacity-100"
+                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-within:opacity-100 focus-visible:opacity-100"
                   >
                     <TrashIcon className="h-3.5 w-3.5" />
                   </button>
@@ -506,7 +536,7 @@ export function Sidebar({
                         onClick={() => startRename(s)}
                         aria-label={`Rename ${s.title || "Untitled chat"}`}
                         title="Rename chat"
-                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-text focus-visible:opacity-100"
+                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-text focus-within:opacity-100 focus-visible:opacity-100"
                       >
                         <PencilIcon className="h-3.5 w-3.5" />
                       </button>
@@ -517,7 +547,7 @@ export function Sidebar({
                         title="Delete chat"
                         // Hidden until the row is hovered or the button itself
                         // is focused, so it stays reachable by keyboard.
-                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger focus-visible:opacity-100"
+                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-within:opacity-100 focus-visible:opacity-100"
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
                       </button>
