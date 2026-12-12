@@ -429,7 +429,12 @@ def get_permission_rules(folder: str | None = None) -> dict[str, Any]:
     """Lists global and (when opened) project persistent permission rules."""
     safe_folder = _validated_folder(folder)
     trusted = bool(safe_folder and folders.is_trusted(safe_folder))
-    return perm_rules.list_rules(folder=safe_folder, trusted=trusted)
+    rules = perm_rules.list_rules(folder=safe_folder, trusted=trusted)
+    return {
+        "global": [r.to_str() for r in rules if r.scope == "global"],
+        "project": [r.to_str() for r in rules if r.scope == "project"],
+        "project_allow_active": trusted,
+    }
 
 
 @router.post("/permissions")
@@ -442,7 +447,7 @@ def add_permission_rule(body: PermissionRuleBody) -> dict[str, Any]:
         saved = perm_rules.add_rule(body.rule, scope=body.scope, folder=safe_folder)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
-    return {"saved": True, "rule": saved}
+    return {"saved": True, "rule": saved.to_str()}
 
 
 @router.delete("/permissions")
