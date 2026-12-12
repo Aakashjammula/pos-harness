@@ -62,12 +62,14 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from pos import agent as agent_mod
+from pos import bg_procs
 from pos import config
 from pos import branches
 from pos import db
 from pos import errors
 from pos import files
 from pos import folders
+from pos import hooks
 from pos import http_headers
 from pos import mcp
 from pos import meter as meter_mod
@@ -584,6 +586,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             await schedules.scheduler.stop()
             await starting
+            await asyncio.to_thread(bg_procs.manager.stop_all)
             await asyncio.to_thread(mcp.registry.stop)
     await asyncio.to_thread(_sqlite_shutdown_maintenance)
 
@@ -815,6 +818,14 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             )
             stats.refresh(conn, thread_id)
             conn.commit()
+            if not is_chat_mode and body.folder:
+                await asyncio.to_thread(
+                    hooks.run_hooks,
+                    "SessionStart",
+                    {"event": "SessionStart", "thread_id": thread_id, "folder": body.folder},
+                    folder=body.folder,
+                    trusted=not body.restricted,
+                )
         elif stored is not None:
             if (stored["folder"] is None) != is_chat_mode:
                 if stored["folder"] is None:
@@ -1368,6 +1379,14 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             except sqlite3.Error:
                 logger.exception("Usage stats not updated for %s", thread_id)
             conn.close()
+        if not is_chat_mode and body.folder:
+            await asyncio.to_thread(
+                hooks.run_hooks,
+                "Stop",
+                {"event": "Stop", "thread_id": thread_id, "folder": body.folder},
+                folder=body.folder,
+                trusted=not body.restricted,
+            )
         if locked:  # an early return before the run was registered
             lock.release()
 
@@ -1569,6 +1588,7 @@ async def delete_session(session_id: str):
         await asyncio.to_thread(folders.delete_chat_scratch_dir, session_id)
         await asyncio.to_thread(folders.delete_thread_uploads, session_id)
         await asyncio.to_thread(sandbox.remove_tmp, session_id)
+        await asyncio.to_thread(bg_procs.manager.stop_thread, session_id)
     if _LOCKS.get(session_id) is lock and not lock.locked():
         _LOCKS.pop(session_id, None)
     return {"deleted": session_id}

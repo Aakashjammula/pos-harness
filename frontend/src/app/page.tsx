@@ -26,7 +26,7 @@ import { FilePanel, type OpenRequest } from "@/components/FilePanel";
 import { FolderMissingNotice } from "@/components/FolderMissingNotice";
 import { FolderTrustBanner } from "@/components/FolderTrustBanner";
 import { checkFolderTrust, setFolderTrust } from "@/lib/files";
-import { compactThread } from "@/lib/commands";
+import { compactThread, expandCustomCommand } from "@/lib/commands";
 import { DoctorModal, MemoryEditorModal } from "@/components/CommandModals";
 import { assignSessionProject, getSessionProject, type ChatProject } from "@/lib/projects";
 import { ProjectsPage } from "@/components/ProjectsPage";
@@ -413,6 +413,40 @@ export default function Home() {
       const slashMatch = /^\/(compact|init|memory|doctor|projects|model|trace|settings|help|files)(?:\s+([\s\S]*))?$/i.exec(trimmed);
       if (slashMatch && !images?.length && !attachments?.length) {
         void handleSlashCommand(slashMatch[1].toLowerCase(), slashMatch[2]);
+        return;
+      }
+      const customMatch = /^\/([a-z0-9][a-z0-9_-]{0,40})(?:\s+([\s\S]*))?$/i.exec(trimmed);
+      if (customMatch && !images?.length && !attachments?.length) {
+        const cmdName = customMatch[1].toLowerCase();
+        const cmdArgs = (customMatch[2] ?? "").trim();
+        const activeFolder = isChatMode ? null : workspace.folderPath;
+        void expandCustomCommand(cmdName, cmdArgs, activeFolder)
+          .then((expanded) => {
+            session.sendText(expanded ?? text, {
+              folder: activeFolder,
+              chatMode: isChatMode,
+              reasoningEffort: modelOverride ? "" : effectiveLevel,
+              model: modelOverride ?? model,
+              threadIdOverride,
+              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              restricted: isRestricted,
+              projectId: isChatMode ? activeProject?.id ?? null : null,
+            });
+          })
+          .catch(() => {
+            session.sendText(text, {
+              folder: activeFolder,
+              chatMode: isChatMode,
+              reasoningEffort: modelOverride ? "" : effectiveLevel,
+              model: modelOverride ?? model,
+              threadIdOverride,
+              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              restricted: isRestricted,
+              projectId: isChatMode ? activeProject?.id ?? null : null,
+            });
+          });
         return;
       }
       return session.sendText(text, {

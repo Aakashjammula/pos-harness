@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 
-from pos import agent, compaction, config, db, folders, mcp, meter, pricing, providers, sandbox, skills
+from pos import agent, bg_procs, compaction, config, custom_commands, db, folders, hooks, mcp, meter, perm_rules, pricing, providers, sandbox, skills
 
 logger = logging.getLogger(__name__)
 
@@ -385,3 +385,85 @@ def _commit(checkpointer: Any, plan: dict[str, Any], notes: str, focus: str | No
         # Whether the model wrote the notes, or the automatic ones stood in.
         "summarized": summarized,
     }
+
+
+class ExpandCommandBody(BaseModel):
+    name: str
+    arguments: str = ""
+    folder: str | None = None
+
+
+class PermissionRuleBody(BaseModel):
+    rule: str
+    scope: Literal["global", "project"] = "global"
+    folder: str | None = None
+
+
+def _validated_folder(folder: str | None) -> str | None:
+    if not folder:
+        return None
+    if folders.folder_exists(folder) and folders.is_opened(folder):
+        return folder
+    return None
+
+
+@router.get("/custom")
+def list_custom_commands(folder: str | None = None) -> dict[str, Any]:
+    """Lists built-in (/review) and custom file-based slash commands (.pos/commands/*.md, .claude/commands/*.md)."""
+    safe_folder = _validated_folder(folder)
+    return {"commands": custom_commands.list_commands(folder=safe_folder)}
+
+
+@router.post("/custom/expand")
+def expand_custom_command(body: ExpandCommandBody) -> dict[str, Any]:
+    """Expands a custom slash command template with $ARGUMENTS / $1..$N substitution."""
+    safe_folder = _validated_folder(body.folder)
+    expanded = custom_commands.expand_command(body.name, body.arguments, folder=safe_folder)
+    if expanded is None:
+        raise HTTPException(status_code=404, detail=f"Command '/{body.name}' not found.")
+    return {"name": body.name, "expanded": expanded}
+
+
+@router.get("/permissions")
+def get_permission_rules(folder: str | None = None) -> dict[str, Any]:
+    """Lists global and (when opened) project persistent permission rules."""
+    safe_folder = _validated_folder(folder)
+    trusted = bool(safe_folder and folders.is_trusted(safe_folder))
+    return perm_rules.list_rules(folder=safe_folder, trusted=trusted)
+
+
+@router.post("/permissions")
+def add_permission_rule(body: PermissionRuleBody) -> dict[str, Any]:
+    """Adds a persistent Allow(...) or Deny(...) rule."""
+    safe_folder = _validated_folder(body.folder) if body.scope == "project" else None
+    if body.scope == "project" and not safe_folder:
+        raise HTTPException(status_code=403, detail="Open a folder first to save project permission rules.")
+    try:
+        saved = perm_rules.add_rule(body.rule, scope=body.scope, folder=safe_folder)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"saved": True, "rule": saved}
+
+
+@router.delete("/permissions")
+def remove_permission_rule(body: PermissionRuleBody) -> dict[str, Any]:
+    """Removes a persistent permission rule."""
+    safe_folder = _validated_folder(body.folder) if body.scope == "project" else None
+    if body.scope == "project" and not safe_folder:
+        raise HTTPException(status_code=403, detail="Open a folder first to remove project permission rules.")
+    removed = perm_rules.remove_rule(body.rule, scope=body.scope, folder=safe_folder)
+    return {"removed": removed}
+
+
+@router.get("/hooks")
+def get_hooks(folder: str | None = None) -> dict[str, Any]:
+    """Lists configured lifecycle hooks (global + trusted project)."""
+    safe_folder = _validated_folder(folder)
+    trusted = bool(safe_folder and folders.is_trusted(safe_folder))
+    return hooks.list_hooks(folder=safe_folder, trusted=trusted)
+
+
+@router.get("/background")
+def get_background_tasks(thread_id: str | None = None) -> dict[str, Any]:
+    """Lists background shell tasks for a thread (or all threads)."""
+    return {"tasks": bg_procs.manager.list_tasks(thread_id=thread_id)}

@@ -11,6 +11,7 @@ import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadThreadAttachment } from "@/lib/files";
+import { listCustomCommands } from "@/lib/commands";
 import { fetchSettings, fetchTools } from "@/lib/tools";
 import type { ImageAttachment } from "@/lib/chatStream";
 
@@ -286,8 +287,9 @@ export function ChatPanel({
   // Set when images are attached but the model can't see: offers a switch.
   const [visionOffer, setVisionOffer] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // Skills run as commands too, like Claude Code: "/pdf fill this form".
+  // Skills and custom file-based commands (.pos/commands/*.md, /review) run as "/" commands too.
   const [skillCommands, setSkillCommands] = useState<MenuItem[]>([]);
+  const [customCommands, setCustomCommands] = useState<MenuItem[]>([]);
   useEffect(() => {
     let live = true;
     fetchTools()
@@ -304,6 +306,25 @@ export function ChatPanel({
       live = false;
     };
   }, [settingsVersion]);
+  useEffect(() => {
+    let live = true;
+    listCustomCommands(chatMode ? null : folderPath)
+      .then((cmds) => {
+        if (!live) return;
+        setCustomCommands(
+          cmds.map((c) => ({
+            key: `custom:${c.name}`,
+            label: `/${c.name}`,
+            detail: c.description || (c.argument_hint ? `Args: ${c.argument_hint}` : "Custom command"),
+            icon: "⌘",
+          })),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [folderPath, chatMode, settingsVersion]);
 
   function addFiles(files: FileList | File[]) {
     const incoming = Array.from(files);
@@ -345,10 +366,10 @@ export function ChatPanel({
 
   const menuItems: MenuItem[] = useMemo(() => {
     if (!menu) return [];
-    if (menu.kind === "command") return [...availableCommands, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
+    if (menu.kind === "command") return [...availableCommands, ...customCommands, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
     if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : visionModels.includes(m) ? "👁" : "" }));
     return fileItems;
-  }, [menu, availableCommands, models, model, fileItems, skillCommands, visionModels]);
+  }, [menu, availableCommands, customCommands, models, model, fileItems, skillCommands, visionModels]);
 
   // Files come from the server, a moment after typing pauses.
   const fileQuery = menu?.kind === "file" ? menu.query : null;
@@ -393,8 +414,8 @@ export function ChatPanel({
     }
     if (menu.kind === "command") {
       setMenu(null);
-      if (item.key.startsWith("skill:")) {
-        // Leaves "/pdf " in the box for the request; sent as an instruction.
+      if (item.key.startsWith("skill:") || item.key.startsWith("custom:")) {
+        // Leaves "/review " or "/pdf " in the box so optional args can be typed before Enter.
         setTextValue(`${item.label} `);
         requestAnimationFrame(() => textareaRef.current?.focus());
         return;

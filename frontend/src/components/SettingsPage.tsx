@@ -13,6 +13,7 @@ import { AddConnector } from "./AddConnector";
 import { AddLocalConnector } from "./AddLocalConnector";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { listTrustedFolders, setFolderTrust } from "@/lib/files";
+import { addPermissionRule, getHooks, getPermissionRules, removePermissionRule } from "@/lib/commands";
 import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, type Preset, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
@@ -385,9 +386,37 @@ function General({
 
 function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustChanged?: () => void }) {
   const [trusted, setTrusted] = useState<{ folder: string; trusted_at: string }[]>([]);
+  const [rules, setRules] = useState<string[]>([]);
+  const [newRule, setNewRule] = useState("");
+  const [ruleError, setRuleError] = useState<string | null>(null);
+  const [hookCounts, setHookCounts] = useState<Record<string, number>>({});
   useEffect(() => {
     listTrustedFolders().then(setTrusted).catch(() => setTrusted([]));
+    getPermissionRules().then((r) => setRules(r.global ?? [])).catch(() => setRules([]));
+    getHooks()
+      .then((h) => setHookCounts(Object.fromEntries(Object.entries(h).map(([k, v]) => [k, Array.isArray(v) ? v.length : 0]))))
+      .catch(() => setHookCounts({}));
   }, []);
+  const handleAddRule = async () => {
+    const trimmed = newRule.trim();
+    if (!trimmed) return;
+    setRuleError(null);
+    try {
+      await addPermissionRule(trimmed, "global");
+      setRules((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+      setNewRule("");
+    } catch (e) {
+      setRuleError(e instanceof Error ? e.message : "Invalid rule.");
+    }
+  };
+  const handleRemoveRule = async (rule: string) => {
+    try {
+      await removePermissionRule(rule, "global");
+      setRules((prev) => prev.filter((r) => r !== rule));
+    } catch {
+      // keep rule if delete failed
+    }
+  };
   const revoke = async (folder: string) => {
     try {
       await setFolderTrust(folder, false);
@@ -437,6 +466,63 @@ function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustCha
             ))
           )}
         </div>
+      </div>
+
+      <div className="mt-6">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">Permission rules</h3>
+        <p className="m-0 mt-1 text-[12px] text-text-faint">
+          Persistent global allow/deny patterns (e.g. Allow(Bash(pytest *)) or Deny(Bash(rm -rf *))). Deny always wins.
+        </p>
+        <div className="mt-2.5 flex gap-2">
+          <input
+            value={newRule}
+            onChange={(e) => setNewRule(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void handleAddRule();
+            }}
+            placeholder="Allow(Bash(pytest *))"
+            className="min-w-0 flex-1 rounded-lg border border-border bg-surface-sunken px-3 py-1.5 font-mono text-[12px] text-text outline-none placeholder:text-text-faint focus:border-accent"
+          />
+          <button
+            type="button"
+            onClick={() => void handleAddRule()}
+            className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-[12px] font-medium text-text hover:bg-surface-sunken"
+          >
+            Add rule
+          </button>
+        </div>
+        {ruleError && <div className="mt-1.5 text-[12px] text-danger">{ruleError}</div>}
+        <div className="mt-2.5 divide-y divide-border rounded-xl border border-border">
+          {rules.length === 0 ? (
+            <div className="px-3.5 py-2.5 text-[12.5px] text-text-faint">No custom permission rules yet.</div>
+          ) : (
+            rules.map((r) => (
+              <div key={r} className="flex items-center justify-between gap-3 px-3.5 py-2">
+                <span className="min-w-0 truncate font-mono text-[12px] text-text">{r}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveRule(r)}
+                  className="shrink-0 rounded-md border border-border px-2.5 py-1 text-[12px] text-text-muted hover:bg-surface-sunken hover:text-danger"
+                >
+                  Remove
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="mt-6">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">Lifecycle hooks</h3>
+        <p className="m-0 mt-1 text-[12px] text-text-faint">
+          Configured in ~/.config/pos/hooks.json (or .pos/hooks.json in trusted repos):{" "}
+          {Object.values(hookCounts).reduce((a, b) => a + b, 0) === 0
+            ? "none active."
+            : Object.entries(hookCounts)
+                .filter(([, n]) => n > 0)
+                .map(([k, n]) => `${k} (${n})`)
+                .join(" · ")}
+        </p>
       </div>
     </>
   );

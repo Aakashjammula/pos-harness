@@ -185,6 +185,41 @@ def _build_parser() -> argparse.ArgumentParser:
         "--url",
         help="OpenAI-compatible local server base URL (e.g. http://127.0.0.1:8080/v1)",
     )
+    parser.add_argument(
+        "-p",
+        "--prompt",
+        help="run headlessly with one prompt (no web UI); also reads piped stdin",
+    )
+    parser.add_argument(
+        "--output-format",
+        choices=("text", "json", "stream-json"),
+        default="text",
+        help="output format for headless mode (-p)",
+    )
+    parser.add_argument(
+        "--mode",
+        dest="permission_mode",
+        choices=("manual", "auto", "full", "plan"),
+        default="auto",
+        help="permission mode for headless mode (default: auto)",
+    )
+    parser.add_argument(
+        "--sandbox-level",
+        choices=("strict", "local", "packages", "network"),
+        default=None,
+        help="sandbox network level for headless mode",
+    )
+    parser.add_argument(
+        "--max-turns",
+        type=int,
+        default=25,
+        help="maximum agent turns in headless mode (default: 25)",
+    )
+    parser.add_argument(
+        "--resume",
+        default=None,
+        help="resume an existing thread_id in headless mode",
+    )
     return parser
 
 
@@ -213,7 +248,13 @@ def main() -> None:
     local_url, reason = _resolve_local_url(args)
     if local_url:
         os.environ["LMSTUDIO_BASE_URL"] = local_url
-        print(f"Using local server: {local_url} ({reason})")
+        if not args.prompt:
+            print(f"Using local server: {local_url} ({reason})")
+
+    if args.prompt is not None:
+        from pos import headless
+
+        sys.exit(headless.main_from_args(args))
 
     from pos import http_headers
 
