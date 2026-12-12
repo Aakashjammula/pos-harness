@@ -80,7 +80,7 @@ def test_pre_tool_use_block_exit_2_stops_further_hooks_and_tool(tmp_path, monkey
             "PreToolUse": [
                 {
                     "matcher": "execute",
-                    "command": _py("import sys; sys.stderr.write('dangerous command\\n'); sys.exit(2)"),
+                    "command": _py("import sys; print('dangerous command', file=sys.stderr); sys.exit(2)"),
                 },
                 {
                     "matcher": "execute",

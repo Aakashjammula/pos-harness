@@ -54,6 +54,8 @@ def _wait_dead(pid: int, timeout: float = 5.0) -> bool:
 
 
 def _py_cmd(code: str) -> str:
+    if sys.platform == "win32":
+        return subprocess.list2cmdline([sys.executable, "-u", "-c", code])
     return f"{shlex.quote(sys.executable)} -u -c {shlex.quote(code)}"
 
 
@@ -126,14 +128,21 @@ def test_immediate_crash_caught_during_startup_wait(tmp_path: Path, mgr: Backgro
 
 def test_stop_kills_child_processes_in_group(tmp_path: Path, mgr: BackgroundProcessManager) -> None:
     pid_file = tmp_path / "child.pid"
-    spawner = (
-        "import subprocess, sys, time; "
-        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
-        f"open({str(pid_file)!r}, 'w').write(str(c.pid)); "
-        "print('spawned', flush=True); "
-        "time.sleep(60)"
+    script = tmp_path / "spawner.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(c.pid))\n"
+        "print('spawned', flush=True)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
     )
-    info = mgr.start(_py_cmd(spawner), folder=str(tmp_path), thread_id="t-group", startup_wait=0.4)
+    cmd = (
+        subprocess.list2cmdline([sys.executable, "-u", str(script)])
+        if sys.platform == "win32"
+        else f"{shlex.quote(sys.executable)} -u {shlex.quote(str(script))}"
+    )
+    info = mgr.start(cmd, folder=str(tmp_path), thread_id="t-group", startup_wait=0.4)
     assert info["running"] is True
 
     # Wait until child pid file is written.
