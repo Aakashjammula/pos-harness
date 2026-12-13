@@ -439,3 +439,60 @@ def test_choosing_a_size_resolves_file_and_migrates_old_folder(tmp_path):
     assert saved["quant"] == "Q5_K_M"
     listing = TestClient(app).get("/voice/models").json()
     assert {v["quant"] for v in listing[0]["variants"]} >= {"Q4_K_M", "Q8_0"}
+
+
+def test_download_falls_back_to_mirror_and_resumes(monkeypatch):
+    data = b"abcdefgh" * 200
+    model = {
+        "id": "m1", "repo": "org/gone", "revision": "abc123", "file": "m.gguf",
+        "size_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    monkeypatch.setenv("POS_VOICE_MIRRORS", "me/backup")
+    urls = voice_download.source_urls(model)
+    assert urls == [
+        "https://huggingface.co/org/gone/resolve/abc123/m.gguf",
+        "https://huggingface.co/me/backup/resolve/main/m1/m.gguf",
+    ]
+
+    # Half the file came from the first source before it vanished.
+    part = voice_download.partial_file_path(model)
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(data[:600])
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, request.headers.get("Range")))
+        if "/org/gone/" in request.url.path:
+            return httpx.Response(404)
+        rest = data[600:]
+        return httpx.Response(206, content=rest, headers={"Content-Length": str(len(rest))})
+
+    events = list(voice_download.download_model(model, transport=httpx.MockTransport(handler)))
+    assert events[-1]["status"] == "done"
+    assert seen == [("/org/gone/resolve/abc123/m.gguf", "bytes=600-"), ("/me/backup/resolve/main/m1/m.gguf", "bytes=600-")]
+    assert voice_download.model_file_path(model).read_bytes() == data
+
+
+def test_download_reports_every_failed_source(monkeypatch):
+    monkeypatch.setenv("POS_VOICE_MIRRORS", "me/backup")
+    model = {"id": "m2", "repo": "org/gone", "file": "m.gguf", "size_bytes": 10, "sha256": "0" * 64}
+    transport = httpx.MockTransport(lambda request: httpx.Response(404))
+    with pytest.raises(voice_download.DownloadError, match="every source") as exc:
+        list(voice_download.download_model(model, transport=transport))
+    assert str(exc.value).count("HTTP 404") == 2
+
+
+@pytest.mark.skipif(not os.environ.get("POS_CHECK_VOICE_LINKS"), reason="Set POS_CHECK_VOICE_LINKS=1 to check catalog links")
+def test_every_catalog_file_is_downloadable():
+    """Before a release: each size's pinned URL answers with the expected size."""
+    bad = []
+    with httpx.Client(follow_redirects=True, timeout=30) as client:
+        for entry in voice.load_models():
+            for v in entry["variants"]:
+                m = voice.resolve(entry, v["quant"])
+                url = voice_download.source_urls(m)[0]
+                r = client.head(url)
+                size = int(r.headers.get("x-linked-size") or r.headers.get("content-length") or 0)
+                if r.status_code != 200 or size != v["size_bytes"]:
+                    bad.append(f"{entry['id']} {v['quant']}: HTTP {r.status_code}, {size} bytes")
+    assert not bad, "\n".join(bad)

@@ -25,6 +25,78 @@ class DownloadCancelled(DownloadError):
     """Raised when the caller cancels; the `.partial` file is kept for resume."""
 
 
+class _SourceFailed(Exception):
+    """One download source failed; the next one is tried."""
+
+
+def source_urls(model: dict[str, Any], base_url: str | None = None) -> list[str]:
+    """Where a model file can be fetched, in order: its Hugging Face repo at
+    the pinned commit, then each backup mirror. Every source must serve the
+    same bytes; the SHA-256 check after download enforces it."""
+    root = (base_url or HF_BASE_URL).rstrip("/")
+    revision = model.get("revision") or "main"
+    urls = [f"{root}/{model['repo']}/resolve/{revision}/{model['file']}"]
+    for mirror in voice.mirror_repos():
+        urls.append(f"{root}/{mirror}/resolve/main/{model['id']}/{model['file']}")
+    return urls
+
+
+def _fetch(
+    url: str,
+    part_path: Path,
+    existing: int,
+    expected_size: int,
+    client_kwargs: dict[str, Any],
+    cancel: threading.Event | None,
+) -> Iterator[dict[str, Any]]:
+    """Streams one source into `part_path`, resuming at `existing` bytes."""
+    headers: dict[str, str] = {}
+    if existing > 0 and (expected_size == 0 or existing < expected_size):
+        headers["Range"] = f"bytes={existing}-"
+    try:
+        with httpx.Client(**client_kwargs) as client:
+            with client.stream("GET", url, headers=headers) as resp:
+                if resp.status_code == 416 and expected_size > 0 and existing == expected_size:
+                    return
+                if resp.status_code not in (200, 206):
+                    raise _SourceFailed(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
+                resuming = resp.status_code == 206 and existing > 0
+                mode = "ab" if resuming else "wb"
+                downloaded = existing if resuming else 0
+                content_len = int(resp.headers.get("content-length") or 0)
+                total = (existing + content_len) if (resuming and content_len) else (content_len or expected_size)
+
+                yield {
+                    "status": "downloading",
+                    "downloaded_bytes": downloaded,
+                    "total_bytes": total,
+                    "percent": round((downloaded / total) * 100, 1) if total else 0.0,
+                }
+
+                last_reported = downloaded
+                report_step = max(_CHUNK_SIZE, (total // 200) if total else _CHUNK_SIZE)
+                with part_path.open(mode) as fh:
+                    for chunk in resp.iter_bytes(chunk_size=_CHUNK_SIZE):
+                        if cancel is not None and cancel.is_set():
+                            raise DownloadCancelled("Download cancelled; it resumes next time.")
+                        if not chunk:
+                            continue
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        if downloaded - last_reported >= report_step or (total and downloaded >= total):
+                            last_reported = downloaded
+                            yield {
+                                "status": "downloading",
+                                "downloaded_bytes": downloaded,
+                                "total_bytes": total,
+                                "percent": round(min(100.0, (downloaded / total) * 100), 1) if total else 0.0,
+                            }
+    except (DownloadCancelled, _SourceFailed):
+        raise
+    except Exception as exc:
+        raise _SourceFailed(f"{type(exc).__name__} from {httpx.URL(url).host}: {exc}") from exc
+
+
 def model_dir(model: dict[str, Any]) -> Path:
     """One folder per model; its sizes sit side by side (file names carry the size).
     A folder under a former id (e.g. "...-q8") is renamed on first use."""
@@ -127,12 +199,6 @@ def download_model(
         part_path.unlink(missing_ok=True)
         existing = 0
 
-    root = (base_url or HF_BASE_URL).rstrip("/")
-    url = f"{root}/{model['repo']}/resolve/main/{model['file']}"
-    headers: dict[str, str] = {}
-    if existing > 0 and (expected_size == 0 or existing < expected_size):
-        headers["Range"] = f"bytes={existing}-"
-
     client_kwargs: dict[str, Any] = {
         "follow_redirects": True,
         "timeout": httpx.Timeout(timeout, connect=15.0),
@@ -140,54 +206,23 @@ def download_model(
     if transport is not None:
         client_kwargs["transport"] = transport
 
-    try:
+    errors: list[str] = []
+    for url in source_urls(model, base_url):
+        existing = part_path.stat().st_size if part_path.is_file() else 0
         if expected_size > 0 and existing == expected_size:
-            downloaded = existing
-            total = expected_size
-        else:
-            with httpx.Client(**client_kwargs) as client:
-                with client.stream("GET", url, headers=headers) as resp:
-                    if resp.status_code == 416 and expected_size > 0 and existing == expected_size:
-                        downloaded = existing
-                        total = expected_size
-                    else:
-                        if resp.status_code not in (200, 206):
-                            raise DownloadError(f"Download failed with HTTP {resp.status_code}")
-                        resuming = resp.status_code == 206 and existing > 0
-                        mode = "ab" if resuming else "wb"
-                        downloaded = existing if resuming else 0
-                        content_len = int(resp.headers.get("content-length") or 0)
-                        total = (existing + content_len) if (resuming and content_len) else (content_len or expected_size)
-
-                        yield {
-                            "status": "downloading",
-                            "downloaded_bytes": downloaded,
-                            "total_bytes": total,
-                            "percent": round((downloaded / total) * 100, 1) if total else 0.0,
-                        }
-
-                        last_reported = downloaded
-                        report_step = max(_CHUNK_SIZE, (total // 200) if total else _CHUNK_SIZE)
-                        with part_path.open(mode) as fh:
-                            for chunk in resp.iter_bytes(chunk_size=_CHUNK_SIZE):
-                                if cancel is not None and cancel.is_set():
-                                    raise DownloadCancelled("Download cancelled; it resumes next time.")
-                                if not chunk:
-                                    continue
-                                fh.write(chunk)
-                                downloaded += len(chunk)
-                                if downloaded - last_reported >= report_step or (total and downloaded >= total):
-                                    last_reported = downloaded
-                                    yield {
-                                        "status": "downloading",
-                                        "downloaded_bytes": downloaded,
-                                        "total_bytes": total,
-                                        "percent": round(min(100.0, (downloaded / total) * 100), 1) if total else 0.0,
-                                    }
-    except DownloadError:
-        raise
-    except Exception as exc:
-        raise DownloadError(f"Download interrupted: {exc}") from exc
+            break  # complete; verified below
+        try:
+            yield from _fetch(url, part_path, existing, expected_size, client_kwargs, cancel)
+            break
+        except DownloadCancelled:
+            raise
+        except _SourceFailed as exc:
+            # This source is gone or broken: the next one continues from the
+            # same .partial, since every source serves the same bytes.
+            errors.append(str(exc))
+    else:
+        detail = "; ".join(errors) or "no download source"
+        raise DownloadError(f"Download failed from every source ({detail}). Try again to resume.")
 
     actual_size = part_path.stat().st_size if part_path.is_file() else 0
     if expected_size > 0 and actual_size != expected_size:

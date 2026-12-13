@@ -70,7 +70,8 @@
         "sha256": "05349ae07c7278173f733ee443a6f8e094e13ed2172c63ff4ec7e652696011aa"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "e964315c3683c5c767418452ccce0819f455ac11"
   },
   {
     "id": "moonshine-streaming-tiny",
@@ -110,7 +111,8 @@
         "sha256": "38ad83ec7a9db0b23be02f71fea1615ef8403eb28e79a915668d26026415d5f6"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "4125c28c22a76494162094ab3566387cd92fb2f5"
   },
   {
     "id": "moonshine-streaming-small",
@@ -151,7 +153,8 @@
         "sha256": "cb231274a2c402d42376e5f25378d17f8b229f530cb06cef6e6cf812d39a5dc3"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "e53f28b0cb90308390c852068b950a1aadd238b0"
   },
   {
     "id": "moonshine-streaming-medium",
@@ -192,7 +195,8 @@
         "sha256": "70b4fad683358feba54631e440b4ee9d813a416e239c4cf163f422189dfef03f"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "56302cde2ae162d1357a833d91775bcd06e91e1b"
   },
   {
     "id": "nemotron-3.5-asr-streaming-0.6b",
@@ -278,7 +282,8 @@
         "sha256": "fbbc82e8e1084301a670fbc4d79c69c0c8980da506352fd83e74a182f38f5b78"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "53ce288f69326b415aeef030cfcb02a08a8096dd"
   },
   {
     "id": "nemotron-speech-streaming-en-0.6b",
@@ -337,7 +342,8 @@
         "sha256": "53bdc1d4d21e419d4da513d2df31ce88784e25cc908841386490658854b13b41"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "7df420cc3fb915a3b334560dac712af44fc41ef5"
   },
   {
     "id": "voxtral-mini-4b-realtime",
@@ -408,7 +414,8 @@
         "sha256": "243258ae0ad80f748b18cfd9c8141998157d74eb32fbb131ba8f69e0c01564d7"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "7fd3d424fc558edca2c53808578b0541ef52a81a"
   },
   {
     "id": "cohere-transcribe-2.0",
@@ -479,7 +486,8 @@
         "sha256": "f5a2c13d6c99ec4f86a9107c997b776bb025c934f4b517985b409b26e8bee3f2"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "c5ee570b152bafdede71a08da15a10526d889209"
   },
   {
     "id": "parakeet-tdt-0.6b-v3",
@@ -562,7 +570,8 @@
         "sha256": "bbd36acd8c6fbb817e658e3acc9f75002cb6a74932c687e74fefccfcc7b9f47e"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "d8d8c32cb2017c57e5307767343e97870f8a7f53"
   },
   {
     "id": "qwen3-asr-0.6b",
@@ -649,7 +658,8 @@
         "sha256": "5c90e4b1a72a4c59cd12afa5ebb0cc8628848148f2b337d025cc5121ae4d2eea"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "7e7c69a577fa2725dfedbe34b5e999336e30a19b"
   },
   {
     "id": "qwen3-asr-1.7b",
@@ -736,7 +746,8 @@
         "sha256": "edb09c29b8f73822c639168d5ef72aa2dccdf8b4e48fc4b8518885352ff62c71"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f"
   },
   {
     "id": "whisper-large-v3-turbo",
@@ -887,7 +898,8 @@
         "sha256": "c8506ddfa3d4eb9279170d722a75422db00dbdbd7618531bbb81926e0598eb8f"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "18ada752005f5fddef499256f9a458d0b37a203a"
   },
   {
     "id": "granite-speech-5.0-470m-turboctc",
@@ -945,7 +957,8 @@
         "sha256": "ce9fa4971549def08b6bcb78fd61f7dec326158d5a13576a1f995e0a04b732a7"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "0cf5be9f4bcd479989e6a24d142094d34d552daa"
   },
   {
     "id": "granite-speech-4.1-2b",
@@ -1008,7 +1021,8 @@
         "sha256": "266ee1ff8142338fda162aafcc631d87c6467f5b0f4389f3b8098bee04e13f99"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "6c6a92dfc36d2b9eda767ef2fb2320237672c4b6"
   },
   {
     "id": "sensevoice-small",
@@ -1070,7 +1084,8 @@
         "sha256": "dda511c3eac009568643b5c64541468d62be2e2a59700113f49c72675464d13d"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "ff8f085a8fa2e5ccae0e849ef19ebc6dc18e608b"
   },
   {
     "id": "fun-asr-mlt-nano-2512",
@@ -1158,7 +1173,8 @@
         "sha256": "f34f23f58a050a1b5bbc86376cc16adcf68bde9336a9238fd3a9f5a93c7b3829"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "08f28dadd984030331802b2f9fbd9ecac97bf834"
   },
   {
     "id": "gigaam-v3-e2e-rnnt",
@@ -1216,7 +1232,8 @@
         "sha256": "0de6fa626b8a3429dc80e4b34c4b03c0e85b02e2eca4c654efbeb27a8a0a4c5b"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d"
   },
   {
     "id": "medasr",
@@ -1274,7 +1291,8 @@
         "sha256": "4b1b5b3a3092b96299624788b4eb28d04f7c66c447f0953c0216285c518f2ed5"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "f17cb2ed8e1fe7943a3108b2fa43b289893b4427"
   },
   {
     "id": "moss-transcribe-diarize",
@@ -1333,6 +1351,7 @@
         "sha256": "9f1d00e22cf9bb8154bad6f05372e0a95ebd0da8e103fd2eb0b22dc17285ff1e"
       }
     ],
-    "vram_overhead_bytes": 250000000
+    "vram_overhead_bytes": 250000000,
+    "revision": "5780e665a3eb60694e0402ed25b6775ee587681b"
   }
 ]

@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 _MODELS_JSON = Path(__file__).resolve().parent / "models.json"
 MODELS_DIR = Path.home() / ".config" / "pos" / "models" / "stt"
+
+# Backup Hugging Face repos holding copies of catalog files at
+# <repo>/<model id>/<file name>, tried in order when the model's own repo
+# fails. Same bytes, so the SHA-256 check still applies. Extra mirrors can be
+# added with POS_VOICE_MIRRORS="user/repo,other/repo".
+MIRRORS: list[str] = []
+
+
+def mirror_repos() -> list[str]:
+    extra = [m.strip() for m in os.environ.get("POS_VOICE_MIRRORS", "").split(",") if m.strip()]
+    return [*MIRRORS, *(m for m in extra if m not in MIRRORS)]
 
 
 def load_models() -> list[dict[str, Any]]:
