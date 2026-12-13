@@ -186,7 +186,7 @@ export function VoiceModelPicker({
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-border">
+      <div className="rounded-xl border border-border">
         {shown.map((m) => {
           const isSelected = m.id === selectedId;
           const quant = quantFor[m.id] ?? (isSelected ? selectedQuant : null) ?? m.default_quant;
@@ -200,11 +200,14 @@ export function VoiceModelPicker({
           const labels = Object.fromEntries(
             m.variants.map((v) => [v.quant, `${v.quant} · ${formatBytes(v.size_bytes)}${v.installed ? " ✓" : ""}`]),
           );
+          const hints = Object.fromEntries(
+            m.variants.map((v) => [v.quant, `${quantHint(v.quant, m.default_quant)}${v.installed ? " · downloaded" : ""}`]),
+          );
 
           return (
             <div
               key={m.id}
-              className={`border-b border-border px-3 py-2.5 last:border-b-0 ${inUse ? "bg-accent-tint/40" : ""}`}
+              className={`border-b border-border px-3 py-2.5 first:rounded-t-xl last:rounded-b-xl last:border-b-0 ${inUse ? "bg-accent-tint/40" : ""}`}
             >
               <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
@@ -227,6 +230,8 @@ export function VoiceModelPicker({
                     value={variant.quant}
                     options={options}
                     labels={labels}
+                    hints={hints}
+                    chevron
                     onChange={(q) => setQuantFor((prev) => ({ ...prev, [m.id]: q }))}
                     triggerClassName="border border-border bg-surface-sunken px-2 py-1 text-left font-mono text-[11.5px] text-text"
                   />
@@ -305,6 +310,26 @@ export function VoiceModelPicker({
       )}
     </div>
   );
+}
+
+/** What a size means, in plain words. Smaller sizes round the weights more. */
+function quantHint(quant: string, defaultQuant: string): string {
+  const q = quant.toUpperCase();
+  const base =
+    q.startsWith("Q4")
+      ? "Smallest, a little less accurate"
+      : q.startsWith("Q5")
+        ? "Small, close to full accuracy"
+        : q.startsWith("Q6")
+          ? "Nearly full accuracy"
+          : q.startsWith("Q8")
+            ? "Full accuracy for everyday use"
+            : q === "F16" || q === "BF16"
+              ? "Original weights, twice the size"
+              : q === "F32"
+                ? "Original weights, largest; no gain over F16"
+                : "";
+  return q === defaultQuant.toUpperCase() ? `${base} (default)` : base;
 }
 
 function Tag({ tone, children }: { tone: "ok" | "warn" | "info"; children: React.ReactNode }) {
