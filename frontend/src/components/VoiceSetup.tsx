@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSystemUsage } from "@/hooks/useSystemUsage";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { formatGiB, shortGpuName } from "@/lib/system";
 import { Dropdown } from "./Dropdown";
+import { VoiceModelPicker } from "./VoiceModelPicker";
 import {
-  deleteVoiceModel,
   deleteVoiceRecordings,
-  downloadVoiceModel,
   fetchVoiceSettings,
   fetchVoiceStatus,
   formatBytes,
@@ -18,7 +17,6 @@ import {
   type MicInfo,
   LANGUAGE_LABELS,
   saveVoiceSettings,
-  type DownloadProgress,
   type VoiceDevicePref,
   type VoiceMode,
   type VoiceSettings,
@@ -39,12 +37,9 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
-  const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [deletingRecs, setDeletingRecs] = useState(false);
   const [testOutput, setTestOutput] = useState<{ text: string; meta: string } | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
 
   const sysUsage = useSystemUsage(2500);
   const browserSupported = hasBrowserSpeechRecognition();
@@ -80,7 +75,6 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
       });
     return () => {
       live = false;
-      abortRef.current?.abort();
     };
   }, []);
 
@@ -93,36 +87,6 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
       setErr(e instanceof Error ? e.message : "Could not save voice setting.");
     }
   }, []);
-
-  const handleDownload = useCallback(async () => {
-    setErr(null);
-    setDownloading(true);
-    setProgress({ status: "downloading", percent: 0 });
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    try {
-      await downloadVoiceModel((p) => setProgress(p), ctrl.signal);
-      await reload();
-    } catch (e) {
-      if (!ctrl.signal.aborted) {
-        setErr(e instanceof Error ? e.message : "Download failed.");
-      }
-    } finally {
-      setDownloading(false);
-      abortRef.current = null;
-    }
-  }, [reload]);
-
-  const handleDeleteModel = useCallback(async () => {
-    setErr(null);
-    try {
-      await deleteVoiceModel();
-      setProgress(null);
-      await reload();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Could not delete model.");
-    }
-  }, [reload]);
 
   const handleDeleteRecordings = useCallback(async () => {
     setDeletingRecs(true);
@@ -213,7 +177,7 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                 onSelect={() => void update({ source: "local" })}
                 title="On this computer"
                 badge={<Badge tone="ok">Private</Badge>}
-                body={`Runs locally. Your voice never leaves this machine. One-time ${formatBytes(status.model.size_bytes)} download.`}
+                body={`Runs locally. Your voice never leaves this machine. Models from 50 MB.`}
               />
               {browserSupported && (
                 <SourceCard
@@ -233,53 +197,20 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
               n={2}
               title="Speech model"
               done={status.extra_installed && status.model.installed}
-              hint={status.model.label}
+              hint={
+                status.model.installed
+                  ? `Using ${status.model.label}${status.model.quant ? ` · ${status.model.quant}` : ""}.`
+                  : "Download a model to transcribe on this computer."
+              }
             >
-              <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0 text-[12px] text-text-faint">
-                  {formatBytes(status.model.size_bytes)} · {status.model.languages.length} languages · {status.model.license}
-                </div>
-                {status.model.installed ? (
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Badge tone="ok">Installed</Badge>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteModel()}
-                      className="rounded-lg border border-border px-2.5 py-1 text-[12px] text-text-muted hover:border-danger hover:text-danger"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleDownload()}
-                    disabled={downloading || !status.extra_installed}
-                    className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
-                  >
-                    {downloading ? "Downloading…" : `Download ${formatBytes(status.model.size_bytes)}`}
-                  </button>
-                )}
-              </div>
-
-              {downloading && progress && (
-                <div className="mt-3">
-                  <div className="flex items-baseline justify-between text-[11.5px] text-text-faint">
-                    <span>
-                      {progress.status === "verifying"
-                        ? "Checking the file…"
-                        : `${formatBytes(progress.downloaded_bytes ?? 0)} of ${formatBytes(progress.total_bytes ?? status.model.size_bytes)}`}
-                    </span>
-                    <span className="font-mono">{Math.round(progress.percent ?? 0)}%</span>
-                  </div>
-                  <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-border">
-                    <div
-                      className="h-full rounded-full bg-accent transition-all"
-                      style={{ width: `${Math.min(100, Math.max(0, progress.percent ?? 0))}%` }}
-                    />
-                  </div>
-                </div>
-              )}
+              <VoiceModelPicker
+                selectedId={status.model.id}
+                selectedQuant={settings.quant}
+                language={settings.language}
+                runtimeReady={status.extra_installed}
+                onUse={(model, quant) => void update({ model, quant }).then(() => reload())}
+                onChanged={() => void reload()}
+              />
 
               {!status.extra_installed && (
                 <div className="mt-3 rounded-lg border border-warn/40 bg-warn-tint p-3">

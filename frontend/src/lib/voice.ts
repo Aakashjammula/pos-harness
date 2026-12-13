@@ -7,6 +7,8 @@ export type VoiceMode = "clean" | "verbatim";
 export interface VoiceSettings {
   source: VoiceSource;
   model: string;
+  /** Model size (quantization, e.g. "Q4_K_M"); null means the model's default. */
+  quant: string | null;
   device: VoiceDevicePref;
   language: string;
   mode: VoiceMode;
@@ -38,6 +40,49 @@ export interface VoiceModelInfo {
   license: string;
   installed: boolean;
   path: string;
+  quant?: string;
+}
+
+export type ModelTier = "low" | "mid" | "high" | "very_high";
+
+export interface ModelVariant {
+  quant: string;
+  file: string;
+  size_bytes: number;
+  sha256: string;
+  installed: boolean;
+}
+
+/** One model in the catalog, with every size it comes in. */
+export interface CatalogModel {
+  id: string;
+  label: string;
+  family: string;
+  languages: string[];
+  license: string;
+  license_custom?: boolean;
+  streaming: boolean;
+  roles: ("draft" | "final")[];
+  tier: ModelTier;
+  notes: string;
+  default_quant: string;
+  variants: ModelVariant[];
+}
+
+export async function fetchVoiceModels(): Promise<CatalogModel[]> {
+  const res = await fetch(`${API_URL}/voice/models`);
+  if (!res.ok) throw new Error(`Failed to load voice models (${res.status})`);
+  return res.json();
+}
+
+/** Which model and size a download or delete is for; omitted means the selected one. */
+export interface ModelTarget {
+  modelId: string;
+  quant: string;
+}
+
+function targetQuery(t?: ModelTarget): string {
+  return t ? `?model_id=${encodeURIComponent(t.modelId)}&quant=${encodeURIComponent(t.quant)}` : "";
 }
 
 export interface VoiceRecordingsStats {
@@ -129,8 +174,9 @@ export async function fetchVoiceStatus(): Promise<VoiceStatus> {
 export async function downloadVoiceModel(
   onProgress: (p: DownloadProgress) => void,
   signal?: AbortSignal,
+  target?: ModelTarget,
 ): Promise<void> {
-  const res = await fetch(`${API_URL}/voice/model/download`, { method: "POST", signal });
+  const res = await fetch(`${API_URL}/voice/model/download${targetQuery(target)}`, { method: "POST", signal });
   if (!res.ok || !res.body) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `Download failed (${res.status})`);
@@ -168,8 +214,8 @@ export async function downloadVoiceModel(
   }
 }
 
-export async function deleteVoiceModel(): Promise<void> {
-  const res = await fetch(`${API_URL}/voice/model`, { method: "DELETE" });
+export async function deleteVoiceModel(target?: ModelTarget): Promise<void> {
+  const res = await fetch(`${API_URL}/voice/model${targetQuery(target)}`, { method: "DELETE" });
   if (!res.ok) throw new Error(`Failed to delete model (${res.status})`);
 }
 
