@@ -399,3 +399,20 @@ def test_quiet_speech_after_a_pause_is_not_silence():
     clip = np.concatenate([np.zeros(48000, dtype=np.float32), quiet_word])  # 3 s pause first
     assert not voice_runtime.is_silent(clip)
     assert voice_runtime.level_db(voice_runtime.peak_level(clip)) > -40
+
+
+def test_model_catalog_entries_are_complete():
+    import re
+
+    models = voice.load_models()
+    assert models[0]["id"] == "cohere-transcribe-2.0-nano-q8"  # stays the default
+    ids = [m["id"] for m in models]
+    assert len(ids) == len(set(ids))
+    for m in models:
+        assert re.fullmatch(r"[0-9a-f]{64}", m["sha256"]), m["id"]
+        assert m["size_bytes"] > 0 and m["file"].endswith(".gguf"), m["id"]
+        assert m["runtime"] == "transcribe_cpp" and m["repo"].startswith("handy-computer/"), m["id"]
+        assert m["languages"], m["id"]
+        assert set(m["roles"]) <= {"draft", "final"} and m["roles"], m["id"]
+        assert m["tier"] in {"low", "mid", "high", "very_high"}, m["id"]
+        assert ("draft" not in m["roles"]) or m["streaming"], m["id"]
