@@ -17,7 +17,6 @@ MAX_DURATION_SECONDS = 125.0  # ~2 min cap
 MAX_WAV_BYTES = 10 * 1024 * 1024  # 10 MB cap (~5 min @ 16kHz 16-bit mono)
 # Cohere Transcribe 2 Nano handles up to ~35 s comfortably in a single window;
 # longer clips are split near quiet points around ~30 s.
-_MAX_CHUNK_SECONDS = 30.0
 
 
 class RuntimeUnavailableError(RuntimeError):
@@ -30,6 +29,34 @@ class DeviceUnavailableError(RuntimeError):
 
 class AudioFormatError(ValueError):
     """Raised when the uploaded audio clip is invalid or exceeds caps."""
+
+
+# A clip whose loudest 50 ms stays below this level (RMS of float PCM,
+# -46 dBFS) has no speech in it: speech models invent a sentence for such
+# input. The loudest moment is used, not the whole-clip average, so a quiet
+# mic or a long pause before speaking still counts as speech.
+SILENCE_PEAK_RMS = 0.005
+_WINDOW = 800  # 50 ms at 16 kHz
+
+
+def peak_level(pcm: np.ndarray) -> float:
+    """RMS of the loudest 50 ms window."""
+    if pcm.size == 0:
+        return 0.0
+    n = pcm.size // _WINDOW
+    if n == 0:
+        return float(np.sqrt(np.mean(np.square(pcm, dtype=np.float64))))
+    frames = pcm[: n * _WINDOW].astype(np.float64).reshape(n, _WINDOW)
+    return float(np.sqrt(np.mean(frames * frames, axis=1)).max())
+
+
+def is_silent(pcm: np.ndarray) -> bool:
+    """Whether a clip has no speech-level sound at all."""
+    return peak_level(pcm) < SILENCE_PEAK_RMS
+
+
+def level_db(rms: float) -> float:
+    return round(20 * float(np.log10(max(rms, 1e-9))), 1)
 
 
 def decode_wav_to_pcm16k(wav_bytes: bytes) -> tuple[np.ndarray, float]:
@@ -81,37 +108,6 @@ def decode_wav_to_pcm16k(wav_bytes: bytes) -> tuple[np.ndarray, float]:
     return np.ascontiguousarray(samples, dtype=np.float32), duration
 
 
-def split_long_audio(pcm16k: np.ndarray, max_seconds: float = _MAX_CHUNK_SECONDS) -> list[np.ndarray]:
-    """Splits audio longer than `max_seconds` at local quiet points."""
-    max_samples = int(max_seconds * SAMPLE_RATE)
-    if len(pcm16k) <= max_samples:
-        return [pcm16k]
-
-    chunks: list[np.ndarray] = []
-    start = 0
-    total = len(pcm16k)
-    window = int(0.05 * SAMPLE_RATE)  # 50 ms RMS window
-
-    while start < total:
-        end = min(total, start + max_samples)
-        if end == total:
-            chunks.append(pcm16k[start:end])
-            break
-        # Search for quietest 50 ms window in the last 5 s before `end`.
-        search_start = max(start + max_samples // 2, end - 5 * SAMPLE_RATE)
-        best_cut = end
-        best_energy = float("inf")
-        for pos in range(search_start, end - window, window):
-            seg = pcm16k[pos : pos + window]
-            energy = float(np.mean(seg * seg))
-            if energy < best_energy:
-                best_energy = energy
-                best_cut = pos + window // 2
-        chunks.append(pcm16k[start:best_cut])
-        start = best_cut
-    return chunks
-
-
 class Runtime(ABC):
     """Minimal pluggable interface for local STT runtimes."""
 
@@ -136,6 +132,32 @@ class Runtime(ABC):
     @abstractmethod
     def unload(self) -> None:
         """Releases any cached model."""
+
+
+def _model_kwargs(mod: Any, backend_obj: Any) -> dict[str, Any]:
+    """Model() arguments for a chosen device. transcribe.cpp takes the backend
+    kind as a string (`backend="vulkan"`) and the exact device separately
+    (`device=<BackendDevice>`), so a machine with two Vulkan GPUs gets the one
+    that was picked."""
+    if backend_obj is None:
+        return {}
+    try:
+        params = inspect.signature(mod.Model).parameters
+    except (TypeError, ValueError):
+        params = {}
+    if isinstance(backend_obj, str):
+        return {"backend": backend_obj} if "backend" in params else {}
+    kwargs: dict[str, Any] = {}
+    kind = getattr(backend_obj, "kind", None)
+    if "backend" in params and isinstance(kind, str) and kind:
+        kwargs["backend"] = kind
+    if "device" in params:
+        kwargs["device"] = backend_obj
+    return kwargs
+
+
+# Auto uses a GPU only with at least this much free memory (model ~0.75 GB + room).
+AUTO_GPU_MIN_FREE_BYTES = 1_000_000_000
 
 
 class TranscribeCppRuntime(Runtime):
@@ -189,11 +211,20 @@ class TranscribeCppRuntime(Runtime):
         else:
             backend = "cpu"
             kind = "cpu"
+        description = str(getattr(dev, "description", "") or "").strip()
+        free = getattr(dev, "memory_free", None)
+        total = getattr(dev, "memory_total", None)
         return {
             "id": str(getattr(dev, "id", idx)),
             "name": name or backend.upper(),
+            # The model name ("NVIDIA GeForce RTX 4060 Laptop GPU"), not "Vulkan1".
+            "label": description or name or backend.upper(),
             "type": kind,
             "backend": backend,
+            # Integrated GPUs share system RAM and are slower; Auto avoids them.
+            "integrated": raw_type == "igpu",
+            "memory_free_bytes": free if isinstance(free, int) else None,
+            "memory_total_bytes": total if isinstance(total, int) else None,
             "_raw": dev,
         }
 
@@ -217,7 +248,11 @@ class TranscribeCppRuntime(Runtime):
         except Exception:
             raw_list = []
         described = [self._describe_device(d, i) for i, d in enumerate(raw_list)]
-        gpus = [d for d in described if d["type"] == "gpu"]
+        # Best GPU first: discrete before integrated, then the most free memory.
+        gpus = sorted(
+            (d for d in described if d["type"] == "gpu"),
+            key=lambda d: (d["integrated"], -(d["memory_free_bytes"] or 0)),
+        )
         cpus = [d for d in described if d["type"] == "cpu"]
 
         if device == "cpu":
@@ -230,11 +265,17 @@ class TranscribeCppRuntime(Runtime):
                     "GPU was selected, but no GPU backend is available. Switch to CPU in Voice settings."
                 )
             pick = gpus[0]
-            return pick["_raw"], f"{pick['backend'].title()}: {pick['name']}"
-        # auto: prefer GPU if present, else CPU
-        if gpus:
-            pick = gpus[0]
-            return pick["_raw"], f"{pick['backend'].title()}: {pick['name']}"
+            return pick["_raw"], f"{pick['label']} ({pick['backend'].title()})"
+        # auto: a discrete GPU with room for the model, else CPU. Integrated
+        # GPUs are skipped (often slower than the CPU), and so is a GPU that
+        # another app (an LLM server) has nearly filled.
+        roomy = [
+            d for d in gpus
+            if not d["integrated"] and (d["memory_free_bytes"] is None or d["memory_free_bytes"] >= AUTO_GPU_MIN_FREE_BYTES)
+        ]
+        if roomy:
+            pick = roomy[0]
+            return pick["_raw"], f"{pick['label']} ({pick['backend'].title()})"
         if cpus:
             return cpus[0]["_raw"], "CPU"
         return None, "CPU"
@@ -249,23 +290,14 @@ class TranscribeCppRuntime(Runtime):
 
             backend_obj, label = self._pick_backend(mod, device)
             self._model = None
-            kwargs: dict[str, Any] = {}
-            if backend_obj is not None:
-                try:
-                    sig = inspect.signature(mod.Model)
-                    if "backend" in sig.parameters:
-                        kwargs["backend"] = backend_obj
-                    elif "device" in sig.parameters:
-                        kwargs["device"] = backend_obj
-                except (TypeError, ValueError):
-                    kwargs["backend"] = backend_obj
+            kwargs = _model_kwargs(mod, backend_obj)
             self._model = mod.Model(str(model_path), **kwargs)
             self._loaded_path = model_path
             self._loaded_device_req = device
             self._resolved_device = label
             return label
 
-    def _run_chunk(self, session: Any, chunk: np.ndarray, language: str | None, mode: str) -> str:
+    def _run(self, session: Any, pcm: np.ndarray, language: str | None, mode: str) -> str:
         run_fn = getattr(session, "run", None) or getattr(session, "transcribe", None)
         if run_fn is None:
             raise RuntimeError("transcribe_cpp session has no run() method")
@@ -276,14 +308,14 @@ class TranscribeCppRuntime(Runtime):
             params = {}
         if language and language != "auto" and "language" in params:
             kwargs["language"] = language
-        if mode == "verbatim":
-            if "verbatim" in params:
-                kwargs["verbatim"] = True
-            elif "mode" in params:
-                kwargs["mode"] = "verbatim"
-        elif "mode" in params:
-            kwargs["mode"] = "clean"
-        result = run_fn(chunk, **kwargs)
+        # transcribe.cpp's name for the style. Without it the model's default
+        # (verbatim) applies, so "clean" would keep every um and uh.
+        if "transcript_style" in params:
+            kwargs["transcript_style"] = "verbatim" if mode == "verbatim" else "clean"
+        # Word timestamps are on by default and unused here: skip that work.
+        if "timestamps" in params:
+            kwargs["timestamps"] = "none"
+        result = run_fn(pcm, **kwargs)
         if isinstance(result, str):
             return result.strip()
         text = getattr(result, "text", None)
@@ -295,14 +327,11 @@ class TranscribeCppRuntime(Runtime):
         with self._lock:
             if self._model is None:
                 raise RuntimeError("Model is not loaded.")
-            chunks = split_long_audio(pcm16k)
-            parts: list[str] = []
+            # One call: transcribe.cpp splits audio over 30 s itself with the
+            # model's reference chunker (35 s pieces cut at the quietest
+            # 100 ms), which is what the published accuracy was measured on.
             with self._model.session() as session:
-                for chunk in chunks:
-                    text = self._run_chunk(session, chunk, language, mode)
-                    if text:
-                        parts.append(text)
-            return " ".join(parts).strip()
+                return self._run(session, pcm16k, language, mode)
 
     def unload(self) -> None:
         with self._lock:

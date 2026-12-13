@@ -1,7 +1,7 @@
 """Optional storage of user voice recordings for future fine-tuning.
 
 Saved under ~/.config/pos/voice-recordings/ as <timestamp>.wav + <timestamp>.json.
-That directory name (`voice-recordings`) is in `pos.guards.SECRET_DIRS`, so agent
+That folder is in `pos.guards.SECRET_DIR_PATHS`, so agent
 file tools and the shell sandbox cannot read it.
 """
 

@@ -4,7 +4,8 @@ import {
   fetchVoiceSettings,
   fetchVoiceStatus,
   hasBrowserSpeechRecognition,
-  resampleTo16k,
+  micConstraints,
+  resampleTo16kHQ,
   transcribeAudio,
   type TranscribeResult,
   type VoiceDevicePref,
@@ -12,7 +13,8 @@ import {
   type VoiceSettings,
 } from "@/lib/voice";
 
-export type VoiceState = "idle" | "recording" | "transcribing" | "error";
+/** "starting" covers the settings/status fetches and the mic permission prompt. */
+export type VoiceState = "idle" | "starting" | "recording" | "transcribing" | "error";
 
 interface UseVoiceInputOptions {
   onTranscript: (text: string, meta?: TranscribeResult) => void;
@@ -56,6 +58,9 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   const [partialText, setPartialText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [failedClip, setFailedClip] = useState<Blob | null>(null);
+  // The mic the last recording used, and (test only) the exact audio sent.
+  const [micLabel, setMicLabel] = useState<string | null>(null);
+  const [lastClip, setLastClip] = useState<Blob | null>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -67,6 +72,11 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const browserFinalRef = useRef<string>("");
   const cancelledRef = useRef(false);
+  // Set by the browser recognizer's onerror, so the onend that always follows keeps that message.
+  const browserErroredRef = useRef(false);
+  // Blocks a second start() while one is still awaiting fetches or mic permission.
+  const startingRef = useRef(false);
+  const mountedRef = useRef(true);
   const activeSettingsRef = useRef<VoiceSettings | null>(null);
   const stopRef = useRef<() => Promise<void>>(async () => {});
 
@@ -93,7 +103,9 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       cleanupAudio();
       try {
         recognitionRef.current?.abort();
@@ -118,7 +130,11 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         if (!text) {
           setFailedClip(null);
           setState("error");
-          setError("Didn't catch anything.");
+          setError(
+            res.silent
+              ? `The mic was almost silent (loudest moment ${res.peak_db ?? "?"} dB). Check that the right mic is chosen and not muted.`
+              : "Didn't catch anything.",
+          );
           return;
         }
         setFailedClip(null);
@@ -146,13 +162,19 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         return;
       }
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() });
+        // Cancelled or unmounted while the permission prompt was open: close this mic now.
+        if (!mountedRef.current || cancelledRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          if (mountedRef.current) setState("idle");
+          return;
+        }
         streamRef.current = stream;
+        setMicLabel(stream.getAudioTracks()[0]?.label || null);
         const ctx = new AudioContext();
         audioCtxRef.current = ctx;
         sampleRateRef.current = ctx.sampleRate;
         chunksRef.current = [];
-        cancelledRef.current = false;
         activeSettingsRef.current = cfg;
 
         const source = ctx.createMediaStreamSource(stream);
@@ -209,7 +231,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       const lang = overrideSettings?.language ?? cfg.language;
       if (lang && lang !== "auto") rec.lang = lang;
 
-      cancelledRef.current = false;
+      browserErroredRef.current = false;
       browserFinalRef.current = "";
       setPartialText("");
       setError(null);
@@ -230,6 +252,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
 
       rec.onerror = (ev) => {
         if (cancelledRef.current) return;
+        browserErroredRef.current = true;
         cleanupAudio();
         recognitionRef.current = null;
         setState("error");
@@ -248,6 +271,11 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         if (cancelledRef.current) {
           setPartialText("");
           setState("idle");
+          return;
+        }
+        if (browserErroredRef.current) {
+          // onerror already set a specific message; keep it.
+          setPartialText("");
           return;
         }
         const final = browserFinalRef.current.trim();
@@ -278,8 +306,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     [cleanupAudio, onTranscript, overrideSettings?.language],
   );
 
-  const start = useCallback(async () => {
-    setError(null);
+  const startInner = useCallback(async () => {
     let cfg: VoiceSettings;
     try {
       cfg = await fetchVoiceSettings();
@@ -288,9 +315,11 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       setError(e instanceof Error ? e.message : "Could not load voice settings.");
       return;
     }
+    if (cancelledRef.current || !mountedRef.current) return;
 
     const effectiveSource = overrideSettings?.source !== undefined ? overrideSettings.source : cfg.source;
     if (!effectiveSource) {
+      setState("idle");
       onNeedsSetup?.();
       return;
     }
@@ -304,10 +333,12 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     try {
       const st = await fetchVoiceStatus();
       if (!st.extra_installed) {
+        setState("idle");
         onNeedsSetup?.("Install the voice extra to use local transcription.");
         return;
       }
       if (!st.model.installed) {
+        setState("idle");
         onNeedsSetup?.("Download the local speech model to get started.");
         return;
       }
@@ -317,8 +348,25 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       return;
     }
 
+    if (cancelledRef.current || !mountedRef.current) {
+      if (mountedRef.current) setState("idle");
+      return;
+    }
     await startLocal(cfg);
   }, [onNeedsSetup, overrideSettings, startBrowser, startLocal]);
+
+  const start = useCallback(async () => {
+    if (startingRef.current || recognitionRef.current || streamRef.current) return;
+    startingRef.current = true;
+    cancelledRef.current = false;
+    setError(null);
+    setState("starting");
+    try {
+      await startInner();
+    } finally {
+      startingRef.current = false;
+    }
+  }, [startInner]);
 
   const stop = useCallback(async () => {
     if (recognitionRef.current) {
@@ -352,10 +400,11 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       merged.set(c, offset);
       offset += c.length;
     }
-    const pcm16k = resampleTo16k(merged, rate);
+    const pcm16k = await resampleTo16kHQ(merged, rate);
     const wav = encodePcm16Wav(pcm16k, 16000);
+    if (isTest) setLastClip(wav);
     await sendClip(wav, cfg);
-  }, [cleanupAudio, sendClip, state]);
+  }, [cleanupAudio, isTest, sendClip, state]);
 
   useEffect(() => {
     stopRef.current = stop;
@@ -390,6 +439,8 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   }, []);
 
   return {
+    micLabel,
+    lastClip,
     state,
     elapsedSec,
     level,

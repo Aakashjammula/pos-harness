@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,10 @@ _CHUNK_SIZE = 256 * 1024
 
 class DownloadError(RuntimeError):
     """Raised when a model download fails or fails integrity verification."""
+
+
+class DownloadCancelled(DownloadError):
+    """Raised when the caller cancels; the `.partial` file is kept for resume."""
 
 
 def model_dir(model: dict[str, Any]) -> Path:
@@ -80,6 +85,7 @@ def download_model(
     base_url: str | None = None,
     transport: httpx.BaseTransport | None = None,
     timeout: float = 60.0,
+    cancel: threading.Event | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Downloads `model` into `~/.config/pos/models/stt/<id>/`, yielding progress dicts.
 
@@ -152,6 +158,8 @@ def download_model(
                         report_step = max(_CHUNK_SIZE, (total // 200) if total else _CHUNK_SIZE)
                         with part_path.open(mode) as fh:
                             for chunk in resp.iter_bytes(chunk_size=_CHUNK_SIZE):
+                                if cancel is not None and cancel.is_set():
+                                    raise DownloadCancelled("Download cancelled; it resumes next time.")
                                 if not chunk:
                                     continue
                                 fh.write(chunk)

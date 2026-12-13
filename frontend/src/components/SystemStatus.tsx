@@ -1,17 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import { useClickOutside } from "@/hooks/useClickOutside";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useSystemUsage } from "@/hooks/useSystemUsage";
-import { fetchSystemHardware, formatGiB, formatGiBShort, type GpuUsage, type SystemHardware } from "@/lib/system";
+import {
+  fetchSystemHardware,
+  formatGiB,
+  formatGiBShort,
+  shortGpuName,
+  type GpuUsage,
+  type SystemHardware,
+} from "@/lib/system";
+import { LEVEL_TEXT, UsageBar, usageLevel } from "./UsageBar";
 
 interface SystemStatusProps {
   onOpenSystemSettings?: () => void;
 }
 
-function barColor(ratio: number): string {
-  if (ratio >= 0.92) return "bg-danger";
-  if (ratio >= 0.8) return "bg-amber-500";
-  return "bg-accent";
-}
+const POPOVER_WIDTH = 300;
 
 function primaryGpu(gpus: GpuUsage[]): GpuUsage | null {
   if (!gpus.length) return null;
@@ -23,14 +27,84 @@ function primaryGpu(gpus: GpuUsage[]): GpuUsage | null {
   );
 }
 
+function pct(v: number | null | undefined): string {
+  return v != null ? `${Math.round(v)}%` : "—";
+}
+
+function memRatio(used: number | null | undefined, total: number | null | undefined): number | null {
+  return used != null && total ? used / total : null;
+}
+
+/** One labelled meter row: name on the left, value on the right, bar below. */
+function MeterRow({
+  label,
+  hint,
+  value,
+  ratio,
+}: {
+  label: string;
+  hint?: string;
+  value: string;
+  ratio: number | null;
+}) {
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="min-w-0 truncate text-[12.5px] text-text" title={hint ?? label}>
+          {label}
+          {hint && <span className="ml-1.5 text-[11.5px] text-text-faint">{hint}</span>}
+        </span>
+        <span className={`shrink-0 font-mono text-[11.5px] ${LEVEL_TEXT[usageLevel(ratio)]}`}>{value}</span>
+      </div>
+      <UsageBar ratio={ratio} className="mt-1.5" />
+    </div>
+  );
+}
+
 /** Compact CPU / GPU status line at the bottom of the sidebar with a click-to-open popover. */
 export function SystemStatus({ onOpenSystemSettings }: SystemStatusProps) {
   const usage = useSystemUsage(2000);
   const [open, setOpen] = useState(false);
   const [hw, setHw] = useState<SystemHardware | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
 
-  useClickOutside(rootRef, () => setOpen(false), open);
+  const close = useCallback(() => setOpen(false), []);
+
+  // The popover is portalled to <body> so the sidebar's overflow can't clip
+  // it; it sits just above the status line and stays inside the window.
+  const place = useCallback(() => {
+    const r = buttonRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const left = Math.max(8, Math.min(r.left, window.innerWidth - POPOVER_WIDTH - 8));
+    setPos({ left, bottom: window.innerHeight - r.top + 6 });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, place]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (popRef.current?.contains(t) || buttonRef.current?.contains(t)) return;
+      close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, close]);
 
   useEffect(() => {
     if (!open || hw) return;
@@ -48,42 +122,40 @@ export function SystemStatus({ onOpenSystemSettings }: SystemStatusProps) {
   if (!usage) return null;
 
   const gpu = primaryGpu(usage.gpus);
-  const cpuText = usage.cpu_percent != null ? `${Math.round(usage.cpu_percent)}%` : "—";
-  const gpuPctText = gpu?.utilization_percent != null ? `${Math.round(gpu.utilization_percent)}%` : "—";
-  const gpuMemRatio =
-    gpu?.memory_used_bytes != null && gpu?.memory_total_bytes
-      ? gpu.memory_used_bytes / gpu.memory_total_bytes
-      : 0;
-  const gpuMemWarn = gpuMemRatio >= 0.8;
+  const gpuMem = gpu ? memRatio(gpu.memory_used_bytes, gpu.memory_total_bytes) : null;
+  const ramRatio = usage.ram.percent != null ? usage.ram.percent / 100 : null;
+  const cpuRatio = usage.cpu_percent != null ? usage.cpu_percent / 100 : null;
 
   return (
-    <div ref={rootRef} className="relative mb-1">
+    <div className="mb-1">
       <button
+        ref={buttonRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-label="System CPU and GPU usage"
-        title="Click for CPU, RAM, and GPU details"
-        className="flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left font-mono text-[11px] text-text-faint transition-colors hover:bg-surface-sunken hover:text-text"
+        title="CPU, memory and GPU"
+        className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left font-mono text-[11px] text-text-faint transition-colors hover:bg-surface-sunken hover:text-text ${
+          open ? "bg-surface-sunken text-text" : ""
+        }`}
       >
         <span className="truncate">
-          CPU <span className="text-text-muted">{cpuText}</span>
+          CPU <span className={LEVEL_TEXT[usageLevel(cpuRatio)]}>{pct(usage.cpu_percent)}</span>
           {gpu ? (
             <>
               <span className="mx-1 opacity-50">·</span>
-              GPU <span className="text-text-muted">{gpuPctText}</span>
-              {gpu.memory_used_bytes != null && gpu.memory_total_bytes != null && (
+              GPU <span className="text-text-muted">{pct(gpu.utilization_percent)}</span>
+              {gpuMem != null && (
                 <>
                   <span className="mx-1 opacity-50">·</span>
-                  <span className={gpuMemWarn ? "text-amber-500" : "text-text-muted"}>
+                  <span className={usageLevel(gpuMem) === "ok" ? "text-text-muted" : LEVEL_TEXT[usageLevel(gpuMem)]}>
                     {formatGiBShort(gpu.memory_used_bytes)}/{formatGiBShort(gpu.memory_total_bytes)} GB
                   </span>
                 </>
               )}
             </>
           ) : (
-            usage.ram.used_bytes != null &&
-            usage.ram.total_bytes != null && (
+            ramRatio != null && (
               <>
                 <span className="mx-1 opacity-50">·</span>
                 RAM{" "}
@@ -96,120 +168,91 @@ export function SystemStatus({ onOpenSystemSettings }: SystemStatusProps) {
         </span>
       </button>
 
-      {open && (
-        <div className="absolute bottom-full left-0 z-30 mb-2 w-[280px] rounded-xl border border-border bg-bg p-3.5 shadow-[var(--shadow)]">
-          {/* CPU */}
-          <div>
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="truncate text-[12.5px] font-medium text-text" title={hw?.cpu.model}>
-                CPU
-                {hw?.cpu.threads ? (
-                  <span className="ml-1.5 font-normal text-text-faint">{hw.cpu.threads} threads</span>
-                ) : null}
-              </span>
-              <span className="shrink-0 font-mono text-[12px] text-text">{cpuText}</span>
-            </div>
-            {hw?.cpu.model && hw.cpu.model !== "unknown" && (
-              <div className="mt-0.5 truncate text-[11px] text-text-faint" title={hw.cpu.model}>
-                {hw.cpu.model}
-              </div>
-            )}
-            <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-border">
-              <div
-                className={`h-full rounded-full ${barColor((usage.cpu_percent ?? 0) / 100)}`}
-                style={{ width: `${Math.min(100, Math.max(0, usage.cpu_percent ?? 0))}%` }}
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={popRef}
+            role="dialog"
+            aria-label="System usage"
+            style={{ left: pos.left, bottom: pos.bottom, width: POPOVER_WIDTH }}
+            className="fixed z-50 max-h-[70vh] overflow-y-auto overflow-x-hidden rounded-xl border border-border bg-bg shadow-[var(--shadow)]"
+          >
+            <div className="space-y-3 p-3.5">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-text-faint">This computer</div>
+              <MeterRow
+                label="CPU"
+                hint={hw?.cpu.threads ? `${hw.cpu.threads} threads` : undefined}
+                value={pct(usage.cpu_percent)}
+                ratio={cpuRatio}
+              />
+              <MeterRow
+                label="Memory"
+                value={`${formatGiB(usage.ram.used_bytes)} / ${formatGiB(usage.ram.total_bytes)}`}
+                ratio={ramRatio}
               />
             </div>
-          </div>
 
-          {/* RAM */}
-          <div className="mt-3">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[12.5px] text-text-muted">RAM</span>
-              <span className="font-mono text-[11.5px] text-text">
-                {formatGiB(usage.ram.used_bytes)} / {formatGiB(usage.ram.total_bytes)}
-              </span>
-            </div>
-            {usage.ram.percent != null && (
-              <div className="mt-1.5 h-[3px] w-full overflow-hidden rounded-full bg-border">
-                <div
-                  className={`h-full rounded-full ${barColor(usage.ram.percent / 100)}`}
-                  style={{ width: `${Math.min(100, Math.max(0, usage.ram.percent))}%` }}
-                />
+            {usage.gpus.length > 0 && (
+              <div className="space-y-3 border-t border-border p-3.5">
+                {usage.gpus.map((g) => {
+                  const ratio = memRatio(g.memory_used_bytes, g.memory_total_bytes);
+                  return (
+                    <div key={g.index} className="space-y-2">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="min-w-0 truncate text-[12.5px] font-medium text-text" title={g.name}>
+                          {shortGpuName(g.name)}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11.5px] text-text-muted">
+                          {g.utilization_percent != null ? `${Math.round(g.utilization_percent)}% busy` : ""}
+                        </span>
+                      </div>
+                      {ratio != null ? (
+                        <MeterRow
+                          label="GPU memory"
+                          value={`${formatGiB(g.memory_used_bytes)} / ${formatGiB(g.memory_total_bytes)}`}
+                          ratio={ratio}
+                        />
+                      ) : (
+                        <div className="text-[11.5px] text-text-faint">Shares system memory · usage not reported</div>
+                      )}
+                      {g.processes.length > 0 && (
+                        <div className="space-y-0.5">
+                          {g.processes.slice(0, 3).map((p) => (
+                            <div
+                              key={p.pid}
+                              className="flex items-baseline justify-between gap-3 text-[11.5px] text-text-faint"
+                            >
+                              <span className="min-w-0 truncate" title={p.display_name}>
+                                {p.display_name}
+                              </span>
+                              <span className="shrink-0 font-mono">{formatGiB(p.memory_bytes)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
-          </div>
 
-          {/* GPUs */}
-          {usage.gpus.length > 0 && (
-            <div className="mt-3 space-y-2.5 border-t border-border pt-2.5">
-              {usage.gpus.map((g) => {
-                const memRatio =
-                  g.memory_used_bytes != null && g.memory_total_bytes
-                    ? g.memory_used_bytes / g.memory_total_bytes
-                    : null;
-                return (
-                  <div key={g.index}>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="truncate text-[12.5px] font-medium text-text" title={g.name}>
-                        {g.name}
-                      </span>
-                      <span className="shrink-0 font-mono text-[12px] text-text">
-                        {g.utilization_percent != null ? `${Math.round(g.utilization_percent)}%` : "—"}
-                      </span>
-                    </div>
-                    {g.memory_used_bytes != null && g.memory_total_bytes != null && (
-                      <>
-                        <div className="mt-0.5 flex items-baseline justify-between text-[11.5px] text-text-faint">
-                          <span>Memory</span>
-                          <span className="font-mono text-text-muted">
-                            {formatGiB(g.memory_used_bytes)} / {formatGiB(g.memory_total_bytes)}
-                          </span>
-                        </div>
-                        {memRatio !== null && (
-                          <div className="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-border">
-                            <div
-                              className={`h-full rounded-full ${barColor(memRatio)}`}
-                              style={{ width: `${Math.min(100, Math.max(0, memRatio * 100))}%` }}
-                            />
-                          </div>
-                        )}
-                      </>
-                    )}
-                    {g.processes.length > 0 && (
-                      <div className="mt-1.5 space-y-0.5 pl-2">
-                        {g.processes.slice(0, 4).map((p) => (
-                          <div key={p.pid} className="flex items-baseline justify-between gap-2 text-[11px] text-text-faint">
-                            <span className="truncate" title={p.display_name}>
-                              {p.display_name}
-                            </span>
-                            <span className="shrink-0 font-mono">{formatGiB(p.memory_bytes)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {onOpenSystemSettings && (
-            <div className="mt-3 border-t border-border pt-2">
+            {onOpenSystemSettings && (
               <button
                 type="button"
                 onClick={() => {
                   setOpen(false);
                   onOpenSystemSettings();
                 }}
-                className="text-[12px] font-medium text-accent hover:underline"
+                className="flex w-full items-center justify-between border-t border-border px-3.5 py-2.5 text-[12px] text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
               >
-                Hardware details in Settings →
+                <span>Hardware details</span>
+                <span aria-hidden>→</span>
               </button>
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

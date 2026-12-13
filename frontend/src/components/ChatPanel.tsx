@@ -302,17 +302,23 @@ export function ChatPanel({
     },
   });
 
+  // Esc cancels a recording only. Listens in the capture phase, so it runs
+  // before the stop-reply listener below and keeps a reply that is still
+  // streaming from being stopped by the same key press.
+  const voiceActive = voice.state === "recording" || voice.state === "starting";
+  const cancelVoice = voice.cancel;
   useEffect(() => {
-    if (voice.state !== "recording") return;
+    if (!voiceActive) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        voice.cancel();
+        e.stopPropagation();
+        cancelVoice();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [voice]);
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [voiceActive, cancelVoice]);
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -1216,12 +1222,12 @@ export function ChatPanel({
                 <button
                   type="button"
                   onClick={() => void voice.start()}
-                  disabled={locked || voice.state === "transcribing"}
+                  disabled={locked || voice.state === "transcribing" || voice.state === "starting"}
                   aria-label={voice.state === "transcribing" ? "Transcribing voice" : "Voice input"}
                   title={voice.state === "transcribing" ? "Transcribing…" : "Voice input"}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-border hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {voice.state === "transcribing" ? (
+                  {voice.state === "transcribing" || voice.state === "starting" ? (
                     <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-text-muted border-t-transparent" />
                   ) : (
                     <MicIcon className="h-4 w-4" />

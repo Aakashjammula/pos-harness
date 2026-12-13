@@ -26,7 +26,9 @@ from pos.voice import settings as voice_settings
 def _make_wav(duration_s: float = 0.5, rate: int = 16000, channels: int = 1) -> bytes:
     buf = io.BytesIO()
     n_frames = int(duration_s * rate)
-    samples = np.zeros(n_frames * channels, dtype=np.int16)
+    # A quiet tone, not silence: silent clips are skipped before the model.
+    t = np.arange(n_frames * channels) / rate
+    samples = (3000 * np.sin(2 * np.pi * 220 * t)).astype(np.int16)
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(channels)
         wf.setsampwidth(2)
@@ -273,6 +275,52 @@ def test_recordings_folder_is_blocked_for_agent_tools():
     assert "Refused" in refused.content
 
 
+def test_only_pos_recordings_folder_is_blocked(tmp_path):
+    # A project folder that happens to share the name stays readable.
+    assert not guards.is_secret_path("proj/data/voice-recordings/clip.wav")
+    assert not guards.is_secret_dir("proj/data/voice-recordings")
+    assert guards.is_secret_dir("/home/user/.config/pos/voice-recordings")
+
+    from pos import sandbox
+
+    (tmp_path / "data" / "voice-recordings").mkdir(parents=True)
+    (tmp_path / ".config" / "pos" / "voice-recordings").mkdir(parents=True)
+    _files, dirs = sandbox._secrets(tmp_path)
+    assert tmp_path / ".config" / "pos" / "voice-recordings" in dirs
+    assert tmp_path / "data" / "voice-recordings" not in dirs
+
+
+def test_download_cancel_keeps_partial_for_resume():
+    import threading
+
+    data = b"x" * (voice_download._CHUNK_SIZE * 3)
+    model = {"id": "cancel-model", "repo": "org/repo", "file": "m.gguf", "size_bytes": len(data), "sha256": ""}
+    cancel = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=data, headers={"Content-Length": str(len(data))})
+
+    gen = voice_download.download_model(model, transport=httpx.MockTransport(handler), cancel=cancel)
+    assert next(gen)["status"] == "downloading"
+    cancel.set()
+    with pytest.raises(voice_download.DownloadCancelled):
+        list(gen)
+    assert not voice_download.is_installed(model)
+
+
+def test_second_download_of_same_model_is_refused(monkeypatch):
+    from pos import routes_voice
+
+    model = {"id": "busy-model", "repo": "org/repo", "file": "m.gguf", "size_bytes": 1, "sha256": ""}
+    monkeypatch.setattr(voice, "get_model", lambda _id=None: model)
+    routes_voice._DOWNLOADING.add("busy-model")
+    try:
+        r = TestClient(app).post("/voice/model/download")
+        assert r.status_code == 409
+    finally:
+        routes_voice._DOWNLOADING.discard("busy-model")
+
+
 @pytest.mark.skipif(not os.environ.get("POS_LIVE_VOICE_TEST"), reason="Set POS_LIVE_VOICE_TEST=1 to run live STT test")
 def test_live_transcribe_cpp():
     rt = voice_runtime.TranscribeCppRuntime()
@@ -283,3 +331,71 @@ def test_live_transcribe_cpp():
     rt.load(voice_download.model_file_path(model), "cpu")
     text = rt.transcribe(pcm, language="en", mode="clean")
     assert isinstance(text, str)
+
+
+def test_auto_device_prefers_roomy_discrete_gpu():
+    from types import SimpleNamespace as NS
+
+    rt = voice_runtime.TranscribeCppRuntime()
+
+    def mod(*devs):
+        return NS(backends=lambda: list(devs))
+
+    igpu = NS(name="Vulkan0", description="Intel Iris Xe", device_type="igpu", memory_free=8_000_000_000, memory_total=12_000_000_000)
+    dgpu_full = NS(name="Vulkan1", description="RTX 4060", device_type="gpu", memory_free=900_000_000, memory_total=8_000_000_000)
+    dgpu_free = NS(name="Vulkan1", description="RTX 4060", device_type="gpu", memory_free=6_000_000_000, memory_total=8_000_000_000)
+    cpu = NS(name="CPU", description="i7", device_type="cpu", memory_free=None, memory_total=None)
+
+    # Discrete GPU with room wins over the integrated one listed first.
+    assert rt._pick_backend(mod(igpu, dgpu_free, cpu), "auto")[1] == "RTX 4060 (Vulkan)"
+    # A nearly full discrete GPU falls back to CPU, never to the iGPU.
+    assert rt._pick_backend(mod(igpu, dgpu_full, cpu), "auto")[1] == "CPU"
+    # Forcing GPU still picks the discrete one.
+    assert rt._pick_backend(mod(igpu, dgpu_full, cpu), "gpu")[1] == "RTX 4060 (Vulkan)"
+    labels = {d["name"]: d["label"] for d in [rt._describe_device(igpu, 0)]}
+    assert labels == {"Vulkan0": "Intel Iris Xe"}
+
+
+def test_model_gets_backend_kind_and_device_separately():
+    from types import SimpleNamespace as NS
+
+    class Model:  # same keyword-only shape as transcribe_cpp.Model
+        def __init__(self, path, *, backend="auto", device=None):
+            pass
+
+    mod = NS(Model=Model)
+    dev = NS(name="Vulkan1", kind="vulkan")
+    assert voice_runtime._model_kwargs(mod, dev) == {"backend": "vulkan", "device": dev}
+    assert voice_runtime._model_kwargs(mod, "cpu") == {"backend": "cpu"}
+    assert voice_runtime._model_kwargs(mod, None) == {}
+
+
+def test_silence_is_not_sent_to_the_model():
+    assert voice_runtime.is_silent(np.zeros(16000, dtype=np.float32))
+    assert voice_runtime.is_silent(np.full(16000, 0.001, dtype=np.float32))
+    t = np.arange(16000, dtype=np.float32) / 16000
+    assert not voice_runtime.is_silent((0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32))
+
+
+def test_run_passes_transcript_style_and_skips_timestamps():
+    seen: dict[str, Any] = {}
+
+    class Session:  # keyword shape of transcribe_cpp.Session.run
+        def run(self, pcm, *, language=None, timestamps="auto", transcript_style="default"):
+            seen.update(language=language, timestamps=timestamps, transcript_style=transcript_style)
+            return type("R", (), {"text": " hi "})()
+
+    rt = voice_runtime.TranscribeCppRuntime()
+    pcm = np.zeros(1600, dtype=np.float32)
+    assert rt._run(Session(), pcm, "en", "clean") == "hi"
+    assert seen == {"language": "en", "timestamps": "none", "transcript_style": "clean"}
+    rt._run(Session(), pcm, "auto", "verbatim")
+    assert seen["transcript_style"] == "verbatim" and seen["language"] is None
+
+
+def test_quiet_speech_after_a_pause_is_not_silence():
+    t = np.arange(16000, dtype=np.float32) / 16000
+    quiet_word = (0.02 * np.sin(2 * np.pi * 200 * t[:4000])).astype(np.float32)  # ~-37 dBFS, 0.25 s
+    clip = np.concatenate([np.zeros(48000, dtype=np.float32), quiet_word])  # 3 s pause first
+    assert not voice_runtime.is_silent(clip)
+    assert voice_runtime.level_db(voice_runtime.peak_level(clip)) > -40

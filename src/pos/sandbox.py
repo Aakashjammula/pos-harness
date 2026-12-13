@@ -46,7 +46,7 @@ from deepagents.backends.protocol import EditResult, ExecuteResponse, WriteResul
 from deepagents.backends.utils import perform_string_replacement
 
 from pos import config, netproxy, procs, winshell
-from pos.guards import SECRET_DIRS, is_secret_path
+from pos.guards import SECRET_DIRS, is_secret_dir, is_secret_path
 
 logger = logging.getLogger(__name__)
 
@@ -126,9 +126,10 @@ def _secrets(root: Path, absolute: bool = False) -> tuple[list[Path], list[Path]
     base = len(root.parts)
     for dirpath, dirnames, filenames in os.walk(root):
         depth = len(Path(dirpath).parts) - base
-        dirs.extend(Path(dirpath) / d for d in dirnames if d in _SECRET_DIRS)
-        dirnames[:] = [d for d in dirnames if d not in _SKIP and d not in _SECRET_DIRS and depth < _MAX_DEPTH]
         rel = Path(dirpath).as_posix() if absolute else Path(dirpath).relative_to(root).as_posix()
+        secret = {d for d in dirnames if d in _SECRET_DIRS or is_secret_dir(f"{Path(dirpath).as_posix()}/{d}")}
+        dirs.extend(Path(dirpath) / d for d in dirnames if d in secret)
+        dirnames[:] = [d for d in dirnames if d not in _SKIP and d not in secret and depth < _MAX_DEPTH]
         files.extend(Path(dirpath) / f for f in filenames if is_secret_path(f"{rel}/{f}"))
     return files, dirs
 

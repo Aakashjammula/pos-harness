@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from typing import Any
 
@@ -24,6 +25,12 @@ INSTALL_COMMANDS = {
     "uv_tool": "uv tool install 'pos-harness[voice]'",
     "pip": "pip install 'pos-harness[voice]'",
 }
+
+
+# Model ids with a download running: a second request for the same model is
+# refused instead of writing into the same `.partial` file.
+_DOWNLOADING: set[str] = set()
+_DOWNLOADING_LOCK = threading.Lock()
 
 
 class VoiceSettingsPayload(BaseModel):
@@ -85,14 +92,26 @@ async def download_voice_model(model_id: str | None = Query(default=None)):
     model = voice.get_model(model_id or cfg.get("model"))
     if model is None:
         raise HTTPException(status_code=404, detail="Unknown voice model.")
+    with _DOWNLOADING_LOCK:
+        busy = model["id"] in _DOWNLOADING
+    if busy:
+        raise HTTPException(status_code=409, detail="This model is already downloading.")
+    cancel = threading.Event()
 
     async def _stream():
+        # Claimed here, not before the response, so a client that never starts
+        # reading can't leave the model marked as downloading.
+        with _DOWNLOADING_LOCK:
+            if model["id"] in _DOWNLOADING:
+                yield _sse("error", {"status": "error", "error": "This model is already downloading."})
+                return
+            _DOWNLOADING.add(model["id"])
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
         def _worker():
             try:
-                for progress in voice_download.download_model(model):
+                for progress in voice_download.download_model(model, cancel=cancel):
                     ev = "done" if progress.get("status") == "done" else "progress"
                     loop.call_soon_threadsafe(queue.put_nowait, (ev, progress))
             except Exception as exc:
@@ -109,7 +128,14 @@ async def download_voice_model(model_id: str | None = Query(default=None)):
                 ev, payload = item
                 yield _sse(ev, payload)
         finally:
-            await task
+            # The client went away (setup closed) or the download ended: stop
+            # the worker between chunks, then free the model for a new request.
+            cancel.set()
+            try:
+                await task
+            finally:
+                with _DOWNLOADING_LOCK:
+                    _DOWNLOADING.discard(model["id"])
 
     return StreamingResponse(_stream(), media_type="text/event-stream")
 
@@ -168,6 +194,16 @@ async def transcribe_voice(
         pcm, duration = voice_runtime.decode_wav_to_pcm16k(wav_bytes)
         t0 = time.perf_counter()
         resolved_device = rt.load(model_path, eff_device)
+        if voice_runtime.is_silent(pcm):
+            # Nothing said: don't let the model make a sentence up.
+            return {
+                "text": "",
+                "seconds": 0.0,
+                "duration_seconds": round(duration, 2),
+                "device": "none",
+                "silent": True,
+                "peak_db": voice_runtime.level_db(voice_runtime.peak_level(pcm)),
+            }
         text = rt.transcribe(pcm, language=None if eff_language == "auto" else eff_language, mode=eff_mode)
         elapsed = round(time.perf_counter() - t0, 2)
 

@@ -16,8 +16,13 @@ export interface VoiceSettings {
 export interface VoiceDevice {
   id: string;
   name: string;
+  /** The model name, e.g. "NVIDIA GeForce RTX 4060 Laptop GPU". */
+  label?: string;
   type: "cpu" | "gpu";
   backend: string;
+  integrated?: boolean;
+  memory_free_bytes?: number | null;
+  memory_total_bytes?: number | null;
 }
 
 export interface VoiceModelInfo {
@@ -67,6 +72,9 @@ export interface TranscribeResult {
   seconds: number;
   duration_seconds: number;
   device: string;
+  /** True when the clip had no speech-level sound; `peak_db` is its loudest moment. */
+  silent?: boolean;
+  peak_db?: number;
 }
 
 export const LANGUAGE_LABELS: Record<string, string> = {
@@ -247,9 +255,79 @@ export function encodePcm16Wav(samples: Float32Array, sampleRate = 16000): Blob 
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+/** Download and disk sizes in decimal units, as Hugging Face and file managers show them. */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 ** 3) return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1000 ** 2) return `${(bytes / 1000).toFixed(0)} KB`;
+  if (bytes < 1000 ** 3) return `${(bytes / 1000 ** 2).toFixed(0)} MB`;
+  return `${(bytes / 1000 ** 3).toFixed(2)} GB`;
+}
+
+// The chosen microphone. Device ids are per browser and per site, so this
+// lives in the browser (localStorage), not in pos's voice.json.
+const MIC_KEY = "pos.voice.micDeviceId";
+
+export function getMicDeviceId(): string | null {
+  try {
+    return localStorage.getItem(MIC_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+export function setMicDeviceId(id: string | null): void {
+  try {
+    if (id) localStorage.setItem(MIC_KEY, id);
+    else localStorage.removeItem(MIC_KEY);
+  } catch {
+    // private mode: the choice just isn't remembered
+  }
+}
+
+/** Audio constraints for the chosen mic, falling back to the system default. */
+export function micConstraints(): MediaTrackConstraints | true {
+  const id = getMicDeviceId();
+  return id ? { deviceId: { ideal: id } } : true;
+}
+
+export interface MicInfo {
+  deviceId: string;
+  label: string;
+}
+
+/** Microphones the browser can see. Labels are empty until mic permission is granted once. */
+export async function listMicrophones(): Promise<MicInfo[]> {
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
+  const all = await navigator.mediaDevices.enumerateDevices();
+  return all
+    .filter((d) => d.kind === "audioinput" && d.deviceId !== "communications")
+    .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Microphone ${i + 1}` }));
+}
+
+/** Bluetooth headsets drop to a low-quality call mode when their mic is used. */
+export function isBluetoothMic(label: string): boolean {
+  return /bluetooth|bluez|airpods|buds|wh-1000|wf-1000|headset|hands-?free/i.test(label);
+}
+
+/**
+ * Resamples to 16 kHz with the browser's own resampler, which filters out
+ * frequencies above 8 kHz first. Plain interpolation folds them back in as
+ * noise the speech model then mishears.
+ */
+export async function resampleTo16kHQ(input: Float32Array, fromRate: number): Promise<Float32Array> {
+  if (fromRate === 16000 || input.length === 0) return input;
+  const outLen = Math.max(1, Math.round((input.length * 16000) / fromRate));
+  try {
+    const ctx = new OfflineAudioContext(1, outLen, 16000);
+    const buf = ctx.createBuffer(1, input.length, fromRate);
+    buf.copyToChannel(new Float32Array(input), 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+    const rendered = await ctx.startRendering();
+    return rendered.getChannelData(0).slice();
+  } catch {
+    return resampleTo16k(input, fromRate);
+  }
 }

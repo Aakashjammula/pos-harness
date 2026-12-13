@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSystemUsage } from "@/hooks/useSystemUsage";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
-import { formatGiB } from "@/lib/system";
+import { formatGiB, shortGpuName } from "@/lib/system";
+import { Dropdown } from "./Dropdown";
 import {
   deleteVoiceModel,
   deleteVoiceRecordings,
@@ -9,7 +10,12 @@ import {
   fetchVoiceSettings,
   fetchVoiceStatus,
   formatBytes,
+  getMicDeviceId,
   hasBrowserSpeechRecognition,
+  isBluetoothMic,
+  listMicrophones,
+  setMicDeviceId,
+  type MicInfo,
   LANGUAGE_LABELS,
   saveVoiceSettings,
   type DownloadProgress,
@@ -131,9 +137,18 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
     }
   }, []);
 
+  const chosenSource: VoiceSource = settings?.source ?? (variant === "modal" ? "local" : null);
+  const isLocal = chosenSource === "local" || chosenSource === null;
+
+  // The test runs on the source shown as chosen, even before it is saved
+  // (first setup has source null, which would otherwise open setup again).
+  const testSettings = useMemo(
+    () => (settings ? { ...settings, source: chosenSource ?? "local" } : undefined),
+    [settings, chosenSource],
+  );
   const testVoice = useVoiceInput({
     isTest: true,
-    overrideSettings: settings ?? undefined,
+    overrideSettings: testSettings,
     onTranscript: (text, meta) => {
       setTestOutput({
         text,
@@ -149,8 +164,6 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
   const gpuTight = gpuFreeBytes != null && gpuFreeBytes < vramNeedBytes + 200_000_000;
   const gpuDevices = status?.devices.filter((d) => d.type === "gpu") ?? [];
 
-  const chosenSource: VoiceSource = settings?.source ?? (variant === "modal" ? "local" : null);
-  const isLocal = chosenSource === "local" || chosenSource === null;
 
   const canFinishModal =
     settings?.source === "browser" ||
@@ -161,6 +174,9 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
     setCopiedCmd(cmd);
     window.setTimeout(() => setCopiedCmd(null), 1500);
   };
+
+  // Best GPU for speech: discrete first, as the backend's Auto picks it.
+  const bestGpu = [...gpuDevices].sort((a, b) => Number(a.integrated ?? false) - Number(b.integrated ?? false))[0] ?? null;
 
   const content = (
     <div className="space-y-5">
@@ -190,74 +206,42 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
       ) : (
         <>
           {/* 1. Where */}
-          <div>
-            <div className="mb-2 text-[13px] font-medium text-text">1. Where speech is transcribed</div>
+          <Step n={1} title="Where speech is turned into text" done={settings.source != null}>
             <div className="grid gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => void update({ source: "local" })}
-                className={`rounded-xl border p-3 text-left transition-colors ${
-                  settings.source === "local"
-                    ? "border-accent bg-accent-tint/50"
-                    : "border-border bg-surface-sunken/40 hover:border-text-muted"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13.5px] font-medium text-text">On this computer</span>
-                  <span className="rounded-full border border-accent-tint bg-accent-tint px-2 py-0.5 text-[10.5px] text-accent">
-                    Private
-                  </span>
-                </div>
-                <p className="m-0 mt-1 text-[12px] text-text-faint">
-                  Runs locally with transcribe.cpp. Your voice never leaves this machine.
-                </p>
-              </button>
-
+              <SourceCard
+                selected={chosenSource === "local"}
+                onSelect={() => void update({ source: "local" })}
+                title="On this computer"
+                badge={<Badge tone="ok">Private</Badge>}
+                body={`Runs locally. Your voice never leaves this machine. One-time ${formatBytes(status.model.size_bytes)} download.`}
+              />
               {browserSupported && (
-                <button
-                  type="button"
-                  onClick={() => void update({ source: "browser" })}
-                  className={`rounded-xl border p-3 text-left transition-colors ${
-                    settings.source === "browser"
-                      ? "border-accent bg-accent-tint/50"
-                      : "border-border bg-surface-sunken/40 hover:border-text-muted"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13.5px] font-medium text-text">Browser speech</span>
-                    <span className="rounded-full border border-border px-2 py-0.5 text-[10.5px] text-text-faint">
-                      No download
-                    </span>
-                  </div>
-                  <p className="m-0 mt-1 text-[12px] text-text-faint">
-                    Built into your browser with live text. Chrome and Edge send audio to Google or Microsoft.
-                  </p>
-                </button>
+                <SourceCard
+                  selected={chosenSource === "browser"}
+                  onSelect={() => void update({ source: "browser" })}
+                  title="Browser speech"
+                  badge={<Badge tone="warn">Sends audio out</Badge>}
+                  body="No download and live text, but Chrome and Edge send your audio to Google or Microsoft."
+                />
               )}
             </div>
-            {settings.source === "browser" && (
-              <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-300">
-                Privacy note: Chrome and Edge stream your voice to Google/Microsoft servers when using browser speech.
-              </div>
-            )}
-          </div>
+          </Step>
 
           {/* 2. Local model + extra */}
           {isLocal && (
-            <div className="rounded-xl border border-border bg-surface-sunken/40 p-4">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="text-[13px] font-medium text-text">2. Local model</div>
-                  <div className="mt-1 text-[13.5px] text-text">{status.model.label}</div>
-                  <div className="mt-0.5 text-[12px] text-text-faint">
-                    {formatBytes(status.model.size_bytes)} · {status.model.languages.length} languages · {status.model.license}
-                  </div>
+            <Step
+              n={2}
+              title="Speech model"
+              done={status.extra_installed && status.model.installed}
+              hint={status.model.label}
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0 text-[12px] text-text-faint">
+                  {formatBytes(status.model.size_bytes)} · {status.model.languages.length} languages · {status.model.license}
                 </div>
                 {status.model.installed ? (
-                  <div className="flex items-center gap-2">
-                    <span className="rounded-full border border-accent-tint bg-accent-tint px-2.5 py-0.5 text-[11.5px] text-accent">
-                      Installed
-                    </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <Badge tone="ok">Installed</Badge>
                     <button
                       type="button"
                       onClick={() => void handleDeleteModel()}
@@ -270,10 +254,10 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                   <button
                     type="button"
                     onClick={() => void handleDownload()}
-                    disabled={downloading}
-                    className="rounded-lg bg-text px-3 py-1.5 text-[12.5px] font-medium text-bg transition-opacity hover:opacity-85 disabled:opacity-50"
+                    disabled={downloading || !status.extra_installed}
+                    className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
                   >
-                    {downloading ? "Downloading…" : "Download"}
+                    {downloading ? "Downloading…" : `Download ${formatBytes(status.model.size_bytes)}`}
                   </button>
                 )}
               </div>
@@ -283,8 +267,8 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                   <div className="flex items-baseline justify-between text-[11.5px] text-text-faint">
                     <span>
                       {progress.status === "verifying"
-                        ? "Verifying SHA-256…"
-                        : `Downloading… ${formatBytes(progress.downloaded_bytes ?? 0)} / ${formatBytes(progress.total_bytes ?? status.model.size_bytes)}`}
+                        ? "Checking the file…"
+                        : `${formatBytes(progress.downloaded_bytes ?? 0)} of ${formatBytes(progress.total_bytes ?? status.model.size_bytes)}`}
                     </span>
                     <span className="font-mono">{Math.round(progress.percent ?? 0)}%</span>
                   </div>
@@ -298,19 +282,22 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
               )}
 
               {!status.extra_installed && (
-                <div className="mt-3 rounded-lg border border-border bg-bg p-3">
-                  <div className="text-[12.5px] font-medium text-text">Install the voice runtime</div>
-                  <p className="m-0 mt-1 text-[12px] text-text-faint">
-                    pos keeps speech dependencies optional (~23 MB, CPU + Vulkan). Run one of these commands, then restart pos:
+                <div className="mt-3 rounded-lg border border-warn/40 bg-warn-tint p-3">
+                  <div className="text-[12.5px] font-medium text-text">Install the voice runtime first</div>
+                  <p className="m-0 mt-1 text-[12px] text-text-muted">
+                    Speech support is optional (about 23 MB). Run one of these, then restart pos:
                   </p>
                   <div className="mt-2 space-y-1.5">
                     {Object.entries(status.install_commands).map(([k, cmd]) => (
-                      <div key={k} className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-sunken px-2.5 py-1.5 font-mono text-[11.5px] text-text">
+                      <div
+                        key={k}
+                        className="flex items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono text-[11.5px] text-text"
+                      >
                         <span className="truncate">{cmd}</span>
                         <button
                           type="button"
                           onClick={() => copyCommand(cmd)}
-                          className="shrink-0 text-[11px] text-accent hover:underline"
+                          className="shrink-0 text-[11px] text-text-muted hover:text-text"
                         >
                           {copiedCmd === cmd ? "Copied" : "Copy"}
                         </button>
@@ -320,146 +307,118 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                   <button
                     type="button"
                     onClick={() => void reload()}
-                    className="mt-2.5 rounded-md border border-border px-2.5 py-1 text-[12px] text-text-muted hover:text-text"
+                    className="mt-2.5 rounded-md border border-border bg-bg px-2.5 py-1 text-[12px] text-text-muted hover:text-text"
                   >
-                    Re-check
+                    Check again
                   </button>
                 </div>
               )}
-            </div>
+            </Step>
           )}
 
           {/* 3. Device */}
           {isLocal && (
-            <div>
-              <div className="mb-2 text-[13px] font-medium text-text">3. Device</div>
-              <div className="inline-flex rounded-lg border border-border bg-surface-sunken p-0.5">
-                {(["auto", "cpu", "gpu"] as VoiceDevicePref[]).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => void update({ device: d })}
-                    className={`rounded-md px-3 py-1 text-[12.5px] capitalize transition-colors ${
-                      settings.device === d ? "bg-bg font-medium text-text shadow-xs" : "text-text-muted hover:text-text"
-                    }`}
-                  >
-                    {d === "auto" ? "Auto" : d.toUpperCase()}
-                  </button>
-                ))}
-              </div>
+            <Step n={3} title="Run it on" done={settings.source != null}>
+              <Segmented
+                value={settings.device}
+                options={[
+                  { value: "auto", label: "Auto" },
+                  { value: "cpu", label: "CPU" },
+                  { value: "gpu", label: "GPU" },
+                ]}
+                onChange={(d) => void update({ device: d as VoiceDevicePref })}
+              />
+              <p className="m-0 mt-2 text-[12px] text-text-faint">
+                {settings.device === "auto"
+                  ? bestGpu
+                    ? `Uses ${shortGpuName(bestGpu.label ?? bestGpu.name)} when it has room, otherwise the CPU.`
+                    : "No GPU found, so it runs on the CPU."
+                  : settings.device === "gpu"
+                    ? bestGpu
+                      ? `Runs on ${shortGpuName(bestGpu.label ?? bestGpu.name)}.`
+                      : "No GPU found."
+                    : "Always runs on the CPU. Slower, but never competes with a local LLM for GPU memory."}
+              </p>
 
-              {status.devices.length > 0 && (
-                <div className="mt-2 text-[12px] text-text-faint">
-                  Detected:{" "}
-                  {status.devices
-                    .map((d) => (d.type === "gpu" ? `${d.backend.toUpperCase()}: ${d.name}` : d.name))
-                    .join(" · ")}
-                </div>
-              )}
-
-              {gpuWithMem && (
-                <div
-                  className={`mt-2 rounded-lg border px-3 py-2 text-[12px] ${
-                    gpuTight
-                      ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                      : "border-border bg-surface-sunken/50 text-text-muted"
-                  }`}
-                >
-                  <span>
-                    GPU free: <span className="font-mono">{formatGiB(gpuFreeBytes)}</span> · Cohere Nano needs ~
-                    {formatGiB(vramNeedBytes)}.
-                  </span>
-                  {gpuTight && (
-                    <span className="ml-1">
-                      GPU memory is tight —{" "}
-                      {settings.device !== "cpu" ? (
-                        <button
-                          type="button"
-                          onClick={() => void update({ device: "cpu" })}
-                          className="font-medium underline"
-                        >
-                          switch to CPU
-                        </button>
-                      ) : (
-                        "CPU is selected."
-                      )}
-                    </span>
+              {settings.device !== "cpu" && gpuTight && (
+                <div className="mt-2 rounded-lg border border-warn/40 bg-warn-tint px-3 py-2 text-[12px] text-text">
+                  GPU memory is nearly full: {formatGiB(gpuFreeBytes)} free, the model needs about{" "}
+                  {formatGiB(vramNeedBytes)}.{" "}
+                  {settings.device === "auto" ? (
+                    "Auto will use the CPU until memory frees up."
+                  ) : (
+                    <button type="button" onClick={() => void update({ device: "cpu" })} className="font-medium underline">
+                      Switch to CPU
+                    </button>
                   )}
                 </div>
               )}
 
               {settings.device === "gpu" && status.extra_installed && gpuDevices.length === 0 && (
-                <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12px] text-amber-700 dark:text-amber-300">
-                  No GPU backend was found by transcribe.cpp.{" "}
+                <div className="mt-2 rounded-lg border border-danger/40 bg-danger-tint px-3 py-2 text-[12px] text-danger">
+                  No GPU is available for speech.{" "}
                   <button type="button" onClick={() => void update({ device: "cpu" })} className="font-medium underline">
                     Use CPU instead
                   </button>
                 </div>
               )}
-            </div>
+            </Step>
           )}
 
-          {/* 4. Language & Mode */}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="voice-lang" className="mb-1.5 block text-[13px] font-medium text-text">
-                4. Language
-              </label>
-              <select
-                id="voice-lang"
-                value={settings.language}
-                onChange={(e) => void update({ language: e.target.value })}
-                className="w-full rounded-lg border border-border bg-surface-sunken px-3 py-1.5 text-[13px] text-text outline-none focus:border-accent"
-              >
-                {[...status.model.languages, "auto"].map((code) => (
-                  <option key={code} value={code}>
-                    {LANGUAGE_LABELS[code] ?? code}
-                  </option>
-                ))}
-              </select>
-              <p className="m-0 mt-1 text-[11.5px] text-text-faint">
-                Fixed language works best for short clips under 4 seconds.
-              </p>
-            </div>
-
-            {isLocal && (
+          {/* 4. Language & style */}
+          <Step n={isLocal ? 4 : 2} title="Language and style" done={settings.source != null}>
+            <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <div className="mb-1.5 text-[13px] font-medium text-text">Transcript style</div>
-                <div className="inline-flex rounded-lg border border-border bg-surface-sunken p-0.5">
-                  {(["clean", "verbatim"] as VoiceMode[]).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => void update({ mode: m })}
-                      className={`rounded-md px-3 py-1 text-[12.5px] capitalize transition-colors ${
-                        settings.mode === m ? "bg-bg font-medium text-text shadow-xs" : "text-text-muted hover:text-text"
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
-                <p className="m-0 mt-1 text-[11.5px] text-text-faint">
-                  Clean removes fillers; Verbatim keeps every word.
-                </p>
+                <div className="mb-1.5 text-[12px] text-text-muted">Language you speak</div>
+                <Dropdown
+                  value={settings.language}
+                  options={[...status.model.languages, "auto"]}
+                  labels={LANGUAGE_LABELS}
+                  onChange={(v) => void update({ language: v })}
+                  triggerClassName="min-w-[170px] border border-border bg-surface-sunken px-3 py-1.5 text-left text-text"
+                />
+                <p className="m-0 mt-1.5 text-[11.5px] text-text-faint">Picking one works better than Auto for short clips.</p>
               </div>
-            )}
-          </div>
+              {isLocal && (
+                <div>
+                  <div className="mb-1.5 text-[12px] text-text-muted">Transcript</div>
+                  <Segmented
+                    value={settings.mode}
+                    options={[
+                      { value: "clean", label: "Clean" },
+                      { value: "verbatim", label: "Verbatim" },
+                    ]}
+                    onChange={(m) => void update({ mode: m as VoiceMode })}
+                  />
+                  <p className="m-0 mt-1.5 text-[11.5px] text-text-faint">
+                    {settings.mode === "clean" ? "Drops um, uh and repeats." : "Keeps every word as spoken."}
+                  </p>
+                </div>
+              )}
+            </div>
+          </Step>
 
           {/* 5. Test microphone */}
-          <div className="rounded-xl border border-border bg-surface-sunken/40 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-[13px] font-medium text-text">5. Test microphone</div>
-                <div className="text-[12px] text-text-faint">Speak a short sentence to check audio and speed.</div>
-              </div>
+          <Step
+            n={isLocal ? 5 : 3}
+            title="Microphone and test"
+            hint="Say a short sentence, then play it back to hear what the model heard."
+            last={variant !== "settings"}
+          >
+            {isLocal ? (
+              <MicPicker usedLabel={testVoice.micLabel} />
+            ) : (
+              <p className="m-0 mb-3 text-[12px] text-text-faint">Browser speech always uses your system&apos;s default microphone.</p>
+            )}
+            <div className="flex items-center gap-3">
               {testVoice.state === "recording" ? (
                 <button
                   type="button"
                   onClick={() => void testVoice.stop()}
-                  className="rounded-lg bg-danger px-3 py-1.5 text-[12.5px] font-medium text-white"
+                  className="flex items-center gap-2 rounded-lg bg-danger px-3 py-1.5 text-[12.5px] font-medium text-white"
                 >
-                  Stop ({testVoice.elapsedSec}s)
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                  Stop · {testVoice.elapsedSec}s
                 </button>
               ) : (
                 <button
@@ -470,26 +429,38 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                   }}
                   disabled={
                     testVoice.state === "transcribing" ||
+                    testVoice.state === "starting" ||
                     (isLocal && (!status.extra_installed || !status.model.installed))
                   }
                   className="rounded-lg border border-border bg-bg px-3 py-1.5 text-[12.5px] font-medium text-text hover:border-text-muted disabled:opacity-40"
                 >
-                  {testVoice.state === "transcribing" ? "Transcribing…" : "Test microphone"}
+                  {testVoice.state === "transcribing"
+                    ? "Turning it into text…"
+                    : testVoice.state === "starting"
+                      ? "Opening mic…"
+                      : "Test microphone"}
                 </button>
+              )}
+              {isLocal && !status.model.installed && (
+                <span className="text-[12px] text-text-faint">Download the model first.</span>
               )}
             </div>
             {testVoice.error && <div className="mt-2 text-[12px] text-danger">{testVoice.error}</div>}
             {testOutput && (
-              <div className="mt-2.5 rounded-lg border border-border bg-bg px-3 py-2 text-[13px] text-text">
+              <div className="mt-2.5 rounded-lg border border-accent/40 bg-accent-tint px-3 py-2 text-[13px] text-text">
                 <div>“{testOutput.text}”</div>
-                <div className="mt-1 font-mono text-[11px] text-text-faint">{testOutput.meta}</div>
+                <div className="mt-1 font-mono text-[11px] text-text-muted">
+                  {testOutput.meta}
+                  {testVoice.micLabel ? ` · ${testVoice.micLabel}` : ""}
+                </div>
               </div>
             )}
-          </div>
+            {testVoice.lastClip && <ClipPlayer clip={testVoice.lastClip} />}
+          </Step>
 
           {/* 6. Keep my recordings (Settings tab) */}
           {variant === "settings" && (
-            <div className="rounded-xl border border-border bg-surface-sunken/40 p-4">
+            <div className="border-t border-border pt-5">
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <div className="text-[13.5px] font-medium text-text">Keep my recordings</div>
@@ -521,7 +492,7 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                   Browser speech doesn&apos;t give pos the audio, so recordings can&apos;t be saved in browser mode.
                 </div>
               ) : (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[12px] text-text-faint">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface-sunken px-3 py-2 text-[12px] text-text-faint">
                   <div className="min-w-0">
                     <div className="truncate font-mono text-[11.5px]" title={status.recordings.folder}>
                       {status.recordings.folder}
@@ -599,6 +570,206 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** A numbered setup step; the number turns into a green check once done. */
+function Step({
+  n,
+  title,
+  hint,
+  done = false,
+  last = false,
+  children,
+}: {
+  n: number;
+  title: string;
+  hint?: string;
+  done?: boolean;
+  last?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className={`flex gap-3 ${last ? "" : "border-b border-border pb-5"}`}>
+      <span
+        aria-hidden
+        className={`mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+          done ? "bg-accent text-white" : "border border-border text-text-muted"
+        }`}
+      >
+        {done ? "✓" : n}
+      </span>
+      <div className="min-w-0 flex-1">
+        <h3 className="m-0 text-[13.5px] font-semibold text-text">{title}</h3>
+        {hint && <p className="m-0 mt-0.5 text-[12px] text-text-faint">{hint}</p>}
+        <div className="mt-2.5">{children}</div>
+      </div>
+    </section>
+  );
+}
+
+function SourceCard({
+  selected,
+  onSelect,
+  title,
+  badge,
+  body,
+}: {
+  selected: boolean;
+  onSelect: () => void;
+  title: string;
+  badge: React.ReactNode;
+  body: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className={`rounded-xl border p-3 text-left transition-colors ${
+        selected ? "border-accent bg-accent-tint/40" : "border-border hover:border-text-muted"
+      }`}
+    >
+      <div className="flex items-center gap-2">
+        <span
+          aria-hidden
+          className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+            selected ? "border-accent" : "border-text-faint"
+          }`}
+        >
+          {selected && <span className="h-1.5 w-1.5 rounded-full bg-accent" />}
+        </span>
+        <span className="text-[13.5px] font-medium text-text">{title}</span>
+        <span className="ml-auto">{badge}</span>
+      </div>
+      <p className="m-0 mt-1.5 pl-[22px] text-[12px] leading-relaxed text-text-faint">{body}</p>
+    </button>
+  );
+}
+
+/** Green = good for you, amber = a trade-off to know about, grey = plain fact. */
+function Badge({ tone, children }: { tone: "ok" | "warn" | "info"; children: React.ReactNode }) {
+  const cls =
+    tone === "ok"
+      ? "bg-accent-tint text-accent"
+      : tone === "warn"
+        ? "bg-warn-tint text-warn"
+        : "border border-border text-text-faint";
+  return <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${cls}`}>{children}</span>;
+}
+
+function Segmented({
+  value,
+  options,
+  onChange,
+}: {
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div role="radiogroup" className="inline-flex rounded-lg border border-border bg-surface-sunken p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`rounded-md px-3 py-1 text-[12.5px] transition-colors ${
+            value === o.value ? "bg-bg font-medium text-text shadow-xs" : "text-text-muted hover:text-text"
+          }`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Choose the microphone for local voice; warns about Bluetooth call-quality audio. */
+function MicPicker({ usedLabel }: { usedLabel: string | null }) {
+  const [mics, setMics] = useState<MicInfo[]>([]);
+  const [chosen, setChosen] = useState<string>(() => getMicDeviceId() ?? "");
+
+  const refresh = useCallback(async () => {
+    try {
+      setMics(await listMicrophones());
+    } catch {
+      setMics([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sets state after an await
+    void refresh();
+    navigator.mediaDevices?.addEventListener?.("devicechange", refresh);
+    return () => navigator.mediaDevices?.removeEventListener?.("devicechange", refresh);
+  }, [refresh]);
+
+  // A label is known after a recording (or permission); refresh to show names.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sets state after an await
+    if (usedLabel) void refresh();
+  }, [usedLabel, refresh]);
+
+  const namesHidden = mics.length > 0 && mics.every((m) => /^Microphone \d+$/.test(m.label));
+  const options = ["", ...mics.filter((m) => m.deviceId !== "default").map((m) => m.deviceId)];
+  const labels: Record<string, string> = { "": "System default" };
+  for (const m of mics) labels[m.deviceId] = m.label;
+  const current = usedLabel ?? (chosen ? labels[chosen] : null);
+
+  return (
+    <div className="mb-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Dropdown
+          value={options.includes(chosen) ? chosen : ""}
+          options={options}
+          labels={labels}
+          onChange={(v) => {
+            setChosen(v);
+            setMicDeviceId(v || null);
+          }}
+          triggerClassName="max-w-[340px] truncate border border-border bg-surface-sunken px-3 py-1.5 text-left text-text"
+        />
+        {namesHidden && (
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+                s.getTracks().forEach((t) => t.stop());
+              } catch {
+                // denied: names stay hidden
+              }
+              void refresh();
+            }}
+            className="text-[12px] text-text-muted underline hover:text-text"
+          >
+            Show mic names
+          </button>
+        )}
+      </div>
+      {current && isBluetoothMic(current) && (
+        <div className="mt-2 rounded-lg border border-warn/40 bg-warn-tint px-3 py-2 text-[12px] text-text">
+          <span className="font-medium">{current}</span> is a Bluetooth headset. Using its mic switches it to call
+          quality, which hurts accuracy. A laptop or USB mic works much better.
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Plays back the exact 16 kHz clip that was sent to the model. */
+function ClipPlayer({ clip }: { clip: Blob }) {
+  const url = useMemo(() => URL.createObjectURL(clip), [clip]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <span className="shrink-0 text-[11.5px] text-text-faint">What the model heard</span>
+      <audio controls src={url} className="h-8 w-full max-w-[320px]" />
     </div>
   );
 }

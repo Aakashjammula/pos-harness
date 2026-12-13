@@ -79,3 +79,15 @@ export function formatGiBShort(bytes: number | null | undefined): string {
   const gb = bytes / GIB;
   return gb >= 10 ? gb.toFixed(0) : gb.toFixed(1);
 }
+
+/** A GPU name short enough for a narrow row: drops the vendor's company
+ * words and keeps the marketing name in brackets when there is one
+ * ("Intel Corporation Alder Lake-P GT2 [Iris Xe Graphics]" -> "Iris Xe Graphics"). */
+export function shortGpuName(name: string): string {
+  const bracket = name.match(/\[([^\]]+)\]/);
+  if (bracket) return bracket[1].trim();
+  return name
+    .replace(/^(NVIDIA Corporation|NVIDIA|Advanced Micro Devices, Inc\.|AMD|Intel Corporation|Intel\(R\)|Intel)\s+/i, "")
+    .replace(/^GeForce\s+/i, "")
+    .trim();
+}
