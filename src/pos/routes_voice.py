@@ -36,6 +36,7 @@ _DOWNLOADING_LOCK = threading.Lock()
 class VoiceSettingsPayload(BaseModel):
     source: str | None = None
     model: str | None = None
+    quant: str | None = None
     device: str | None = None
     language: str | None = None
     mode: str | None = None
@@ -63,7 +64,7 @@ def put_voice_settings(body: VoiceSettingsPayload):
 @router.get("/status")
 async def get_voice_status():
     cfg = voice_settings.load()
-    model = voice.get_model(cfg.get("model")) or voice.default_model()
+    model = voice.get_model(cfg.get("model"), cfg.get("quant")) or voice.default_model(cfg.get("quant"))
     rt = voice_runtime.get_runtime(model.get("runtime", "transcribe_cpp"))
 
     def _collect() -> dict[str, Any]:
@@ -86,14 +87,34 @@ async def get_voice_status():
     return await asyncio.to_thread(_collect)
 
 
+@router.get("/models")
+async def list_voice_models():
+    """Every model in the catalog with each size, and which sizes are downloaded."""
+
+    def _collect() -> list[dict[str, Any]]:
+        out = []
+        for entry in voice.load_models():
+            sizes = []
+            for v in entry.get("variants", []):
+                resolved = voice.resolve(entry, v["quant"])
+                sizes.append({**v, "installed": voice_download.is_installed(resolved)})
+            out.append({k: val for k, val in entry.items() if k != "variants"} | {"variants": sizes})
+        return out
+
+    return await asyncio.to_thread(_collect)
+
+
 @router.post("/model/download")
-async def download_voice_model(model_id: str | None = Query(default=None)):
+async def download_voice_model(
+    model_id: str | None = Query(default=None), quant: str | None = Query(default=None)
+):
     cfg = voice_settings.load()
-    model = voice.get_model(model_id or cfg.get("model"))
+    model = voice.get_model(model_id or cfg.get("model"), quant or (None if model_id else cfg.get("quant")))
     if model is None:
         raise HTTPException(status_code=404, detail="Unknown voice model.")
+    key = f"{model['id']}:{model.get('quant')}"
     with _DOWNLOADING_LOCK:
-        busy = model["id"] in _DOWNLOADING
+        busy = key in _DOWNLOADING
     if busy:
         raise HTTPException(status_code=409, detail="This model is already downloading.")
     cancel = threading.Event()
@@ -102,10 +123,10 @@ async def download_voice_model(model_id: str | None = Query(default=None)):
         # Claimed here, not before the response, so a client that never starts
         # reading can't leave the model marked as downloading.
         with _DOWNLOADING_LOCK:
-            if model["id"] in _DOWNLOADING:
+            if key in _DOWNLOADING:
                 yield _sse("error", {"status": "error", "error": "This model is already downloading."})
                 return
-            _DOWNLOADING.add(model["id"])
+            _DOWNLOADING.add(key)
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -135,15 +156,17 @@ async def download_voice_model(model_id: str | None = Query(default=None)):
                 await task
             finally:
                 with _DOWNLOADING_LOCK:
-                    _DOWNLOADING.discard(model["id"])
+                    _DOWNLOADING.discard(key)
 
     return StreamingResponse(_stream(), media_type="text/event-stream")
 
 
 @router.delete("/model")
-async def delete_voice_model(model_id: str | None = Query(default=None)):
+async def delete_voice_model(
+    model_id: str | None = Query(default=None), quant: str | None = Query(default=None)
+):
     cfg = voice_settings.load()
-    model = voice.get_model(model_id or cfg.get("model"))
+    model = voice.get_model(model_id or cfg.get("model"), quant or (None if model_id else cfg.get("quant")))
     if model is None:
         raise HTTPException(status_code=404, detail="Unknown voice model.")
 
@@ -153,7 +176,7 @@ async def delete_voice_model(model_id: str | None = Query(default=None)):
         return voice_download.delete_model(model)
 
     removed = await asyncio.to_thread(_do)
-    return {"deleted": removed, "model_id": model["id"]}
+    return {"deleted": removed, "model_id": model["id"], "quant": model.get("quant")}
 
 
 @router.post("/transcribe")
@@ -171,7 +194,7 @@ async def transcribe_voice(
         wav_bytes = await request.body()
 
     cfg = voice_settings.load()
-    model = voice.get_model(cfg.get("model")) or voice.default_model()
+    model = voice.get_model(cfg.get("model"), cfg.get("quant")) or voice.default_model(cfg.get("quant"))
     rt = voice_runtime.get_runtime(model.get("runtime", "transcribe_cpp"))
 
     if not rt.available():

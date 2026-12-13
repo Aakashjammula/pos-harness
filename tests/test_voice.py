@@ -142,8 +142,8 @@ def test_transcribe_with_fake_runtime_caps_and_recordings(monkeypatch):
     voice_runtime.set_runtime_override(fake)
     model = voice.default_model()
     payload = b"x" * 128
-    monkeypatch.setattr(voice, "get_model", lambda _id=None: {**model, "size_bytes": len(payload)})
-    monkeypatch.setattr(voice, "default_model", lambda: {**model, "size_bytes": len(payload)})
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: {**model, "size_bytes": len(payload)})
+    monkeypatch.setattr(voice, "default_model", lambda _quant=None: {**model, "size_bytes": len(payload)})
     _install_fake_model(model, payload)
 
     client = TestClient(app)
@@ -192,8 +192,8 @@ def test_gpu_unavailable_error(monkeypatch):
     voice_runtime.set_runtime_override(fake)
     model = voice.default_model()
     payload = b"y" * 64
-    monkeypatch.setattr(voice, "get_model", lambda _id=None: {**model, "size_bytes": len(payload)})
-    monkeypatch.setattr(voice, "default_model", lambda: {**model, "size_bytes": len(payload)})
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: {**model, "size_bytes": len(payload)})
+    monkeypatch.setattr(voice, "default_model", lambda _quant=None: {**model, "size_bytes": len(payload)})
     _install_fake_model(model, payload)
 
     client = TestClient(app)
@@ -312,13 +312,13 @@ def test_second_download_of_same_model_is_refused(monkeypatch):
     from pos import routes_voice
 
     model = {"id": "busy-model", "repo": "org/repo", "file": "m.gguf", "size_bytes": 1, "sha256": ""}
-    monkeypatch.setattr(voice, "get_model", lambda _id=None: model)
-    routes_voice._DOWNLOADING.add("busy-model")
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: {**model, "quant": "Q8_0"})
+    routes_voice._DOWNLOADING.add("busy-model:Q8_0")
     try:
         r = TestClient(app).post("/voice/model/download")
         assert r.status_code == 409
     finally:
-        routes_voice._DOWNLOADING.discard("busy-model")
+        routes_voice._DOWNLOADING.discard("busy-model:Q8_0")
 
 
 @pytest.mark.skipif(not os.environ.get("POS_LIVE_VOICE_TEST"), reason="Set POS_LIVE_VOICE_TEST=1 to run live STT test")
@@ -405,14 +405,37 @@ def test_model_catalog_entries_are_complete():
     import re
 
     models = voice.load_models()
-    assert models[0]["id"] == "cohere-transcribe-2.0-nano-q8"  # stays the default
+    assert models[0]["id"] == "cohere-transcribe-2.0-nano"  # stays the default
     ids = [m["id"] for m in models]
     assert len(ids) == len(set(ids))
     for m in models:
-        assert re.fullmatch(r"[0-9a-f]{64}", m["sha256"]), m["id"]
-        assert m["size_bytes"] > 0 and m["file"].endswith(".gguf"), m["id"]
         assert m["runtime"] == "transcribe_cpp" and m["repo"].startswith("handy-computer/"), m["id"]
         assert m["languages"], m["id"]
         assert set(m["roles"]) <= {"draft", "final"} and m["roles"], m["id"]
         assert m["tier"] in {"low", "mid", "high", "very_high"}, m["id"]
         assert ("draft" not in m["roles"]) or m["streaming"], m["id"]
+        quants = [v["quant"] for v in m["variants"]]
+        assert m["default_quant"] in quants and len(quants) == len(set(quants)), m["id"]
+        for v in m["variants"]:
+            assert re.fullmatch(r"[0-9a-f]{64}", v["sha256"]), (m["id"], v["quant"])
+            assert v["size_bytes"] > 0 and v["file"].endswith(".gguf"), (m["id"], v["quant"])
+
+
+def test_choosing_a_size_resolves_file_and_migrates_old_folder(tmp_path):
+    nano = voice.get_model("cohere-transcribe-2.0-nano-q8")  # former id still works
+    assert nano["id"] == "cohere-transcribe-2.0-nano" and nano["quant"] == "Q8_0"
+    small = voice.get_model("cohere-transcribe-2.0-nano", "q4_k_m")
+    assert small["quant"] == "Q4_K_M" and small["file"].endswith("Q4_K_M.gguf")
+    assert small["size_bytes"] < nano["size_bytes"]
+    assert voice.get_model("cohere-transcribe-2.0-nano", "NOPE")["quant"] == "Q8_0"
+
+    old = voice.MODELS_DIR / "cohere-transcribe-2.0-nano-q8"
+    old.mkdir(parents=True)
+    (old / nano["file"]).write_bytes(b"x")
+    assert voice_download.model_file_path(nano).read_bytes() == b"x"
+    assert not old.exists()
+
+    saved = voice_settings.save({"quant": "q5_k_m"})
+    assert saved["quant"] == "Q5_K_M"
+    listing = TestClient(app).get("/voice/models").json()
+    assert {v["quant"] for v in listing[0]["variants"]} >= {"Q4_K_M", "Q8_0"}

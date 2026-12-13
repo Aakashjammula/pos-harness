@@ -26,7 +26,19 @@ class DownloadCancelled(DownloadError):
 
 
 def model_dir(model: dict[str, Any]) -> Path:
-    return voice.MODELS_DIR / str(model["id"])
+    """One folder per model; its sizes sit side by side (file names carry the size).
+    A folder under a former id (e.g. "...-q8") is renamed on first use."""
+    path = voice.MODELS_DIR / str(model["id"])
+    if not path.exists():
+        for alias in model.get("aliases", []):
+            old = voice.MODELS_DIR / str(alias)
+            if old.is_dir():
+                try:
+                    old.rename(path)
+                except OSError:
+                    return old
+                break
+    return path
 
 
 def model_file_path(model: dict[str, Any]) -> Path:

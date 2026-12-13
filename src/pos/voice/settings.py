@@ -21,6 +21,8 @@ def defaults() -> dict[str, Any]:
     return {
         "source": None,
         "model": default_model()["id"],
+        # Model size (quantization, e.g. "Q4_K_M"); None means the model's default.
+        "quant": None,
         "device": "auto",
         "language": "en",
         "mode": "clean",
@@ -36,6 +38,9 @@ def _clean(raw: dict[str, Any]) -> dict[str, Any]:
     model = raw.get("model")
     if isinstance(model, str) and model.strip():
         base["model"] = model.strip()
+    quant = raw.get("quant")
+    if isinstance(quant, str) and quant.strip():
+        base["quant"] = quant.strip().upper()
     device = raw.get("device", base["device"])
     if device in VALID_DEVICES:
         base["device"] = device
@@ -72,6 +77,10 @@ def save(updates: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("device must be 'auto', 'cpu', or 'gpu'.")
     if "mode" in updates and updates["mode"] not in VALID_MODES:
         raise ValueError("mode must be 'clean' or 'verbatim'.")
+    if "quant" in updates and updates["quant"] is not None and (
+        not isinstance(updates["quant"], str) or not updates["quant"].strip()
+    ):
+        raise ValueError("quant must be a size name such as 'Q8_0', or null.")
     if "keep_recordings" in updates and not isinstance(updates["keep_recordings"], bool):
         raise ValueError("keep_recordings must be a boolean.")
     if "language" in updates and (not isinstance(updates["language"], str) or not updates["language"].strip()):
