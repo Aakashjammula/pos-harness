@@ -1,0 +1,29 @@
+[
+  {
+    "id": "cohere-transcribe-2.0-nano-q8",
+    "label": "Cohere Transcribe 2 Nano (Q8_0)",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    "file": "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    "size_bytes": 527797280,
+    "vram_estimate_bytes": 750000000,
+    "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "it",
+      "es",
+      "pt",
+      "el",
+      "nl",
+      "pl",
+      "zh",
+      "ja",
+      "ko",
+      "vi",
+      "ar"
+    ],
+    "license": "Apache-2.0"
+  }
+]

@@ -1,0 +1,255 @@
+import { API_URL } from "./config";
+
+export type VoiceSource = "local" | "browser" | null;
+export type VoiceDevicePref = "auto" | "cpu" | "gpu";
+export type VoiceMode = "clean" | "verbatim";
+
+export interface VoiceSettings {
+  source: VoiceSource;
+  model: string;
+  device: VoiceDevicePref;
+  language: string;
+  mode: VoiceMode;
+  keep_recordings: boolean;
+}
+
+export interface VoiceDevice {
+  id: string;
+  name: string;
+  type: "cpu" | "gpu";
+  backend: string;
+}
+
+export interface VoiceModelInfo {
+  id: string;
+  label: string;
+  runtime: string;
+  repo: string;
+  file: string;
+  size_bytes: number;
+  vram_estimate_bytes?: number;
+  sha256: string;
+  languages: string[];
+  license: string;
+  installed: boolean;
+  path: string;
+}
+
+export interface VoiceRecordingsStats {
+  folder: string;
+  count: number;
+  size_bytes: number;
+}
+
+export interface VoiceStatus {
+  extra_installed: boolean;
+  install_commands: {
+    uv: string;
+    uv_tool: string;
+    pip: string;
+  };
+  devices: VoiceDevice[];
+  model: VoiceModelInfo;
+  recordings: VoiceRecordingsStats;
+}
+
+export interface DownloadProgress {
+  status: "downloading" | "verifying" | "done" | "error";
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  percent?: number;
+  path?: string;
+  error?: string;
+}
+
+export interface TranscribeResult {
+  text: string;
+  seconds: number;
+  duration_seconds: number;
+  device: string;
+}
+
+export const LANGUAGE_LABELS: Record<string, string> = {
+  en: "English",
+  fr: "French",
+  de: "German",
+  it: "Italian",
+  es: "Spanish",
+  pt: "Portuguese",
+  el: "Greek",
+  nl: "Dutch",
+  pl: "Polish",
+  zh: "Chinese",
+  ja: "Japanese",
+  ko: "Korean",
+  vi: "Vietnamese",
+  ar: "Arabic",
+  auto: "Auto-detect",
+};
+
+export function hasBrowserSpeechRecognition(): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as Record<string, unknown>;
+  return Boolean(w.SpeechRecognition || w.webkitSpeechRecognition);
+}
+
+export async function fetchVoiceSettings(): Promise<VoiceSettings> {
+  const res = await fetch(`${API_URL}/voice/settings`);
+  if (!res.ok) throw new Error(`Failed to load voice settings (${res.status})`);
+  return res.json();
+}
+
+export async function saveVoiceSettings(patch: Partial<VoiceSettings>): Promise<VoiceSettings> {
+  const res = await fetch(`${API_URL}/voice/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to save voice settings (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchVoiceStatus(): Promise<VoiceStatus> {
+  const res = await fetch(`${API_URL}/voice/status`);
+  if (!res.ok) throw new Error(`Failed to load voice status (${res.status})`);
+  return res.json();
+}
+
+export async function downloadVoiceModel(
+  onProgress: (p: DownloadProgress) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API_URL}/voice/model/download`, { method: "POST", signal });
+  if (!res.ok || !res.body) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Download failed (${res.status})`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx: number;
+    while ((idx = buf.indexOf("\n\n")) !== -1) {
+      const frame = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      const dataLine = frame
+        .split("\n")
+        .find((l) => l.startsWith("data:"))
+        ?.slice(5)
+        .trim();
+      if (!dataLine) continue;
+      let parsed: DownloadProgress;
+      try {
+        parsed = JSON.parse(dataLine);
+      } catch {
+        continue;
+      }
+      onProgress(parsed);
+      if (parsed.status === "error") {
+        throw new Error(parsed.error || "Model download failed.");
+      }
+    }
+  }
+}
+
+export async function deleteVoiceModel(): Promise<void> {
+  const res = await fetch(`${API_URL}/voice/model`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`Failed to delete model (${res.status})`);
+}
+
+export async function deleteVoiceRecordings(): Promise<{ deleted: number; recordings: VoiceRecordingsStats }> {
+  const res = await fetch(`${API_URL}/voice/recordings`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`Failed to delete recordings (${res.status})`);
+  return res.json();
+}
+
+export async function transcribeAudio(
+  wavBlob: Blob,
+  opts?: { language?: string; mode?: VoiceMode; device?: VoiceDevicePref; test?: boolean; signal?: AbortSignal },
+): Promise<TranscribeResult> {
+  const params = new URLSearchParams();
+  if (opts?.language) params.set("language", opts.language);
+  if (opts?.mode) params.set("mode", opts.mode);
+  if (opts?.device) params.set("device", opts.device);
+  if (opts?.test) params.set("test", "1");
+  const qs = params.toString() ? `?${params.toString()}` : "";
+
+  const form = new FormData();
+  form.append("file", wavBlob, "recording.wav");
+
+  const res = await fetch(`${API_URL}/voice/transcribe${qs}`, {
+    method: "POST",
+    body: form,
+    signal: opts?.signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Transcription failed (${res.status})`);
+  }
+  return res.json();
+}
+
+/** Linearly resamples mono float32 PCM from `fromRate` to 16 kHz. */
+export function resampleTo16k(input: Float32Array, fromRate: number): Float32Array {
+  const targetRate = 16000;
+  if (fromRate === targetRate || input.length === 0) return input;
+  const ratio = fromRate / targetRate;
+  const outLen = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(i0 + 1, input.length - 1);
+    const frac = pos - i0;
+    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+  }
+  return out;
+}
+
+/** Encodes mono float32 PCM [-1, 1] as a standard 16-bit PCM WAV Blob. */
+export function encodePcm16Wav(samples: Float32Array, sampleRate = 16000): Blob {
+  const numBytes = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + numBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + numBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, "data");
+  view.setUint32(40, numBytes, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}

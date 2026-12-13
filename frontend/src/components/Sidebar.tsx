@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { searchSessions, type SessionSearchResult, type SessionSummary } from "@/lib/sessions";
 import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+import { SystemStatus } from "./SystemStatus";
 
 export type AppMode = "chat" | "code";
 
@@ -18,6 +19,7 @@ interface SidebarProps {
   onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
   onOpenFolder: () => void;
   onOpenSettings: () => void;
+  onOpenSystemSettings?: () => void;
   onOpenScheduled: () => void;
   /** Highlights the Scheduled entry while its page is open. */
   scheduledOpen?: boolean;
@@ -53,6 +55,7 @@ export function Sidebar({
   onRenameSession,
   onOpenFolder,
   onOpenSettings,
+  onOpenSystemSettings,
   onOpenScheduled,
   scheduledOpen = false,
   onOpenProjects,
@@ -560,6 +563,7 @@ export function Sidebar({
       </div>
 
       <div className="mt-auto border-t border-border px-2 pt-2">
+        <SystemStatus onOpenSystemSettings={onOpenSystemSettings ? close(onOpenSystemSettings) : undefined} />
         <button
           type="button"
           onClick={close(onOpenSettings)}

@@ -25,7 +25,7 @@ _PATH_ARGS = ("file_path", "path")
 # The one list of what holds credentials, used by the file tools (here), the
 # shell sandbox (sandbox.py) and the UI's file routes (files.py).
 # Folders that hold credentials as a whole.
-SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"})
+SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", "voice-recordings"})
 # Files whose exact name says they hold credentials.
 SECRET_FILE_NAMES = frozenset({
     ".netrc", ".pgpass", "credentials.json", ".git-credentials", ".npmrc", ".pypirc", ".dockercfg",

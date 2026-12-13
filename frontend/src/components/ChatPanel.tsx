@@ -5,8 +5,10 @@ import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
 import { SandboxPicker } from "./SandboxPicker";
 import type { SandboxLevel } from "@/lib/chatStream";
-import { ArrowDownIcon, FolderIcon, MenuIcon } from "./icons";
+import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
+import { VoiceSetup } from "./VoiceSetup";
+import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
@@ -270,6 +272,47 @@ export function ChatPanel({
   const [fileItems, setFileItems] = useState<MenuItem[]>([]);
   const [menuActive, setMenuActive] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
+  const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
+  const [voiceSetupReason, setVoiceSetupReason] = useState<string | null>(null);
+  const voice = useVoiceInput({
+    onTranscript: (spoken) => {
+      const el = textareaRef.current;
+      setTextValue((prev) => {
+        const start = el?.selectionStart ?? prev.length;
+        const end = el?.selectionEnd ?? prev.length;
+        const before = prev.slice(0, start);
+        const after = prev.slice(end);
+        const needLeadingSpace = before.length > 0 && !/\s$/.test(before);
+        const needTrailingSpace = after.length > 0 && !/^\s/.test(after);
+        const inserted = `${needLeadingSpace ? " " : ""}${spoken}${needTrailingSpace ? " " : ""}`;
+        const next = before + inserted + after;
+        const nextPos = before.length + inserted.length;
+        window.requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            textareaRef.current.focus();
+            textareaRef.current.setSelectionRange(nextPos, nextPos);
+          }
+        });
+        return next;
+      });
+    },
+    onNeedsSetup: (reason) => {
+      setVoiceSetupReason(reason ?? null);
+      setVoiceSetupOpen(true);
+    },
+  });
+
+  useEffect(() => {
+    if (voice.state !== "recording") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        voice.cancel();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [voice]);
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -916,6 +959,54 @@ export function ChatPanel({
             </div>
           )}
           {attachError && <div className="mb-2 text-[12px] text-danger">{attachError}</div>}
+          {voice.state === "recording" && voice.partialText && (
+            <div className="mb-2 rounded-lg border border-border bg-bg/70 px-3 py-1.5 text-[12.5px] italic text-text-muted">
+              {voice.partialText}
+            </div>
+          )}
+          {voice.error && (
+            <div
+              role="alert"
+              className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-tint px-3 py-2 text-[12px] text-danger"
+            >
+              <span>{voice.error}</span>
+              <div className="flex items-center gap-2">
+                {voice.failedClip && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void voice.retry()}
+                      className="rounded-md border border-danger/40 bg-bg px-2 py-0.5 text-[11.5px] font-medium text-text hover:border-text"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clip = voice.failedClip;
+                        if (clip) {
+                          const file = new File([clip], `voice-${Date.now()}.wav`, { type: "audio/wav" });
+                          addFiles([file]);
+                        }
+                        voice.dismissError();
+                      }}
+                      className="rounded-md border border-border bg-bg px-2 py-0.5 text-[11.5px] text-text-muted hover:text-text"
+                    >
+                      Attach clip
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={voice.dismissError}
+                  aria-label="Dismiss voice error"
+                  className="text-danger/80 hover:text-danger"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
           {visionOffer && (
             <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-[12.5px] text-text-muted">
               <span>
@@ -1088,6 +1179,55 @@ export function ChatPanel({
                 costKnown={chatCostKnown}
                 compactionUsd={chatCompactionUsd}
               />
+              {voice.state === "recording" ? (
+                <div className="ml-1 flex items-center gap-1.5 rounded-full border border-danger/40 bg-danger-tint px-2 py-0.5">
+                  <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
+                    {[0.35, 0.7, 1, 0.6].map((w, i) => (
+                      <span
+                        key={i}
+                        className="w-[2px] rounded-full bg-danger transition-all duration-75"
+                        style={{ height: `${Math.max(3, Math.round(Math.min(1, voice.level * w + 0.15) * 12))}px` }}
+                      />
+                    ))}
+                  </span>
+                  <span className="font-mono text-[11px] text-danger">
+                    {Math.floor(voice.elapsedSec / 60)}:{String(voice.elapsedSec % 60).padStart(2, "0")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={voice.cancel}
+                    aria-label="Cancel recording (Esc)"
+                    title="Cancel (Esc)"
+                    className="rounded-full px-1 text-[11px] text-text-muted hover:text-text"
+                  >
+                    ✕
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void voice.stop()}
+                    aria-label="Stop recording"
+                    title="Stop recording"
+                    className="flex h-5 w-5 items-center justify-center rounded-full bg-danger text-white"
+                  >
+                    <span className="block h-2 w-2 rounded-[1px] bg-white" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void voice.start()}
+                  disabled={locked || voice.state === "transcribing"}
+                  aria-label={voice.state === "transcribing" ? "Transcribing voice" : "Voice input"}
+                  title={voice.state === "transcribing" ? "Transcribing…" : "Voice input"}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-border hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {voice.state === "transcribing" ? (
+                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-text-muted border-t-transparent" />
+                  ) : (
+                    <MicIcon className="h-4 w-4" />
+                  )}
+                </button>
+              )}
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where
                   Send was a moment ago can't cut the reply short. */}
@@ -1117,6 +1257,16 @@ export function ChatPanel({
           </div>
         </div>
       </div>
+      {voiceSetupOpen && (
+        <VoiceSetup
+          variant="modal"
+          reason={voiceSetupReason}
+          onClose={() => {
+            setVoiceSetupOpen(false);
+            setVoiceSetupReason(null);
+          }}
+        />
+      )}
     </div>
   );
 }
