@@ -11,6 +11,7 @@ import { VoiceSetup } from "./VoiceSetup";
 import { VoiceModeButton } from "./VoiceModeButton";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { playChime, spokenPart, useVoiceSession, type VoiceState } from "@/lib/voiceSession";
+import { fetchVoiceSettings } from "@/lib/voice";
 import { speakText } from "@/lib/tts";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
@@ -29,6 +30,7 @@ interface ChatPanelProps {
     attachments?: TurnAttachment[],
     threadIdOverride?: string,
     voice?: boolean,
+    voiceTiming?: { speech_end_to_send_ms?: number },
   ) => void;
   /** Current thread ID (used to group uploaded files in data/uploads/<thread_id>/). */
   threadId?: string | null;
@@ -348,6 +350,8 @@ export function ChatPanel({
   // Hands-free voice mode session.
   const [queuedVoice, setQueuedVoice] = useState<string | null>(null);
   const [speakReplies, setSpeakReplies] = useState(true);
+  const [voiceLatencyMs, setVoiceLatencyMs] = useState<number | null>(null);
+  const lastTurnSentAtRef = useRef<number | null>(null);
   const activeSpeechRef = useRef<{ stop: () => void } | null>(null);
   const replyingRef = useRef(replying);
   replyingRef.current = replying;
@@ -368,11 +372,13 @@ export function ChatPanel({
     onTurn: (text) => {
       const cleaned = text.trim();
       if (!cleaned) return;
+      const now = performance.now();
       if (replyingRef.current) {
         setQueuedVoice(cleaned);
         return;
       }
-      onSendText(cleaned, undefined, undefined, undefined, undefined, true);
+      lastTurnSentAtRef.current = now;
+      onSendText(cleaned, undefined, undefined, undefined, undefined, true, { speech_end_to_send_ms: 0 });
       setLevelChanged(false);
     },
     onBargeIn: () => {
@@ -399,6 +405,12 @@ export function ChatPanel({
     stopSpeaking();
     voiceMode.setSpeaking(true, clean);
     activeSpeechRef.current = speakText(clean, {
+      onStart: () => {
+        if (lastTurnSentAtRef.current !== null) {
+          setVoiceLatencyMs(Math.round(performance.now() - lastTurnSentAtRef.current));
+          lastTurnSentAtRef.current = null;
+        }
+      },
       onEnd: () => {
         activeSpeechRef.current = null;
         voiceMode.setSpeaking(false, "");
@@ -1147,6 +1159,11 @@ export function ChatPanel({
                 )}
               </div>
               <div className="flex items-center gap-2">
+                {voiceLatencyMs !== null && (
+                  <span className="font-mono text-[10.5px] text-text-faint" title="Last turn to first audio">
+                    {(voiceLatencyMs / 1000).toFixed(1)}s
+                  </span>
+                )}
                 {pendingApproval && !replying && (
                   <span className="text-[11px] font-medium text-accent">
                     Needs your approval: {pendingApproval.tool}. Say yes or no.
@@ -1470,7 +1487,17 @@ export function ChatPanel({
                   if (voiceMode.active) {
                     voiceMode.stop("user");
                   } else {
-                    void voiceMode.start();
+                    void fetchVoiceSettings()
+                      .then((cfg) => {
+                        setSpeakReplies(cfg.speak_replies ?? true);
+                        return voiceMode.start({
+                          model: cfg.live_model ?? undefined,
+                          quant: cfg.live_quant ?? undefined,
+                          wait: cfg.turn_wait,
+                          idleMinutes: cfg.idle_minutes,
+                        });
+                      })
+                      .catch(() => voiceMode.start());
                   }
                 }}
               />

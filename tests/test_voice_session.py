@@ -58,11 +58,15 @@ def _make_fake_listener_factory(probs: list[float], texts: list[str], *, turn_pr
         stt = BatchStt(FakeRuntime(texts), model_path=None, device="cpu", language="en", mode="clean")  # type: ignore[arg-type]
         listener = Listener(seg, policy, stt, emit)
         if tracker is not None:
+            import threading
+
+            tracker["closed_ev"] = threading.Event()
             orig_close = listener.close
 
             def _wrapped_close():
-                tracker["closed"] = True
                 orig_close()
+                tracker["closed"] = True
+                tracker["closed_ev"].set()
 
             listener.close = _wrapped_close  # type: ignore[method-assign]
             tracker["stt"] = stt
@@ -206,5 +210,6 @@ def test_bad_frame_and_disconnect(monkeypatch: pytest.MonkeyPatch):
         err = ws.receive_json()
         assert err["type"] == "error"
         assert err.get("message")
+    assert tracker["closed_ev"].wait(timeout=2.0) is True
     assert tracker["closed"] is True
     assert tracker["stt"]._worker.is_alive() is False

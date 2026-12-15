@@ -3,6 +3,7 @@ import { API_URL } from "./config";
 export type VoiceSource = "local" | "browser" | null;
 export type VoiceDevicePref = "auto" | "cpu" | "gpu";
 export type VoiceMode = "clean" | "verbatim";
+export type VoiceTurnWait = "fast" | "normal" | "patient";
 
 export interface VoiceSettings {
   source: VoiceSource;
@@ -13,6 +14,29 @@ export interface VoiceSettings {
   language: string;
   mode: VoiceMode;
   keep_recordings: boolean;
+  /** Hands-free voice mode settings. */
+  live_model?: string | null;
+  live_quant?: string | null;
+  speak_replies?: boolean;
+  turn_wait?: VoiceTurnWait;
+  idle_minutes?: number;
+  fast_answers?: boolean;
+}
+
+export interface VoiceLiveAsset {
+  id: string;
+  name: string;
+  repo: string;
+  file: string;
+  size: number;
+  sha256: string;
+  license: string;
+}
+
+export interface VoiceLiveStatus {
+  models: VoiceLiveAsset[];
+  installed: Record<string, boolean>;
+  ready: boolean;
 }
 
 export interface VoiceDevice {
@@ -150,6 +174,26 @@ export async function fetchVoiceSettings(): Promise<VoiceSettings> {
   const res = await fetch(`${API_URL}/voice/settings`);
   if (!res.ok) throw new Error(`Failed to load voice settings (${res.status})`);
   return res.json();
+}
+
+export async function fetchVoiceLiveStatus(): Promise<VoiceLiveStatus> {
+  const res = await fetch(`${API_URL}/voice/live/status`);
+  if (!res.ok) throw new Error(`Failed to load listening model status (${res.status})`);
+  return res.json();
+}
+
+export async function downloadVoiceLiveAsset(
+  id: string,
+  onProgress: (p: DownloadProgress) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${API_URL}/voice/live/download`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id }),
+    signal,
+  });
+  await readDownloadStream(res, onProgress);
 }
 
 export async function saveVoiceSettings(patch: Partial<VoiceSettings>): Promise<VoiceSettings> {

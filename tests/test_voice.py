@@ -826,3 +826,47 @@ def test_voice_runtime_survives_a_plain_uv_sync():
     data = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
     assert any(d.startswith("transcribe-cpp") for d in data["dependency-groups"]["voice"])
     assert "voice" in data["tool"]["uv"]["default-groups"]
+
+
+def test_voice_mode_settings_defaults_and_validation():
+    client = TestClient(app)
+    r = client.get("/voice/settings")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["live_model"] is None
+    assert d["live_quant"] is None
+    assert d["speak_replies"] is True
+    assert d["turn_wait"] == "normal"
+    assert d["idle_minutes"] == 5
+    assert d["fast_answers"] is True
+
+    # Valid updates round-trip cleanly.
+    r2 = client.put(
+        "/voice/settings",
+        json={
+            "live_model": "moonshine-streaming-tiny",
+            "live_quant": "Q8_0",
+            "speak_replies": False,
+            "turn_wait": "fast",
+            "idle_minutes": 15,
+            "fast_answers": False,
+        },
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["live_model"] == "moonshine-streaming-tiny"
+    assert d2["live_quant"] == "Q8_0"
+    assert d2["speak_replies"] is False
+    assert d2["turn_wait"] == "fast"
+    assert d2["idle_minutes"] == 15
+    assert d2["fast_answers"] is False
+
+    # Bad turn_wait falls back to default "normal"; idle_minutes clamped to [1, 60].
+    r3 = client.put("/voice/settings", json={"turn_wait": "instant", "idle_minutes": 0})
+    assert r3.status_code == 200
+    assert r3.json()["turn_wait"] == "normal"
+    assert r3.json()["idle_minutes"] == 1
+
+    r4 = client.put("/voice/settings", json={"idle_minutes": 999})
+    assert r4.status_code == 200
+    assert r4.json()["idle_minutes"] == 60

@@ -15,6 +15,7 @@ SETTINGS_PATH = Path.home() / ".config" / "pos" / "voice.json"
 VALID_SOURCES = {None, "local", "browser"}
 VALID_DEVICES = {"auto", "cpu", "gpu"}
 VALID_MODES = {"clean", "verbatim"}
+VALID_TURN_WAITS = {"fast", "normal", "patient"}
 
 
 def defaults() -> dict[str, Any]:
@@ -27,6 +28,13 @@ def defaults() -> dict[str, Any]:
         "language": "en",
         "mode": "clean",
         "keep_recordings": False,
+        # Hands-free voice mode settings:
+        "live_model": None,
+        "live_quant": None,
+        "speak_replies": True,
+        "turn_wait": "normal",
+        "idle_minutes": 5,
+        "fast_answers": True,
     }
 
 
@@ -53,6 +61,30 @@ def _clean(raw: dict[str, Any]) -> dict[str, Any]:
     keep = raw.get("keep_recordings", base["keep_recordings"])
     if isinstance(keep, bool):
         base["keep_recordings"] = keep
+    live_model = raw.get("live_model")
+    if isinstance(live_model, str) and live_model.strip():
+        base["live_model"] = live_model.strip()
+    elif live_model is None:
+        base["live_model"] = None
+    live_quant = raw.get("live_quant")
+    if isinstance(live_quant, str) and live_quant.strip():
+        base["live_quant"] = live_quant.strip().upper()
+    elif live_quant is None:
+        base["live_quant"] = None
+    speak_replies = raw.get("speak_replies", base["speak_replies"])
+    if isinstance(speak_replies, bool):
+        base["speak_replies"] = speak_replies
+    turn_wait = raw.get("turn_wait", base["turn_wait"])
+    if turn_wait in VALID_TURN_WAITS:
+        base["turn_wait"] = turn_wait
+    else:
+        base["turn_wait"] = "normal"
+    idle = raw.get("idle_minutes", base["idle_minutes"])
+    if isinstance(idle, (int, float)) and not isinstance(idle, bool):
+        base["idle_minutes"] = max(1, min(60, int(idle)))
+    fast_answers = raw.get("fast_answers", base["fast_answers"])
+    if isinstance(fast_answers, bool):
+        base["fast_answers"] = fast_answers
     return base
 
 
@@ -85,6 +117,14 @@ def save(updates: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("keep_recordings must be a boolean.")
     if "language" in updates and (not isinstance(updates["language"], str) or not updates["language"].strip()):
         raise ValueError("language must be a non-empty string.")
+    if "speak_replies" in updates and not isinstance(updates["speak_replies"], bool):
+        raise ValueError("speak_replies must be a boolean.")
+    if "fast_answers" in updates and not isinstance(updates["fast_answers"], bool):
+        raise ValueError("fast_answers must be a boolean.")
+    if "idle_minutes" in updates and (
+        not isinstance(updates["idle_minutes"], (int, float)) or isinstance(updates["idle_minutes"], bool)
+    ):
+        raise ValueError("idle_minutes must be a number between 1 and 60.")
 
     current = load()
     merged = _clean({**current, **updates})

@@ -195,6 +195,8 @@ class ChatBody(BaseModel):
     project_id: str | None = None
     # True when this turn came from hands-free voice mode.
     voice: bool = False
+    # Optional client-measured voice mode timings (e.g. speech_end_to_send_ms).
+    voice_timing: dict[str, Any] | None = None
 
 
 class StopBody(BaseModel):
@@ -1267,6 +1269,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             first = out.get("first_token_at")
             payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
             payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
+            if body.voice_timing and isinstance(body.voice_timing.get("speech_end_to_send_ms"), (int, float)):
+                payload["usage"]["voice_turn_ms"] = round(float(body.voice_timing["speech_end_to_send_ms"]))
             payload["usage"]["snapshot"] = snapshot
             if rejected:
                 payload["usage"]["rejected_approval"] = True

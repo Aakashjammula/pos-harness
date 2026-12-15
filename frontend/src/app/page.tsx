@@ -410,6 +410,7 @@ export default function Home() {
       attachments?: TurnAttachment[],
       threadIdOverride?: string,
       voice?: boolean,
+      voiceTiming?: { speech_end_to_send_ms?: number },
     ) => {
       const trimmed = text.trim();
       if (/^\/(clear|new)$/i.test(trimmed) && !images?.length && !attachments?.length) {
@@ -468,6 +469,7 @@ export default function Home() {
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
         voice,
+        voiceTiming,
       });
     },
     [session, handleNewChat, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]

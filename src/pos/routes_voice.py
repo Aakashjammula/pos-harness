@@ -43,6 +43,12 @@ class VoiceSettingsPayload(BaseModel):
     language: str | None = None
     mode: str | None = None
     keep_recordings: bool | None = None
+    live_model: str | None = None
+    live_quant: str | None = None
+    speak_replies: bool | None = None
+    turn_wait: str | None = None
+    idle_minutes: int | None = None
+    fast_answers: bool | None = None
 
 
 class LiveDownloadPayload(BaseModel):

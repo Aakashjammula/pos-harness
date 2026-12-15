@@ -41,6 +41,8 @@ interface SendOptions {
   projectId?: string | null;
   /** True when this turn came from hands-free voice mode. */
   voice?: boolean;
+  /** Optional client-measured voice turn timings. */
+  voiceTiming?: { speech_end_to_send_ms?: number };
 }
 
 /**
@@ -193,6 +195,7 @@ export function useChatSession() {
           ...(options.restricted ? { restricted: true } : {}),
           ...(options.projectId ? { project_id: options.projectId } : {}),
           ...(options.voice ? { voice: true } : {}),
+          ...(options.voiceTiming ? { voice_timing: options.voiceTiming } : {}),
           ...(images.length ? { images } : {}),
           ...(attachments.length ? { attachments } : {}),
           permission_mode: options.permissionMode ?? "manual",

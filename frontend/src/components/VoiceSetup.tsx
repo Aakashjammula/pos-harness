@@ -6,6 +6,9 @@ import { Dropdown } from "./Dropdown";
 import { VoiceModelPicker } from "./VoiceModelPicker";
 import {
   deleteVoiceRecordings,
+  downloadVoiceLiveAsset,
+  fetchVoiceLiveStatus,
+  fetchVoiceModels,
   fetchVoiceSettings,
   fetchVoiceStatus,
   formatBytes,
@@ -14,14 +17,18 @@ import {
   isBluetoothMic,
   listMicrophones,
   setMicDeviceId,
+  type CatalogModel,
+  type DownloadProgress,
   type MicInfo,
   LANGUAGE_LABELS,
   saveVoiceSettings,
   type VoiceDevicePref,
+  type VoiceLiveStatus,
   type VoiceMode,
   type VoiceSettings,
   type VoiceSource,
   type VoiceStatus,
+  type VoiceTurnWait,
 } from "@/lib/voice";
 
 interface VoiceSetupProps {
@@ -40,6 +47,11 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [deletingRecs, setDeletingRecs] = useState(false);
   const [testOutput, setTestOutput] = useState<{ text: string; meta: string } | null>(null);
+  const [liveStatus, setLiveStatus] = useState<VoiceLiveStatus | null>(null);
+  const [catalogModels, setCatalogModels] = useState<CatalogModel[]>([]);
+  const [liveDownloading, setLiveDownloading] = useState<string | null>(null);
+  const [liveProgress, setLiveProgress] = useState<DownloadProgress | null>(null);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const sysUsage = useSystemUsage(2500);
   const browserSupported = hasBrowserSpeechRecognition();
@@ -59,11 +71,18 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
 
   useEffect(() => {
     let live = true;
-    Promise.all([fetchVoiceSettings(), fetchVoiceStatus()])
-      .then(([cfg, st]) => {
+    Promise.all([
+      fetchVoiceSettings(),
+      fetchVoiceStatus(),
+      fetchVoiceLiveStatus().catch(() => null),
+      fetchVoiceModels().catch(() => [] as CatalogModel[]),
+    ])
+      .then(([cfg, st, liveSt, cat]) => {
         if (!live) return;
         setSettings(cfg);
         setStatus(st);
+        if (liveSt) setLiveStatus(liveSt);
+        setCatalogModels(cat);
         setErr(null);
       })
       .catch((e) => {
@@ -77,6 +96,26 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
       live = false;
     };
   }, []);
+
+  async function handleInstallLiveModels() {
+    if (!liveStatus || liveDownloading) return;
+    setLiveError(null);
+    const missing = liveStatus.models.filter((m) => !liveStatus.installed[m.id]);
+    try {
+      for (const m of missing) {
+        setLiveDownloading(m.name);
+        setLiveProgress({ status: "downloading", percent: 0 });
+        await downloadVoiceLiveAsset(m.id, (p) => setLiveProgress(p));
+      }
+      const next = await fetchVoiceLiveStatus();
+      setLiveStatus(next);
+    } catch (e) {
+      setLiveError(e instanceof Error ? e.message : "Download failed.");
+    } finally {
+      setLiveDownloading(null);
+      setLiveProgress(null);
+    }
+  }
 
   const update = useCallback(async (patch: Partial<VoiceSettings>) => {
     setErr(null);
@@ -449,6 +488,177 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {variant === "settings" && (
+            <div className="space-y-4 border-t border-border pt-5">
+              <div>
+                <h3 className="m-0 text-[14px] font-semibold text-text">Voice mode</h3>
+                <p className="m-0 mt-0.5 text-[12px] text-text-faint">
+                  Hands-free conversation in a chat: pos listens, detects when you finish speaking, and replies on screen
+                  or out loud.
+                </p>
+              </div>
+
+              {/* Listening models (~10 MB) */}
+              <div className="rounded-xl border border-border bg-surface-sunken/50 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2 text-[13px] font-medium text-text">
+                      <span>Listening models</span>
+                      {liveStatus?.ready ? (
+                        <Badge tone="ok">Installed</Badge>
+                      ) : (
+                        <Badge tone="info">~10 MB</Badge>
+                      )}
+                    </div>
+                    <p className="m-0 mt-0.5 text-[11.5px] text-text-faint">
+                      {liveStatus
+                        ? liveStatus.models
+                            .map((m) => `${m.name} (${formatBytes(m.size)}, ${m.license})`)
+                            .join(" · ")
+                        : "Silero VAD (MIT) · Smart Turn v3 (BSD-2-Clause)"}
+                    </p>
+                  </div>
+                  {!liveStatus?.ready && (
+                    <button
+                      type="button"
+                      disabled={Boolean(liveDownloading)}
+                      onClick={() => void handleInstallLiveModels()}
+                      className="rounded-lg bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+                    >
+                      {liveDownloading
+                        ? `Downloading ${liveDownloading}${liveProgress?.percent ? ` (${Math.round(liveProgress.percent)}%)` : "…"}`
+                        : "Install listening models"}
+                    </button>
+                  )}
+                </div>
+                {liveError && <div className="mt-2 text-[12px] text-danger">{liveError}</div>}
+              </div>
+
+              {/* Voice mode STT model picker */}
+              {catalogModels.length > 0 && (
+                <div>
+                  <div className="text-[13px] font-medium text-text">Speech-to-text model</div>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-text-faint">
+                    Streaming models show live words as you talk; standard models transcribe each piece at pauses.
+                  </p>
+                  <div className="mt-2">
+                    <select
+                      aria-label="Voice mode speech-to-text model"
+                      value={settings.live_model ?? ""}
+                      onChange={(e) =>
+                        void update({ live_model: e.target.value || null, live_quant: null })
+                      }
+                      className="w-full rounded-lg border border-border bg-bg px-3 py-1.5 text-[12.5px] text-text"
+                    >
+                      <option value="">Same as voice input ({settings.model})</option>
+                      {catalogModels.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label} — {m.streaming ? "live words" : "per pause"}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Speak replies toggle */}
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-text">Speak replies</div>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-text-faint">
+                    Read the first paragraph of each reply aloud. Off: answer on screen with a soft chime.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.speak_replies ?? true}
+                  aria-label="Speak replies"
+                  onClick={() => void update({ speak_replies: !(settings.speak_replies ?? true) })}
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                    (settings.speak_replies ?? true) ? "bg-accent" : "border border-border bg-surface-sunken"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${
+                      (settings.speak_replies ?? true) ? "left-[18px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Fast answers toggle */}
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-text">Fast answers (low reasoning)</div>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-text-faint">
+                    Use the model&apos;s lowest reasoning effort on voice turns for quicker spoken replies.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.fast_answers ?? true}
+                  aria-label="Fast answers"
+                  onClick={() => void update({ fast_answers: !(settings.fast_answers ?? true) })}
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                    (settings.fast_answers ?? true) ? "bg-accent" : "border border-border bg-surface-sunken"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${
+                      (settings.fast_answers ?? true) ? "left-[18px]" : "left-0.5"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* End-of-turn wait */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium text-text">End-of-turn wait</div>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-text-faint">
+                    How long to wait on a mid-sentence pause before sending anyway.
+                  </p>
+                </div>
+                <Segmented
+                  value={settings.turn_wait ?? "normal"}
+                  options={[
+                    { value: "fast", label: "Fast (1.2 s)" },
+                    { value: "normal", label: "Normal (2.5 s)" },
+                    { value: "patient", label: "Patient (4.0 s)" },
+                  ]}
+                  onChange={(v) => void update({ turn_wait: v as VoiceTurnWait })}
+                />
+              </div>
+
+              {/* Idle timeout */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium text-text">Idle stop</div>
+                  <p className="m-0 mt-0.5 text-[11.5px] text-text-faint">
+                    End voice mode automatically after this many quiet minutes (1–60).
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    aria-label="Idle stop minutes"
+                    value={settings.idle_minutes ?? 5}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (Number.isFinite(n)) void update({ idle_minutes: Math.max(1, Math.min(60, Math.round(n))) });
+                    }}
+                    className="w-16 rounded-lg border border-border bg-bg px-2 py-1 text-right text-[12.5px] text-text"
+                  />
+                  <span className="text-[12px] text-text-faint">min</span>
+                </div>
+              </div>
             </div>
           )}
         </>
