@@ -409,6 +409,7 @@ export default function Home() {
       modelOverride?: string,
       attachments?: TurnAttachment[],
       threadIdOverride?: string,
+      voice?: boolean,
     ) => {
       const trimmed = text.trim();
       if (/^\/(clear|new)$/i.test(trimmed) && !images?.length && !attachments?.length) {
@@ -466,6 +467,7 @@ export default function Home() {
         sandboxLevel: isRestricted ? "strict" : chatSandbox,
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
+        voice,
       });
     },
     [session, handleNewChat, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]

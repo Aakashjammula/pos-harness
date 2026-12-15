@@ -79,6 +79,8 @@ export interface ChatRequest {
   restricted?: boolean;
   /** Optional Chat Mode project id. */
   project_id?: string | null;
+  /** True when this turn came from hands-free voice mode. */
+  voice?: boolean;
 }
 
 /** The sandbox levels a chat can pick. `off` is only ever set in pos's .env. */

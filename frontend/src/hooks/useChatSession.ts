@@ -39,6 +39,8 @@ interface SendOptions {
   restricted?: boolean;
   /** Optional Chat Mode project id. */
   projectId?: string | null;
+  /** True when this turn came from hands-free voice mode. */
+  voice?: boolean;
 }
 
 /**
@@ -190,6 +192,7 @@ export function useChatSession() {
           ...(options.chatMode ? { chat_mode: true } : {}),
           ...(options.restricted ? { restricted: true } : {}),
           ...(options.projectId ? { project_id: options.projectId } : {}),
+          ...(options.voice ? { voice: true } : {}),
           ...(images.length ? { images } : {}),
           ...(attachments.length ? { attachments } : {}),
           permission_mode: options.permissionMode ?? "manual",

@@ -8,7 +8,9 @@ import type { SandboxLevel } from "@/lib/chatStream";
 import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { VoiceSetup } from "./VoiceSetup";
+import { VoiceModeButton } from "./VoiceModeButton";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { playChime, useVoiceSession, type VoiceState } from "@/lib/voiceSession";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
@@ -26,6 +28,7 @@ interface ChatPanelProps {
     modelOverride?: string,
     attachments?: TurnAttachment[],
     threadIdOverride?: string,
+    voice?: boolean,
   ) => void;
   /** Current thread ID (used to group uploaded files in data/uploads/<thread_id>/). */
   threadId?: string | null;
@@ -336,6 +339,60 @@ export function ChatPanel({
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [voiceActive, cancelVoice]);
+  // Hands-free voice mode session.
+  const [queuedVoice, setQueuedVoice] = useState<string | null>(null);
+  const replyingRef = useRef(replying);
+  replyingRef.current = replying;
+
+  const voiceMode = useVoiceSession(threadId, {
+    replying,
+    activity,
+    onTurn: (text) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      if (replyingRef.current) {
+        setQueuedVoice(cleaned);
+        return;
+      }
+      onSendText(cleaned, undefined, undefined, undefined, undefined, true);
+      setLevelChanged(false);
+    },
+    onCommand: (name) => {
+      if (name === "stop") {
+        onStop();
+      }
+    },
+  });
+
+  // Flush queued voice turn as soon as the current reply finishes.
+  useEffect(() => {
+    if (replying || queuedVoice === null) return;
+    onSendText(queuedVoice, undefined, undefined, undefined, undefined, true);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- flush queue on reply end
+    setQueuedVoice(null);
+    setLevelChanged(false);
+  }, [replying, queuedVoice, onSendText]);
+
+  // Play a soft chime when a reply finishes in text-replies voice mode.
+  const prevReplyingForChimeRef = useRef(replying);
+  useEffect(() => {
+    const wasReplying = prevReplyingForChimeRef.current;
+    prevReplyingForChimeRef.current = replying;
+    if (wasReplying && !replying && voiceMode.active) {
+      playChime();
+    }
+  }, [replying, voiceMode.active]);
+
+  const VOICE_STATE_LABELS: Record<VoiceState, string> = {
+    off: "",
+    starting: "Starting…",
+    listening: "Listening",
+    hearing: "Hearing…",
+    thinking: "Thinking",
+    working: "Working",
+    speaking: "Speaking",
+  };
+
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -982,6 +1039,59 @@ export function ChatPanel({
             </div>
           )}
           {attachError && <div className="mb-2 text-[12px] text-danger">{attachError}</div>}
+          {voiceMode.active && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-bg/80 px-3 py-1.5 text-[12px]">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
+                  {[0.4, 0.8, 1, 0.6].map((w, i) => {
+                    const norm = Math.max(0, Math.min(1, (voiceMode.levelDb + 50) / 45));
+                    return (
+                      <span
+                        key={i}
+                        className="w-[2px] rounded-full bg-accent transition-all duration-75"
+                        style={{ height: `${Math.max(3, Math.round(Math.min(1, norm * w + 0.15) * 12))}px` }}
+                      />
+                    );
+                  })}
+                </span>
+                <span className="font-medium text-text">
+                  {VOICE_STATE_LABELS[voiceMode.state]}
+                  {voiceMode.state === "working" && activity ? ` (${activity})` : ""}
+                </span>
+                {voiceMode.liveText && (
+                  <span className="truncate italic text-text-muted">{voiceMode.liveText}</span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {queuedVoice && (
+                  <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[11px] text-text-muted">
+                    will send next: “{queuedVoice.length > 40 ? `${queuedVoice.slice(0, 40)}…` : queuedVoice}”
+                  </span>
+                )}
+                {voiceMode.clipping && (
+                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                    Your mic is very loud; lower input volume.
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+          {voiceMode.error && (
+            <div
+              role="alert"
+              className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-tint px-3 py-2 text-[12px] text-danger"
+            >
+              <span>{voiceMode.error}</span>
+              <button
+                type="button"
+                onClick={voiceMode.dismissError}
+                aria-label="Dismiss voice mode error"
+                className="text-danger/80 hover:text-danger"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           {voice.state === "recording" && voice.partialText && (
             <div className="mb-2 rounded-lg border border-border bg-bg/70 px-3 py-1.5 text-[12.5px] italic text-text-muted">
               {voice.partialText}
@@ -1251,6 +1361,17 @@ export function ChatPanel({
                   )}
                 </button>
               )}
+              <VoiceModeButton
+                state={voiceMode.state}
+                disabled={locked || voice.state === "recording" || voice.state === "transcribing"}
+                onToggle={() => {
+                  if (voiceMode.active) {
+                    voiceMode.stop("user");
+                  } else {
+                    void voiceMode.start();
+                  }
+                }}
+              />
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where
                   Send was a moment ago can't cut the reply short. */}
