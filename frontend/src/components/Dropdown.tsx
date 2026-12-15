@@ -10,6 +10,7 @@ interface DropdownProps {
   labels?: Record<string, string>; // shown instead of the raw option, e.g. "👁 gemma"
   hints?: Record<string, string>; // a second, fainter line under an option in the open menu
   chevron?: boolean; // show ▾ on the trigger, so it reads as a menu
+  align?: "left" | "right"; // which edge of the trigger the menu lines up with (default: right)
 }
 
 /**
@@ -28,6 +29,7 @@ export function Dropdown({
   labels,
   hints,
   chevron = false,
+  align = "right",
 }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -53,7 +55,7 @@ export function Dropdown({
       {open && (
         <div
           role="listbox"
-          className={`absolute right-0 z-10 max-h-72 ${hints ? "min-w-[240px]" : "min-w-[150px]"} overflow-y-auto rounded-lg border border-border bg-bg py-1 shadow-[var(--shadow)] ${
+          className={`absolute ${align === "left" ? "left-0" : "right-0"} z-10 max-h-72 ${hints ? "w-[280px]" : "min-w-[150px]"} overflow-y-auto rounded-lg border border-border bg-bg py-1 shadow-[var(--shadow)] ${
             placement === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"
           }`}
         >
@@ -72,7 +74,9 @@ export function Dropdown({
               }`}
             >
               {labels?.[opt] ?? opt}
-              {hints?.[opt] && <span className="block text-[11px] font-normal text-text-faint">{hints[opt]}</span>}
+              {hints?.[opt] && (
+                <span className="block truncate text-[11px] font-normal text-text-faint">{hints[opt]}</span>
+              )}
             </button>
           ))}
         </div>

@@ -4,8 +4,6 @@ import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { formatGiB, shortGpuName } from "@/lib/system";
 import { Dropdown } from "./Dropdown";
 import { VoiceModelPicker } from "./VoiceModelPicker";
-import { HuggingFaceLogin } from "./HuggingFaceLogin";
-import { ReadAloudSettings } from "./ReadAloudSettings";
 import {
   deleteVoiceRecordings,
   fetchVoiceSettings,
@@ -150,7 +148,7 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
     <div className="space-y-5">
       {variant === "settings" && (
         <div>
-          <h2 className="m-0 text-[16px] font-semibold text-text">Voice</h2>
+          <h2 className="m-0 text-[16px] font-semibold text-text">Voice input</h2>
           <p className="m-0 mt-1 text-[12.5px] text-text-faint">
             Turn speech into text in the message box. Text is never sent automatically.
           </p>
@@ -396,12 +394,6 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
             )}
             {testVoice.lastClip && <ClipPlayer clip={testVoice.lastClip} />}
           </Step>
-
-          {/* Hugging Face login, for gated models (Settings tab) */}
-          {variant === "settings" && <HuggingFaceLogin />}
-
-          {/* Read aloud: local text-to-speech (Settings tab) */}
-          {variant === "settings" && <ReadAloudSettings />}
 
           {/* 6. Keep my recordings (Settings tab) */}
           {variant === "settings" && (

@@ -8,7 +8,7 @@ const SOURCE_LABEL: Record<NonNullable<HfStatus["source"]>, string> = {
 };
 
 /** Log in to Hugging Face so pos can download gated models. */
-export function HuggingFaceLogin() {
+export function HuggingFaceLogin({ bare = false }: { bare?: boolean } = {}) {
   const [st, setSt] = useState<HfStatus | null>(null);
   const [open, setOpen] = useState(false);
   const [token, setToken] = useState("");
@@ -55,10 +55,10 @@ export function HuggingFaceLogin() {
   };
 
   return (
-    <div className="border-t border-border pt-5">
+    <div className={bare ? "" : "border-t border-border pt-5"}>
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
-          <div className="text-[13.5px] font-medium text-text">Hugging Face</div>
+          {!bare && <div className="text-[13.5px] font-medium text-text">Hugging Face</div>}
           <p className="m-0 mt-0.5 text-[12px] text-text-faint">
             {st?.logged_in ? (
               st.error ? (

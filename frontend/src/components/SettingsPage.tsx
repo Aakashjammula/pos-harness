@@ -18,6 +18,7 @@ import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, 
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { SystemSettings } from "./SystemSettings";
+import { ReadAloudSettings } from "./ReadAloudSettings";
 import { VoiceSetup } from "./VoiceSetup";
 import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
@@ -37,7 +38,7 @@ interface SettingsPageProps {
   onBack: () => void;
 }
 
-export type Tab = "general" | "providers" | "voice" | "system" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
+export type Tab = "general" | "providers" | "voice" | "readaloud" | "system" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
 /** Where you are in Settings: a page, plus what is open inside it. */
 interface View {
   tab: Tab;
@@ -45,11 +46,12 @@ interface View {
   group?: string; // a tool group, on the Tools page
 }
 
-const NAV: (Tab | "-")[] = ["general", "providers", "voice", "system", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
+const NAV: (Tab | "-")[] = ["general", "providers", "voice", "readaloud", "system", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
 const LABELS: Record<Tab, string> = {
   general: "General",
   providers: "Providers",
-  voice: "Voice",
+  voice: "Voice input",
+  readaloud: "Text to speech",
   system: "System",
   usage: "Usage",
   prompt: "System prompt",
@@ -261,6 +263,14 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
             )}
             {view.tab === "providers" && <ProvidersSettings onProvidersChanged={onProvidersChanged} />}
             {view.tab === "voice" && <VoiceSetup variant="settings" />}
+            {view.tab === "readaloud" && (
+              <>
+                <Title sub="The speaker button under a reply reads it aloud with a voice that runs on this computer.">
+                  Text to speech
+                </Title>
+                <ReadAloudSettings />
+              </>
+            )}
             {view.tab === "system" && <SystemSettings />}
             {view.tab === "usage" && (
               <>

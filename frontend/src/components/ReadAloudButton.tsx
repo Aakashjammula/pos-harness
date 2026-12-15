@@ -5,7 +5,7 @@ import { SpeakerIcon, StopSquareIcon } from "./icons";
 export function ReadAloudButton({ text, className = "" }: { text: string; className?: string }) {
   const { state, error } = useReadAloud(text);
   const active = state === "loading" || state === "playing";
-  const label = active ? "Stop reading" : "Read aloud";
+  const label = active ? "Stop speaking" : "Speak";
   return (
     <>
       <button
