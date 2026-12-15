@@ -4,6 +4,7 @@ import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { formatGiB, shortGpuName } from "@/lib/system";
 import { Dropdown } from "./Dropdown";
 import { VoiceModelPicker } from "./VoiceModelPicker";
+import { HuggingFaceLogin } from "./HuggingFaceLogin";
 import {
   deleteVoiceRecordings,
   fetchVoiceSettings,
@@ -394,6 +395,9 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
             )}
             {testVoice.lastClip && <ClipPlayer clip={testVoice.lastClip} />}
           </Step>
+
+          {/* Hugging Face login, for gated models (Settings tab) */}
+          {variant === "settings" && <HuggingFaceLogin />}
 
           {/* 6. Keep my recordings (Settings tab) */}
           {variant === "settings" && (

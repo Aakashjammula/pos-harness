@@ -88,6 +88,7 @@ from pos import routes_schedules
 from pos import routes_search
 from pos import routes_system
 from pos import routes_voice
+from pos import routes_hf
 from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
@@ -615,6 +616,7 @@ app.include_router(routes_projects.router)
 app.include_router(routes_search.router)
 app.include_router(routes_system.router)
 app.include_router(routes_voice.router)
+app.include_router(routes_hf.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client

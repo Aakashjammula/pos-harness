@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from pos import voice
+from pos import hf_auth, voice
 
 HF_BASE_URL = "https://huggingface.co"
 _CHUNK_SIZE = 256 * 1024
@@ -27,6 +27,10 @@ class DownloadCancelled(DownloadError):
 
 class _SourceFailed(Exception):
     """One download source failed; the next one is tried."""
+
+    def __init__(self, message: str, *, denied: bool = False) -> None:
+        super().__init__(message)
+        self.denied = denied  # 401/403: login or the model's terms needed
 
 
 def source_urls(model: dict[str, Any], base_url: str | None = None) -> list[str]:
@@ -48,9 +52,10 @@ def _fetch(
     expected_size: int,
     client_kwargs: dict[str, Any],
     cancel: threading.Event | None,
+    extra_headers: dict[str, str] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Streams one source into `part_path`, resuming at `existing` bytes."""
-    headers: dict[str, str] = {}
+    headers: dict[str, str] = dict(extra_headers or {})
     if existing > 0 and (expected_size == 0 or existing < expected_size):
         headers["Range"] = f"bytes={existing}-"
     try:
@@ -58,6 +63,8 @@ def _fetch(
             with client.stream("GET", url, headers=headers) as resp:
                 if resp.status_code == 416 and expected_size > 0 and existing == expected_size:
                     return
+                if resp.status_code in (401, 403):
+                    raise _SourceFailed(f"HTTP {resp.status_code} from {httpx.URL(url).host}", denied=True)
                 if resp.status_code not in (200, 206):
                     raise _SourceFailed(f"HTTP {resp.status_code} from {httpx.URL(url).host}")
                 resuming = resp.status_code == 206 and existing > 0
@@ -99,7 +106,10 @@ def _fetch(
 
 def model_dir(model: dict[str, Any]) -> Path:
     """One folder per model; its sizes sit side by side (file names carry the size).
-    A folder under a former id (e.g. "...-q8") is renamed on first use."""
+    A folder under a former id (e.g. "...-q8") is renamed on first use.
+    A catalog other than voice input's (TTS) sets `_dir` to its own folder."""
+    if model.get("_dir"):
+        return Path(model["_dir"])
     path = voice.MODELS_DIR / str(model["id"])
     if not path.exists():
         for alias in model.get("aliases", []):
@@ -207,12 +217,16 @@ def download_model(
         client_kwargs["transport"] = transport
 
     errors: list[str] = []
+    denied = False
     for url in source_urls(model, base_url):
         existing = part_path.stat().st_size if part_path.is_file() else 0
         if expected_size > 0 and existing == expected_size:
             break  # complete; verified below
+        # Gated models need the user's Hugging Face token; it goes to
+        # huggingface.co only (httpx drops it on redirects to other hosts).
+        auth = hf_auth.auth_header_for(url) if model.get("gated") else {}
         try:
-            yield from _fetch(url, part_path, existing, expected_size, client_kwargs, cancel)
+            yield from _fetch(url, part_path, existing, expected_size, client_kwargs, cancel, auth)
             break
         except DownloadCancelled:
             raise
@@ -220,7 +234,17 @@ def download_model(
             # This source is gone or broken: the next one continues from the
             # same .partial, since every source serves the same bytes.
             errors.append(str(exc))
+            denied = denied or exc.denied
     else:
+        if denied and model.get("gated"):
+            page = f"{HF_BASE_URL}/{model['repo']}"
+            if hf_auth.find_token()[0]:
+                raise DownloadError(
+                    f"Hugging Face refused the download. Open {page}, accept the model's terms, then try again."
+                )
+            raise DownloadError(
+                f"This model needs a Hugging Face login. Log in under Settings → Voice, accept its terms at {page}, then try again."
+            )
         detail = "; ".join(errors) or "no download source"
         raise DownloadError(f"Download failed from every source ({detail}). Try again to resume.")
 
