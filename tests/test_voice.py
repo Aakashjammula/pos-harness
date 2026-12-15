@@ -59,7 +59,7 @@ class _FakeRuntime(voice_runtime.Runtime):
             devs.insert(0, {"id": "1", "name": "RTX 4060", "type": "gpu", "backend": "vulkan"})
         return devs
 
-    def load(self, model_path: Path, device: str = "auto") -> str:
+    def load(self, model_path: Path, device: str = "auto", need_bytes: int | None = None) -> str:
         if not self._available:
             raise voice_runtime.RuntimeUnavailableError("not installed")
         if device == "gpu" and not self._has_gpu:
@@ -562,9 +562,9 @@ def test_reported_time_excludes_model_load(monkeypatch):
     import time as _time
 
     class _SlowLoad(_FakeRuntime):
-        def load(self, model_path, device="auto"):
+        def load(self, model_path, device="auto", need_bytes=None):
             _time.sleep(0.3)
-            return super().load(model_path, device)
+            return super().load(model_path, device, need_bytes)
 
     voice_runtime.set_runtime_override(_SlowLoad())
     _use_small_fake_model(monkeypatch)
@@ -608,7 +608,7 @@ def test_load_and_transcribe_hold_one_lock():
     rt = voice_runtime.TranscribeCppRuntime()
     seen: list[bool] = []
 
-    def fake_load(path, device="auto"):
+    def fake_load(path, device="auto", need_bytes=None):
         with rt._lock:
             return "CPU"
 
@@ -634,3 +634,119 @@ def test_cpu_percent_is_shared_between_pollers(monkeypatch):
     monkeypatch.setattr(system, "_cpu_last", None)
     assert system._cpu_percent() == 10.0
     assert system._cpu_percent() == 10.0  # a second poller within a second gets the same reading
+
+
+# --- second review --------------------------------------------------------
+
+
+def test_refused_second_download_does_not_hold_the_lock(monkeypatch):
+    """The 'already downloading' frame is sent with the lock released, so other
+    requests that take it on the event loop can't freeze the server."""
+    import asyncio
+
+    from pos import routes_voice
+
+    model = {"id": "race-model", "repo": "o/r", "file": "m.gguf", "size_bytes": 1, "sha256": "", "quant": "Q8_0"}
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: model)
+
+    async def scenario():
+        resp = await routes_voice.download_voice_model(model_id=None, quant=None)
+        routes_voice._DOWNLOADING.add("race-model:Q8_0")  # another request claimed it meanwhile
+        try:
+            it = resp.body_iterator.__aiter__()
+            frame = await it.__anext__()
+            free = routes_voice._DOWNLOADING_LOCK.acquire(blocking=False)
+            if free:
+                routes_voice._DOWNLOADING_LOCK.release()
+            await it.aclose()
+            return frame, free
+        finally:
+            routes_voice._DOWNLOADING.discard("race-model:Q8_0")
+
+    frame, free = asyncio.run(scenario())
+    assert "already downloading" in (frame.decode() if isinstance(frame, bytes) else frame)
+    assert free
+
+
+def test_auto_skips_a_gpu_too_small_for_the_model_and_falls_back_on_failure():
+    from types import SimpleNamespace as NS
+
+    rt = voice_runtime.TranscribeCppRuntime()
+    gpu = NS(name="Vulkan1", description="RTX 4060", kind="vulkan", device_type="gpu",
+             memory_free=1_500_000_000, memory_total=8_000_000_000)
+    cpu = NS(name="CPU", description="i7", kind="cpu", device_type="cpu", memory_free=None, memory_total=None)
+    loads: list[str] = []
+
+    def model_ctor(path, *, backend="auto", device=None):  # transcribe.cpp's signature
+        loads.append(backend)
+        if backend == "vulkan":
+            raise RuntimeError("out of device memory")
+        return object()
+
+    mod = NS(backends=lambda: [gpu, cpu], Model=model_ctor)
+    # A 0.75 GB model fits in 1.5 GB free; a 5 GB one does not.
+    assert rt._pick_backend(mod, "auto", 750_000_000)[1] == "RTX 4060 (Vulkan)"
+    assert rt._pick_backend(mod, "auto", 5_000_000_000)[1] == "CPU"
+
+    # Auto that picked the GPU but failed to load there runs on the CPU.
+    rt._import = lambda: mod  # type: ignore[method-assign]
+    assert rt.load(Path("/m.gguf"), "auto", 750_000_000) == "CPU"
+    assert loads == ["vulkan", "cpu"]
+    # An explicit GPU choice reports the failure instead.
+    rt.unload()
+    with pytest.raises(RuntimeError):
+        rt.load(Path("/m.gguf"), "gpu", 750_000_000)
+
+
+def test_recordings_blocked_through_a_symlinked_config(tmp_path, monkeypatch):
+    from pos import sandbox
+
+    real_cfg = tmp_path / "data" / "config"
+    rec = real_cfg / "pos" / "voice-recordings"
+    rec.mkdir(parents=True)
+    (rec / "clip.json").write_text("{}")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".config").symlink_to(real_cfg)
+    monkeypatch.setattr(voice_recordings, "RECORDINGS_DIR", home / ".config" / "pos" / "voice-recordings")
+
+    root = str(tmp_path / "data")
+    req = type("Req", (), {"tool_call": {"id": "c", "name": "read_file",
+                                         "args": {"file_path": "config/pos/voice-recordings/clip.json"}}})()
+    refused = guards._check(req, root=root)
+    assert refused is not None and "Refused" in refused.content
+
+    _files, dirs = sandbox._secrets(tmp_path / "data")
+    assert tmp_path / "data" / "config" / "pos" / "voice-recordings" in dirs
+
+
+def test_oversize_multipart_upload_is_refused_before_parsing(monkeypatch):
+    """Refused before the form is parsed, so an oversize upload is never
+    spooled to disk."""
+    from starlette.requests import Request as StarletteRequest
+
+    parsed: list[int] = []
+    real_get_form = StarletteRequest._get_form
+
+    async def spy(self, *a, **kw):
+        parsed.append(1)
+        return await real_get_form(self, *a, **kw)
+
+    monkeypatch.setattr(StarletteRequest, "_get_form", spy)
+    voice_runtime.set_runtime_override(_FakeRuntime())
+    big = b"\x00" * (voice_runtime.MAX_WAV_BYTES + 200_000)
+    r = TestClient(app).post("/voice/transcribe", files={"file": ("c.wav", big, "audio/wav")})
+    assert r.status_code == 413
+    assert parsed == []
+
+
+def test_recordings_are_private_to_the_user(monkeypatch):
+    monkeypatch.setattr(os, "umask", os.umask)  # restored by monkeypatch
+    old = os.umask(0o022)
+    try:
+        wav = voice_recordings.save_recording(b"RIFF", {"text": "hi"})
+    finally:
+        os.umask(old)
+    assert (wav.stat().st_mode & 0o777) == 0o600
+    assert (wav.with_suffix(".json").stat().st_mode & 0o777) == 0o600
+    assert (wav.parent.stat().st_mode & 0o777) == 0o700

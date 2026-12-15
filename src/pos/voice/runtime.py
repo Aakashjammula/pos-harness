@@ -129,8 +129,9 @@ class Runtime(ABC):
         """Available compute devices: [{id, name, type ('cpu'|'gpu'), backend}]."""
 
     @abstractmethod
-    def load(self, model_path: Path, device: str = "auto") -> str:
-        """Loads `model_path` on `device` ('auto'|'cpu'|'gpu') and returns resolved device label."""
+    def load(self, model_path: Path, device: str = "auto", need_bytes: int | None = None) -> str:
+        """Loads `model_path` on `device` ('auto'|'cpu'|'gpu') and returns resolved device label.
+        `need_bytes` is the model's GPU memory estimate, so auto skips a GPU without room."""
 
     @abstractmethod
     def transcribe(self, pcm16k: np.ndarray, language: str | None = None, mode: str = "clean") -> str:
@@ -141,12 +142,18 @@ class Runtime(ABC):
         """Releases any cached model."""
 
     def run(
-        self, model_path: Path, device: str, pcm16k: np.ndarray, language: str | None, mode: str
+        self,
+        model_path: Path,
+        device: str,
+        pcm16k: np.ndarray,
+        language: str | None,
+        mode: str,
+        need_bytes: int | None = None,
     ) -> tuple[str, str, float]:
         """Loads `model_path` and transcribes as one step, so a concurrent
         request can't swap the model in between. Returns (text, resolved
         device, seconds spent transcribing, load excluded)."""
-        resolved = self.load(model_path, device)
+        resolved = self.load(model_path, device, need_bytes=need_bytes)
         t0 = time.perf_counter()
         text = self.transcribe(pcm16k, language=language, mode=mode)
         return text, resolved, time.perf_counter() - t0
@@ -266,7 +273,7 @@ class TranscribeCppRuntime(Runtime):
             out.append({k: v for k, v in desc.items() if not k.startswith("_")})
         return out
 
-    def _pick_backend(self, mod: Any, device: str) -> tuple[Any | None, str]:
+    def _pick_backend(self, mod: Any, device: str, need_bytes: int | None = None) -> tuple[Any | None, str]:
         try:
             raw_list = list(mod.backends())
         except Exception:
@@ -293,9 +300,10 @@ class TranscribeCppRuntime(Runtime):
         # auto: a discrete GPU with room for the model, else CPU. Integrated
         # GPUs are skipped (often slower than the CPU), and so is a GPU that
         # another app (an LLM server) has nearly filled.
+        need = max(AUTO_GPU_MIN_FREE_BYTES, need_bytes or 0)
         roomy = [
             d for d in gpus
-            if not d["integrated"] and (d["memory_free_bytes"] is None or d["memory_free_bytes"] >= AUTO_GPU_MIN_FREE_BYTES)
+            if not d["integrated"] and (d["memory_free_bytes"] is None or d["memory_free_bytes"] >= need)
         ]
         if roomy:
             pick = roomy[0]
@@ -304,7 +312,7 @@ class TranscribeCppRuntime(Runtime):
             return cpus[0]["_raw"], "CPU"
         return None, "CPU"
 
-    def load(self, model_path: Path, device: str = "auto") -> str:
+    def load(self, model_path: Path, device: str = "auto", need_bytes: int | None = None) -> str:
         mod = self._import()
         if mod is None:
             raise RuntimeUnavailableError("Voice extra is not installed. Run: uv sync --extra voice")
@@ -312,10 +320,17 @@ class TranscribeCppRuntime(Runtime):
             if self._model is not None and self._loaded_path == model_path and self._loaded_device_req == device:
                 return self._resolved_device
 
-            backend_obj, label = self._pick_backend(mod, device)
+            backend_obj, label = self._pick_backend(mod, device, need_bytes)
             self._model = None
-            kwargs = _model_kwargs(mod, backend_obj)
-            self._model = mod.Model(str(model_path), **kwargs)
+            try:
+                self._model = mod.Model(str(model_path), **_model_kwargs(mod, backend_obj))
+            except Exception:
+                # Auto picked a GPU but the model didn't fit (memory reported
+                # wrongly, or taken meanwhile): run it on the CPU instead.
+                if device != "auto" or label == "CPU":
+                    raise
+                backend_obj, label = self._pick_backend(mod, "cpu")
+                self._model = mod.Model(str(model_path), **_model_kwargs(mod, backend_obj))
             self._loaded_path = model_path
             self._loaded_device_req = device
             self._resolved_device = label
@@ -358,10 +373,16 @@ class TranscribeCppRuntime(Runtime):
                 return self._run(session, pcm16k, language, mode)
 
     def run(
-        self, model_path: Path, device: str, pcm16k: np.ndarray, language: str | None, mode: str
+        self,
+        model_path: Path,
+        device: str,
+        pcm16k: np.ndarray,
+        language: str | None,
+        mode: str,
+        need_bytes: int | None = None,
     ) -> tuple[str, str, float]:
         with self._lock:
-            return super().run(model_path, device, pcm16k, language, mode)
+            return super().run(model_path, device, pcm16k, language, mode, need_bytes)
 
     def unload_if(self, model_path: Path) -> bool:
         with self._lock:

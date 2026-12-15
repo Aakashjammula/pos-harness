@@ -29,6 +29,7 @@ except Exception:
 
 _DRM_ROOT = Path("/sys/class/drm")
 _PROC_CPUINFO = Path("/proc/cpuinfo")
+_PCI_ROOT = Path("/sys/bus/pci/devices")
 
 _VENDOR_IDS = {
     "0x10de": "nvidia",
@@ -607,6 +608,27 @@ def _probe_drm_usage(gpu_hw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _nvidia_gpus_asleep() -> bool:
+    """Whether every NVIDIA display card is runtime-suspended (a laptop dGPU
+    powered down while unused). Querying it through NVML would wake it every
+    poll and drain the battery. Reading the power state from sysfs does not."""
+    states: list[str] = []
+    try:
+        devices = list(_PCI_ROOT.iterdir())
+    except OSError:
+        return False
+    for dev in devices:
+        try:
+            if (dev / "vendor").read_text().strip().lower() != "0x10de":
+                continue
+            if not (dev / "class").read_text().strip().startswith("0x03"):  # display controller
+                continue
+            states.append((dev / "power" / "runtime_status").read_text().strip())
+        except OSError:
+            continue
+    return bool(states) and all(st == "suspended" for st in states)
+
+
 def usage() -> dict[str, Any]:
     """Live CPU %, RAM usage, and per-GPU utilization/memory/processes."""
     cpu_pct: float | None = None
@@ -633,14 +655,20 @@ def usage() -> dict[str, Any]:
     with _hw_lock:
         cached_gpus = list(_hw_cache["gpus"]) if _hw_cache else []
 
-    nvml_usage = _probe_nvml_usage()
+    asleep = _nvidia_gpus_asleep()
+    nvml_usage = [] if asleep else _probe_nvml_usage()
     nvml_indices = {g["index"] for g in nvml_usage}
     gpus = list(nvml_usage)
 
     for hw_gpu in cached_gpus:
         if hw_gpu["vendor"] == "nvidia" and hw_gpu["index"] in nvml_indices:
             continue
-        gpus.append(_probe_drm_usage(hw_gpu))
+        entry = _probe_drm_usage(hw_gpu)
+        if asleep and hw_gpu["vendor"] == "nvidia":
+            # Powered down: idle, and nothing is using its memory.
+            entry["asleep"] = True
+            entry["utilization_percent"] = 0.0
+        gpus.append(entry)
 
     gpus.sort(key=lambda g: g["index"])
 

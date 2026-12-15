@@ -131,6 +131,19 @@ def _secrets(root: Path, absolute: bool = False) -> tuple[list[Path], list[Path]
         dirs.extend(Path(dirpath) / d for d in dirnames if d in secret)
         dirnames[:] = [d for d in dirnames if d not in _SKIP and d not in secret and depth < _MAX_DEPTH]
         files.extend(Path(dirpath) / f for f in filenames if is_secret_path(f"{rel}/{f}"))
+    # Saved voice recordings by real path: a name match misses them when
+    # ~/.config is a symlink, or lies at any depth below the open folder.
+    from pos.voice import recordings
+
+    try:
+        private = Path(recordings.RECORDINGS_DIR).resolve()
+        real_root = root.resolve()
+    except (OSError, RuntimeError):
+        return files, dirs
+    if private.is_dir() and private.is_relative_to(real_root):
+        hidden = root / private.relative_to(real_root)
+        if hidden not in dirs:
+            dirs.append(hidden)
     return files, dirs
 
 

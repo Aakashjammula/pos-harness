@@ -129,9 +129,11 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
   const gpuDevices = status?.devices.filter((d) => d.type === "gpu") ?? [];
 
 
+  // Judged on what the user sees selected: in the modal "On this computer" is
+  // pre-selected before anything is saved, and Done saves it.
   const canFinishModal =
-    settings?.source === "browser" ||
-    (settings?.source === "local" && Boolean(status?.extra_installed) && Boolean(status?.model.installed));
+    chosenSource === "browser" ||
+    (chosenSource === "local" && Boolean(status?.extra_installed) && Boolean(status?.model.installed));
 
   const copyCommand = (cmd: string) => {
     void navigator.clipboard?.writeText(cmd);
@@ -208,7 +210,11 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
                 selectedQuant={settings.quant}
                 language={settings.language}
                 runtimeReady={status.extra_installed}
-                onUse={(model, quant) => void update({ model, quant }).then(() => reload())}
+                onUse={(model, quant) =>
+                  void update({ model, quant, ...(settings.source ? {} : { source: chosenSource ?? "local" }) }).then(() =>
+                    reload(),
+                  )
+                }
                 onChanged={() => void reload()}
               />
 
@@ -491,7 +497,8 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
           <button
             type="button"
             disabled={!canFinishModal}
-            onClick={() => {
+            onClick={async () => {
+              if (settings && !settings.source && chosenSource) await update({ source: chosenSource });
               onReady?.();
               onClose?.();
             }}

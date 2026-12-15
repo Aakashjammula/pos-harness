@@ -216,3 +216,32 @@ def test_routes_require_auth_and_return_shapes(monkeypatch, tmp_path: Path):
     stranger.cookies.clear()
     assert stranger.get("/system/hardware").status_code == 401
     assert stranger.get("/system/usage").status_code == 401
+
+
+def test_sleeping_nvidia_gpu_is_not_woken(tmp_path, monkeypatch):
+    """A runtime-suspended laptop dGPU is reported asleep without NVML calls,
+    which would wake it every poll."""
+    def pci(slot: str, vendor: str, cls: str, status: str) -> None:
+        d = tmp_path / slot
+        (d / "power").mkdir(parents=True)
+        (d / "vendor").write_text(vendor + "\n")
+        (d / "class").write_text(cls + "\n")
+        (d / "power" / "runtime_status").write_text(status + "\n")
+
+    pci("0000:01:00.0", "0x10de", "0x030000", "suspended")
+    pci("0000:01:00.1", "0x10de", "0x040300", "active")  # its HDMI audio: ignored
+    pci("0000:00:02.0", "0x8086", "0x030000", "active")  # the iGPU: not NVIDIA
+    monkeypatch.setattr(system, "_PCI_ROOT", tmp_path)
+    assert system._nvidia_gpus_asleep() is True
+
+    called: list[int] = []
+    monkeypatch.setattr(system, "_probe_nvml_usage", lambda: called.append(1) or [])
+    monkeypatch.setattr(system, "_hw_cache", {"gpus": [
+        {"index": 0, "name": "RTX 4060", "vendor": "nvidia", "vram_bytes": 8 * 1024**3},
+    ]})
+    gpu = system.usage()["gpus"][0]
+    assert called == []
+    assert gpu["asleep"] is True and gpu["utilization_percent"] == 0.0
+
+    (tmp_path / "0000:01:00.0" / "power" / "runtime_status").write_text("active\n")
+    assert system._nvidia_gpus_asleep() is False

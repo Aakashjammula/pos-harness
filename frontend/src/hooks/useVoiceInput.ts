@@ -244,7 +244,12 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       startedAtRef.current = Date.now();
       setElapsedSec(0);
 
+      // Events from an earlier recognizer (cancelled, and a new one started
+      // before its abort finished) must not touch the current session.
+      const stale = () => recognitionRef.current !== rec;
+
       rec.onresult = (ev) => {
+        if (stale()) return;
         let interim = "";
         for (let i = ev.resultIndex; i < ev.results.length; i++) {
           const r = ev.results[i];
@@ -256,10 +261,11 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       };
 
       rec.onerror = (ev) => {
-        if (cancelledRef.current) return;
+        if (stale() || cancelledRef.current) return;
         browserErroredRef.current = true;
         cleanupAudio();
-        recognitionRef.current = null;
+        recognitionRef.current = null; // onend will now see itself as stale
+        setPartialText("");
         setState("error");
         if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
           setError("Microphone permission was blocked. Allow microphone access and try again.");
@@ -271,6 +277,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       };
 
       rec.onend = () => {
+        if (stale()) return;
         cleanupAudio();
         recognitionRef.current = null;
         if (cancelledRef.current) {

@@ -8,6 +8,7 @@ file tools and the shell sandbox cannot read it.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,19 +17,31 @@ from typing import Any
 RECORDINGS_DIR = Path.home() / ".config" / "pos" / "voice-recordings"
 
 
+def _write_private(path: Path, data: bytes) -> None:
+    """Writes `path` readable only by this user (0600), whatever the umask."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
 def save_recording(wav_bytes: bytes, meta: dict[str, Any]) -> Path:
     """Writes a WAV clip and its JSON metadata sidecar; returns the WAV path."""
-    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
+    # Private to this user: clips and transcripts are what was said.
+    RECORDINGS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(RECORDINGS_DIR, 0o700)  # an existing folder from before
+    except OSError:
+        pass
     now = datetime.now(timezone.utc)
     stamp = now.strftime("%Y%m%dT%H%M%S") + f"_{uuid.uuid4().hex[:6]}"
     wav_path = RECORDINGS_DIR / f"{stamp}.wav"
     json_path = RECORDINGS_DIR / f"{stamp}.json"
-    wav_path.write_bytes(wav_bytes)
+    _write_private(wav_path, wav_bytes)
     payload = {
         "created_at": now.isoformat(),
         **meta,
     }
-    json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    _write_private(json_path, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
     return wav_path
 
 

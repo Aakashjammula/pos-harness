@@ -204,7 +204,7 @@ export function SystemStatus({ onOpenSystemSettings }: SystemStatusProps) {
                           {shortGpuName(g.name)}
                         </span>
                         <span className="shrink-0 font-mono text-[11.5px] text-text-muted">
-                          {g.utilization_percent != null ? `${Math.round(g.utilization_percent)}% busy` : ""}
+                          {g.asleep ? "asleep" : g.utilization_percent != null ? `${Math.round(g.utilization_percent)}% busy` : ""}
                         </span>
                       </div>
                       {ratio != null ? (

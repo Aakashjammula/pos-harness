@@ -7,7 +7,7 @@ import json
 import threading
 from typing import Any
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -50,28 +50,46 @@ def _too_large(limit: int) -> HTTPException:
     return HTTPException(status_code=413, detail=f"Audio clip is too large (max {limit // (1024 * 1024)} MB).")
 
 
-async def _read_capped(request: Request, file: UploadFile | None, limit: int) -> bytes:
-    """The uploaded clip, refused as soon as it passes `limit` bytes instead
-    of after the whole body is in memory."""
+async def _read_capped(request: Request, limit: int) -> bytes:
+    """The uploaded clip: a raw WAV body, or the `file` part of a multipart
+    form. The body is read here, capped, rather than through a `File`
+    parameter, which FastAPI would parse (spooling any size to disk) before
+    this handler runs."""
+    slack = 64 * 1024  # multipart boundaries and part headers
     length = request.headers.get("content-length")
-    if length and length.isdigit() and int(length) > limit + 64 * 1024:  # room for multipart headers
+    if length and length.isdigit() and int(length) > limit + slack:
         raise _too_large(limit)
-    if file is not None:
-        if file.size is not None and file.size > limit:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit + slack:
             raise _too_large(limit)
-        data = await file.read(limit + 1)
-    else:
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in request.stream():
-            total += len(chunk)
-            if total > limit:
-                raise _too_large(limit)
-            chunks.append(chunk)
-        data = b"".join(chunks)
-    if len(data) > limit:
+        chunks.append(chunk)
+    body = b"".join(chunks)
+
+    if request.headers.get("content-type", "").startswith("multipart/form-data"):
+        sent = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal sent
+            if sent:
+                return {"type": "http.disconnect"}
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        form = await Request(request.scope, receive).form()
+        try:
+            part = form.get("file")
+            if part is None or isinstance(part, str):
+                raise HTTPException(status_code=400, detail="Missing audio: send the clip as the 'file' field.")
+            body = await part.read()
+        finally:
+            await form.close()
+
+    if len(body) > limit:
         raise _too_large(limit)
-    return data
+    return body
 
 
 @router.get("/settings")
@@ -149,11 +167,16 @@ async def download_voice_model(
     async def _stream():
         # Claimed here, not before the response, so a client that never starts
         # reading can't leave the model marked as downloading.
+        # Decide under the lock, but never yield while holding it: a yield
+        # suspends here, and anything else taking the lock on the event loop
+        # would block the whole server.
         with _DOWNLOADING_LOCK:
-            if key in _DOWNLOADING:
-                yield _sse("error", {"status": "error", "error": "This model is already downloading."})
-                return
-            _DOWNLOADING.add(key)
+            claimed = key not in _DOWNLOADING
+            if claimed:
+                _DOWNLOADING.add(key)
+        if not claimed:
+            yield _sse("error", {"status": "error", "error": "This model is already downloading."})
+            return
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
@@ -222,13 +245,12 @@ async def delete_voice_model(
 @router.post("/transcribe")
 async def transcribe_voice(
     request: Request,
-    file: UploadFile | None = File(default=None),
     language: str | None = Query(default=None),
     mode: str | None = Query(default=None),
     device: str | None = Query(default=None),
     test: bool = Query(default=False),
 ):
-    wav_bytes = await _read_capped(request, file, voice_runtime.MAX_WAV_BYTES)
+    wav_bytes = await _read_capped(request, voice_runtime.MAX_WAV_BYTES)
 
     cfg = voice_settings.load()
     model = voice.get_model(cfg.get("model"), cfg.get("quant")) or voice.default_model(cfg.get("quant"))
@@ -264,7 +286,12 @@ async def transcribe_voice(
                 "peak_db": voice_runtime.level_db(voice_runtime.peak_level(pcm)),
             }
         text, resolved_device, seconds = rt.run(
-            model_path, eff_device, pcm, None if eff_language == "auto" else eff_language, eff_mode
+            model_path,
+            eff_device,
+            pcm,
+            None if eff_language == "auto" else eff_language,
+            eff_mode,
+            need_bytes=model.get("vram_estimate_bytes"),
         )
         elapsed = round(seconds, 2)  # transcription only; loading the model is not counted
 

@@ -36,6 +36,8 @@ export interface GpuUsage {
   name: string;
   vendor: string;
   utilization_percent: number | null;
+  /** A laptop GPU powered down while unused; not queried, so it stays asleep. */
+  asleep?: boolean;
   memory_used_bytes: number | null;
   memory_total_bytes: number | null;
   memory_free_bytes: number | null;

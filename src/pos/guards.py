@@ -181,6 +181,10 @@ def _in_data_dir(
         data = Path(db.DB_DIR).resolve()
     except (OSError, RuntimeError):
         return False
+    # Saved voice recordings, by real path: holds through symlinks (a linked
+    # ~/.config) and whatever folder is open.
+    if any(in_private_pos_dir(real) for real in candidates):
+        return True
     chats_dir = (data / "chats").resolve()
     uploads_dir = (data / "uploads").resolve()
     allowed_uploads: Path | None = None
