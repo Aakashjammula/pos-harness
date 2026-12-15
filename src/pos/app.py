@@ -91,6 +91,7 @@ from pos import routes_voice
 from pos import routes_voice_session
 from pos import routes_hf
 from pos import routes_tts
+from pos.voice import settings as voice_settings
 from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
@@ -192,6 +193,8 @@ class ChatBody(BaseModel):
     restricted: bool = False
     # Optional Chat Mode project id (injects project instructions & knowledge files).
     project_id: str | None = None
+    # True when this turn came from hands-free voice mode.
+    voice: bool = False
 
 
 class StopBody(BaseModel):
@@ -1015,6 +1018,16 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         # Before the agent: its shell commands watch this too, so Stop
         # kills one that is running instead of waiting for it.
         stop = threading.Event()
+        voice_extra = project_ctx
+        if body.voice:
+            voice_extra = f"{project_ctx}\n\n{prompt.VOICE_PROMPT}" if project_ctx else prompt.VOICE_PROMPT
+        provider_name = config.split_model(model_spec)[0]
+        if body.reasoning_effort:
+            send_effort = models_mod.effort_to_send(provider_name, model_info, body.reasoning_effort)
+        elif body.voice and voice_settings.load().get("fast_answers", True):
+            send_effort = models_mod.lowest_effort(provider_name, model_info)
+        else:
+            send_effort = None
         try:
             # Off the event loop, like every other slow step here: a
             # blocked loop can't even read a /chat/stop request.
@@ -1041,15 +1054,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 allow_browser=unattended.allow_browser if unattended is not None else True,
                 sandbox_level=chat_level,
                 trusted=not restricted,
-                extra_instructions=project_ctx,
+                extra_instructions=voice_extra,
                 # Only a level this model has, in its provider's words; a
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.
-                reasoning_effort=models_mod.effort_to_send(
-                    config.split_model(model_spec)[0],
-                    model_info,
-                    body.reasoning_effort,
-                ),
+                reasoning_effort=send_effort,
             )
         except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
             yield _sse("error", {"message": errors.explain(e, model_spec)})

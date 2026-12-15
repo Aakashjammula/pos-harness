@@ -47,6 +47,13 @@ When you're uncertain, say so in a sentence and continue with your best judgment
 # As shown in Settings: no connectors, since which are on varies.
 SYSTEM_PROMPT = _TEMPLATE.format(shell_line=_SHELL_LINE, connectors="")
 
+VOICE_PROMPT = (
+    "The user is talking to you by voice and may hear your answer read aloud. "
+    "Start your final answer with one or two plain sentences that state the outcome, "
+    "written to be spoken: no markdown, code, lists or links in them. "
+    "Put any details after a blank line. Keep questions to the user short."
+)
+
 
 _SHELL_BULLETS = ("- `execute` runs shell commands", "- **The shell does not share", "- " + _SHELL_LINE)
 

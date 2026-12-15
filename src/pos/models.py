@@ -186,6 +186,13 @@ def effort_to_send(provider: str, info: ModelInfo, chosen: str | None) -> str | 
     return level
 
 
+def lowest_effort(provider: str, info: ModelInfo) -> str | None:
+    """Lowest reasoning effort level the model offers, or None if it has none."""
+    if not info.thinking:
+        return None
+    return effort_to_send(provider, info, info.thinking[0])
+
+
 def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
