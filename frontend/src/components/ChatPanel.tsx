@@ -354,13 +354,15 @@ export function ChatPanel({
   const lastTurnSentAtRef = useRef<number | null>(null);
   const activeSpeechRef = useRef<{ stop: () => void } | null>(null);
   const replyingRef = useRef(replying);
+  const activityRef = useRef(activity);
   const pendingApprovalRef = useRef(pendingApproval);
   const onAnswerApprovalRef = useRef(onAnswerApproval);
   useEffect(() => {
     replyingRef.current = replying;
+    activityRef.current = activity;
     pendingApprovalRef.current = pendingApproval;
     onAnswerApprovalRef.current = onAnswerApproval;
-  }, [replying, pendingApproval, onAnswerApproval]);
+  }, [replying, activity, pendingApproval, onAnswerApproval]);
 
   const stopSpeaking = () => {
     const cur = activeSpeechRef.current;
@@ -443,22 +445,22 @@ export function ChatPanel({
     setLevelChanged(false);
   }, [replying, queuedVoice, onSendText]);
 
-  // Long tool filler: after 6 s busy with Speak replies on, say "Working on it." once per run.
+  // Long tool filler: after 6 s of an active tool run with Speak replies on, say "Working on it." once per run.
   const fillerSpokenRef = useRef(false);
   useEffect(() => {
     if (!replying) {
       fillerSpokenRef.current = false;
       return;
     }
-    if (!voiceMode.active || !speakReplies || fillerSpokenRef.current) return;
+    if (!activity || !voiceMode.active || !speakReplies || fillerSpokenRef.current) return;
     const timer = window.setTimeout(() => {
-      if (replyingRef.current && !fillerSpokenRef.current && !activeSpeechRef.current) {
+      if (replyingRef.current && activityRef.current && !fillerSpokenRef.current && !activeSpeechRef.current) {
         fillerSpokenRef.current = true;
         speak.current("Working on it.");
       }
     }, 6000);
     return () => window.clearTimeout(timer);
-  }, [replying, voiceMode.active, speakReplies]);
+  }, [replying, activity, voiceMode.active, speakReplies]);
 
   // On reply completion: speak the approval prompt or first paragraph (Speak replies on), or chime (off).
   const prevReplyingForVoiceRef = useRef(replying);

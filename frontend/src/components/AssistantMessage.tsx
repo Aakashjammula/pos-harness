@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import type { TranscriptLine } from "@/lib/types";
+import type { Round, TranscriptLine } from "@/lib/types";
 import { combineUsage, usageRows } from "@/lib/format";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import { Markdown } from "./Markdown";
@@ -109,7 +109,9 @@ export function AssistantMessage({ lines, streaming, latest, activity, onOpenFil
   const earlier = lines.slice(0, -1);
   const callsOf = (l: TranscriptLine) => l.usage?.tool_calls ?? l.liveCalls ?? [];
   const calls = lines.flatMap(callsOf);
-  const thought = lines.some((l) => l.usage?.rounds?.some((r) => r.reasoning?.trim()) || l.liveThinking?.trim());
+  const thought = lines.some(
+    (l) => l.usage?.rounds?.some((r) => r.reasoning?.trim()) || l.liveThinkingRounds?.some((t) => t.trim()),
+  );
   // Earlier steps' own words are commentary on the way, not the answer.
   const commentary = earlier.some((l) => finalText(l).trim());
   const hasActivity = calls.length > 0 || thought || commentary;
@@ -124,13 +126,30 @@ export function AssistantMessage({ lines, streaming, latest, activity, onOpenFil
   const canUndo = !!snapshot && !!onUndo && changedFiles(calls);
   const totalMs = lines.reduce((n, l) => n + (l.latency?.total ?? 0), 0) || undefined;
 
+  const roundsOf = (l: TranscriptLine): Round[] | undefined => {
+    if (l.usage) return l.usage.rounds;
+    const thinking = l.liveThinkingRounds;
+    if (!thinking || thinking.length === 0) return undefined;
+    const lineCalls = l.liveCalls ?? [];
+    const maxRound = Math.max(thinking.length - 1, ...lineCalls.map((c) => c.round ?? 0));
+    return Array.from({ length: maxRound + 1 }, (_, i) => ({
+      index: i,
+      input_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      cache_read: 0,
+      cache_creation: 0,
+      delta: null,
+      tool_calls: 0,
+      text: "",
+      reasoning: thinking[i] ?? "",
+    }));
+  };
+
   const trail = (l: TranscriptLine, withText: boolean) => (
     <div key={l.id} className="grid min-w-0 gap-1">
-      {/* Until the turn is stored, its thinking has no rounds to sit in --
-          show what has streamed so far. */}
-      {!l.usage && l.liveThinking && <ThinkingRow text={l.liveThinking} live={streaming && l === last} />}
       <ActivityTrail
-        rounds={l.usage?.rounds}
+        rounds={roundsOf(l)}
         // While streaming there is no stored trace yet, so the rows come
         // from what has been announced so far.
         toolCalls={callsOf(l)}
@@ -191,8 +210,8 @@ export function AssistantMessage({ lines, streaming, latest, activity, onOpenFil
         </div>
       )}
       {/* Thinking that streams before any step has been announced. */}
-      {!hasActivity && !last.usage && last.liveThinking && (
-        <ThinkingRow text={last.liveThinking} live={streaming} />
+      {!hasActivity && !last.usage && last.liveThinkingRounds?.[0] && (
+        <ThinkingRow text={last.liveThinkingRounds[0]} live={streaming} />
       )}
       {body}
       {!streaming && (copyText || rows.length > 0 || canUndo) && (

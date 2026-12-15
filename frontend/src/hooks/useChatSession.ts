@@ -63,6 +63,7 @@ export function useChatSession() {
   // back to its row. Reset per turn.
   const liveIds = useRef<string[]>([]);
   const liveTools = useRef<Map<string, string>>(new Map());
+  const livePending = useRef<Set<string>>(new Set());
   // Bumps whenever a tool that can change files finishes, so the file panel
   // knows to reload what it shows.
   const [filesVersion, setFilesVersion] = useState(0);
@@ -160,21 +161,27 @@ export function useChatSession() {
 
       liveIds.current = [];
       liveTools.current.clear();
+      livePending.current.clear();
+
+      let liveRound = 0;
+      let newRoundPending = false;
 
       /** Adds the call's row, or updates it if it is already shown -- by
        * call id, since progress reports arrive before the call is whole. */
       const upsertCall = (id: string, tool: string, args: Record<string, unknown>, chars?: number) => {
         const index = liveIds.current.indexOf(id);
+        const callRound = liveRound;
         if (index < 0) {
           liveIds.current.push(id);
           liveTools.current.set(id, tool);
         }
+        livePending.current.add(id);
         patchLine(botId, (l) => {
           const calls = l.liveCalls ?? [];
-          const call = { name: tool, args, pending: true, progress_chars: chars };
+          const call = { name: tool, args, pending: true, progress_chars: chars, round: callRound };
           return index < 0
             ? { ...l, liveCalls: [...calls, call] }
-            : { ...l, liveCalls: calls.map((c, i) => (i === index ? { ...c, ...call } : c)) };
+            : { ...l, liveCalls: calls.map((c, i) => (i === index ? { ...c, ...call, round: c.round ?? callRound } : c)) };
         });
       };
       const controller = new AbortController();
@@ -217,6 +224,10 @@ export function useChatSession() {
             patchLine(youId, (l) => ({ ...l, turnId: id, versions, canEdit, createdAt: l.createdAt ?? new Date().toISOString() }));
           },
           onToken: (piece) => {
+            if (newRoundPending) {
+              liveRound += 1;
+              newRoundPending = false;
+            }
             setActivity(null); // text arriving means the tool work is done
             // A step's text after tool calls starts its own paragraph,
             // instead of running on from the last step ("now.I need").
@@ -225,7 +236,18 @@ export function useChatSession() {
             patchLine(botId, (l) => ({ ...l, text: l.text && gap && !l.text.endsWith("\n\n") ? l.text + gap + piece : l.text + piece }));
           },
           onReasoning: (piece) => {
-            patchLine(botId, (l) => ({ ...l, liveThinking: (l.liveThinking ?? "") + piece }));
+            setActivity(null); // generating thinking, not running a tool
+            if (newRoundPending) {
+              liveRound += 1;
+              newRoundPending = false;
+            }
+            const r = liveRound;
+            patchLine(botId, (l) => {
+              const rounds = [...(l.liveThinkingRounds ?? [])];
+              while (rounds.length <= r) rounds.push("");
+              rounds[r] += piece;
+              return { ...l, liveThinkingRounds: rounds };
+            });
           },
           onActivityProgress: (id, tool, realPath, chars) => {
             const size = formatSize(chars);
@@ -244,10 +266,13 @@ export function useChatSession() {
             // And add it to the reply's own list, so the activity trail
             // builds up as the turn runs rather than appearing at the end.
             upsertCall(id, tool, args);
+            newRoundPending = true;
           },
           onActivityResult: (id, result) => {
             const index = liveIds.current.indexOf(id);
             if (index < 0) return;
+            livePending.current.delete(id);
+            if (livePending.current.size === 0) setActivity(null);
             if (WRITING_TOOLS.has(liveTools.current.get(id) ?? "")) setFilesVersion((v) => v + 1);
             patchLine(botId, (l) => ({
               ...l,
