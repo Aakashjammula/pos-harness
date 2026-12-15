@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+import time
 
 import numpy as np
 
@@ -70,11 +71,17 @@ class Segmenter:
         self._silence_ms = 0.0
         self._next_silence_tick_ms = 0.0
         self._speech_ms_in_turn = 0.0
+        self._last_speech_at: float | None = None
 
     @property
     def speech_ms(self) -> float:
         """Total confirmed speech duration in the current turn (ms)."""
         return self._speech_ms_in_turn
+
+    @property
+    def last_speech_at(self) -> float | None:
+        """Monotonic timestamp (seconds) of the last confirmed speech window in the current turn."""
+        return self._last_speech_at
 
     def turn_audio(self) -> np.ndarray:
         if not self._turn:
@@ -93,6 +100,7 @@ class Segmenter:
         self._silence_ms = 0.0
         self._next_silence_tick_ms = 0.0
         self._speech_ms_in_turn = 0.0
+        self._last_speech_at = None
 
     def _push_preroll(self, window: np.ndarray) -> None:
         self._preroll.append(window)
@@ -156,6 +164,7 @@ class Segmenter:
                     else:
                         self._turn.extend(self._cand)
                     self._speech_ms_in_turn += self._cand_ms
+                    self._last_speech_at = time.monotonic()
                     self._cand.clear()
                     self._cand_ms = 0.0
             else:
@@ -185,6 +194,7 @@ class Segmenter:
         if prob >= config.VAD_END_THRESHOLD:
             self._silence_ms = 0.0
             self._speech_ms_in_turn += self._win_ms
+            self._last_speech_at = time.monotonic()
             if self._piece_samples >= self._piece_cap_samples:
                 audio = np.concatenate(self._piece)
                 events.append(Piece(audio=audio))

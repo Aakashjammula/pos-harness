@@ -17,7 +17,7 @@ export type VoiceEvent =
   | { type: "speech_start" }
   | { type: "partial"; text: string }
   | { type: "segment"; text: string }
-  | { type: "turn"; text: string }
+  | { type: "turn"; text: string; speech_end_ms?: number }
   | { type: "barge_in" }
   | { type: "command"; name: VoiceCommandName }
   | { type: "level"; db: number }
@@ -352,7 +352,7 @@ export class VoiceSession {
 }
 
 export interface UseVoiceSessionOptions {
-  onTurn: (text: string) => void;
+  onTurn: (text: string, speechEndMs?: number) => void;
   onCommand?: (name: VoiceCommandName) => void;
   onBargeIn?: () => void;
   replying: boolean;
@@ -405,7 +405,7 @@ export function useVoiceSession(
       } else if (ev.type === "turn") {
         setLiveText("");
         setState("thinking");
-        optsRef.current.onTurn(ev.text);
+        optsRef.current.onTurn(ev.text, ev.speech_end_ms);
       } else if (ev.type === "barge_in") {
         optsRef.current.onBargeIn?.();
       } else if (ev.type === "command") {

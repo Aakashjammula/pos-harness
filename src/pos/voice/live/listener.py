@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -71,7 +72,8 @@ class Listener:
                 return
         if self._segmenter.speech_ms < config.BARGE_MIN_MS:
             return
-        if commands.match(text) is not None or self._passes_echo_guard(text):
+        cmd = commands.match(text)
+        if cmd in ("stop", "stop_listening") or self._passes_echo_guard(text):
             with self._lock:
                 if self._speaking and not self._barged_in:
                     self._barged_in = True
@@ -123,8 +125,10 @@ class Listener:
                     self._finish_turn()
 
     def _finish_turn(self) -> None:
+        last_speech_at = getattr(self._segmenter, "last_speech_at", None)
         text = self._stt.finish_turn().strip()
         self._segmenter.new_turn()
+        speech_end_ms = max(0, round((time.monotonic() - last_speech_at) * 1000)) if last_speech_at is not None else 0
         with self._lock:
             speaking = self._speaking
             already_barged = self._barged_in
@@ -134,19 +138,22 @@ class Listener:
             return
 
         cmd = commands.match(text)
-        if cmd is not None:
-            self._emit({"type": "command", "name": cmd})
-            return
-
         if speaking:
+            if cmd in ("stop", "stop_listening"):
+                self._emit({"type": "command", "name": cmd})
+                return
             if not self._passes_echo_guard(text):
                 return
             if not already_barged:
                 self._emit({"type": "barge_in"})
-            self._emit({"type": "turn", "text": text})
+            self._emit({"type": "turn", "text": text, "speech_end_ms": speech_end_ms})
             return
 
-        self._emit({"type": "turn", "text": text})
+        if cmd is not None:
+            self._emit({"type": "command", "name": cmd})
+            return
+
+        self._emit({"type": "turn", "text": text, "speech_end_ms": speech_end_ms})
 
     def close(self) -> None:
         with self._lock:

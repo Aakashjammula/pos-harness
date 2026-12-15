@@ -134,10 +134,11 @@ async def voice_session(ws: WebSocket) -> None:
     finally:
         if listener is not None:
             with contextlib.suppress(Exception):
-                await asyncio.to_thread(listener.close)
+                listener.close()
         with contextlib.suppress(RuntimeError):
             out_q.put_nowait(None)
-        with contextlib.suppress(Exception):
+        sender_task.cancel()
+        with contextlib.suppress(BaseException):
             await sender_task
         with contextlib.suppress(Exception):
             await ws.close()

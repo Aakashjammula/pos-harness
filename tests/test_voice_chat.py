@@ -98,3 +98,21 @@ def test_lowest_effort_none_without_levels():
     assert models_mod.lowest_effort("openai", info) is None
     info_levels = models_mod.ModelInfo(name="reasoner", thinking=("low", "medium", "high"))
     assert models_mod.lowest_effort("openai", info_levels) == "low"
+
+
+def test_voice_resume_keeps_voice_prompt_and_lowest_effort(client, tmp_path, monkeypatch):
+    seen = _capture_build_agent(monkeypatch, thinking=("low", "medium", "high"))
+    client.post(
+        "/chat/stream",
+        headers=H,
+        json={
+            "message": "",
+            "thread_id": "t-voice-resume",
+            "resume": {"decision": "approve", "always": False},
+            "folder": str(tmp_path),
+            "model": "lmstudio:gpt-oss",
+            "voice": True,
+        },
+    )
+    assert prompt.VOICE_PROMPT in (seen["kwargs"].get("extra_instructions") or "")
+    assert seen["kwargs"].get("reasoning_effort") == "low"

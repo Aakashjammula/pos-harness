@@ -113,7 +113,9 @@ def test_turn_flow(monkeypatch: pytest.MonkeyPatch):
         types = [e["type"] for e in events]
         assert "speech_start" in types
         assert "segment" in types
-        assert {"type": "turn", "text": "open the parser"} in events
+        turn = next(e for e in events if e["type"] == "turn")
+        assert turn["text"] == "open the parser"
+        assert isinstance(turn.get("speech_end_ms"), int) and turn["speech_end_ms"] >= 0
         ws.send_json({"type": "end"})
 
 
@@ -191,7 +193,61 @@ def test_real_barge_in(monkeypatch: pytest.MonkeyPatch):
         assert "barge_in" in types
         assert "turn" in types
         assert types.index("barge_in") < types.index("turn")
-        assert {"type": "turn", "text": "wait, use the other file"} in events
+        turn = next(e for e in events if e["type"] == "turn")
+        assert turn["text"] == "wait, use the other file"
+        assert isinstance(turn.get("speech_end_ms"), int) and turn["speech_end_ms"] >= 0
+        ws.send_json({"type": "end"})
+
+
+def test_yeah_backchannel_does_not_interrupt_while_speaking(monkeypatch: pytest.MonkeyPatch):
+    probs = _speech_and_pause_probs()
+    monkeypatch.setattr(
+        routes_voice_session,
+        "make_listener",
+        _make_fake_listener_factory(probs, ["Yeah."]),
+    )
+    client = TestClient(app)
+    with client.websocket_connect("/voice/session") as ws:
+        ws.send_json({"type": "start"})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "speaking", "on": True, "text": "all forty tests pass"})
+
+        total_frames = (len(probs) * config.VAD_WINDOW_SAMPLES) // config.FRAME_SAMPLES + 2
+        for _ in range(total_frames):
+            ws.send_bytes(_pcm_frame())
+        ws.send_json({"type": "end"})
+
+        events = []
+        while True:
+            try:
+                events.append(ws.receive_json())
+            except Exception:
+                break
+
+        assert not any(e["type"] == "barge_in" for e in events)
+        assert not any(e["type"] == "command" for e in events)
+        assert not any(e["type"] == "turn" for e in events)
+
+
+def test_stop_command_interrupts_while_speaking(monkeypatch: pytest.MonkeyPatch):
+    probs = _speech_and_pause_probs()
+    monkeypatch.setattr(
+        routes_voice_session,
+        "make_listener",
+        _make_fake_listener_factory(probs, ["Stop."]),
+    )
+    client = TestClient(app)
+    with client.websocket_connect("/voice/session") as ws:
+        ws.send_json({"type": "start"})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_json({"type": "speaking", "on": True, "text": "all forty tests pass"})
+
+        total_frames = (len(probs) * config.VAD_WINDOW_SAMPLES) // config.FRAME_SAMPLES + 2
+        for _ in range(total_frames):
+            ws.send_bytes(_pcm_frame())
+
+        events = _drain_until(ws, {"command"})
+        assert {"type": "command", "name": "stop"} in events
         ws.send_json({"type": "end"})
 
 

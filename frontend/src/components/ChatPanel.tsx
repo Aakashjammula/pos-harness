@@ -348,17 +348,19 @@ export function ChatPanel({
     return () => window.removeEventListener("keydown", onKey, { capture: true });
   }, [voiceActive, cancelVoice]);
   // Hands-free voice mode session.
-  const [queuedVoice, setQueuedVoice] = useState<string | null>(null);
+  const [queuedVoice, setQueuedVoice] = useState<{ text: string; speechEndMs?: number } | null>(null);
   const [speakReplies, setSpeakReplies] = useState(true);
   const [voiceLatencyMs, setVoiceLatencyMs] = useState<number | null>(null);
   const lastTurnSentAtRef = useRef<number | null>(null);
   const activeSpeechRef = useRef<{ stop: () => void } | null>(null);
   const replyingRef = useRef(replying);
-  replyingRef.current = replying;
   const pendingApprovalRef = useRef(pendingApproval);
-  pendingApprovalRef.current = pendingApproval;
   const onAnswerApprovalRef = useRef(onAnswerApproval);
-  onAnswerApprovalRef.current = onAnswerApproval;
+  useEffect(() => {
+    replyingRef.current = replying;
+    pendingApprovalRef.current = pendingApproval;
+    onAnswerApprovalRef.current = onAnswerApproval;
+  }, [replying, pendingApproval, onAnswerApproval]);
 
   const stopSpeaking = () => {
     const cur = activeSpeechRef.current;
@@ -369,16 +371,17 @@ export function ChatPanel({
   const voiceMode = useVoiceSession(threadId, {
     replying,
     activity,
-    onTurn: (text) => {
+    onTurn: (text, speechEndMs) => {
       const cleaned = text.trim();
       if (!cleaned) return;
       const now = performance.now();
       if (replyingRef.current) {
-        setQueuedVoice(cleaned);
+        setQueuedVoice({ text: cleaned, speechEndMs });
         return;
       }
       lastTurnSentAtRef.current = now;
-      onSendText(cleaned, undefined, undefined, undefined, undefined, true, { speech_end_to_send_ms: 0 });
+      const timing = speechEndMs !== undefined ? { speech_end_to_send_ms: speechEndMs } : undefined;
+      onSendText(cleaned, undefined, undefined, undefined, undefined, true, timing);
       setLevelChanged(false);
     },
     onBargeIn: () => {
@@ -398,25 +401,28 @@ export function ChatPanel({
     },
   });
 
+  const setVoiceSpeaking = voiceMode.setSpeaking;
   const speak = useRef<(text: string) => void>(() => {});
-  speak.current = (text: string) => {
-    const clean = text.trim();
-    if (!clean) return;
-    stopSpeaking();
-    voiceMode.setSpeaking(true, clean);
-    activeSpeechRef.current = speakText(clean, {
-      onStart: () => {
-        if (lastTurnSentAtRef.current !== null) {
-          setVoiceLatencyMs(Math.round(performance.now() - lastTurnSentAtRef.current));
-          lastTurnSentAtRef.current = null;
-        }
-      },
-      onEnd: () => {
-        activeSpeechRef.current = null;
-        voiceMode.setSpeaking(false, "");
-      },
-    });
-  };
+  useEffect(() => {
+    speak.current = (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      stopSpeaking();
+      setVoiceSpeaking(true, clean);
+      activeSpeechRef.current = speakText(clean, {
+        onStart: () => {
+          if (lastTurnSentAtRef.current !== null) {
+            setVoiceLatencyMs(Math.round(performance.now() - lastTurnSentAtRef.current));
+            lastTurnSentAtRef.current = null;
+          }
+        },
+        onEnd: () => {
+          activeSpeechRef.current = null;
+          setVoiceSpeaking(false, "");
+        },
+      });
+    };
+  }, [setVoiceSpeaking]);
 
   // Stop speech cleanly if voice mode turns off.
   useEffect(() => {
@@ -428,7 +434,10 @@ export function ChatPanel({
   // Flush queued voice turn as soon as the current reply finishes.
   useEffect(() => {
     if (replying || queuedVoice === null) return;
-    onSendText(queuedVoice, undefined, undefined, undefined, undefined, true);
+    lastTurnSentAtRef.current = performance.now();
+    const timing =
+      queuedVoice.speechEndMs !== undefined ? { speech_end_to_send_ms: queuedVoice.speechEndMs } : undefined;
+    onSendText(queuedVoice.text, undefined, undefined, undefined, undefined, true, timing);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- flush queue on reply end
     setQueuedVoice(null);
     setLevelChanged(false);
@@ -1171,7 +1180,7 @@ export function ChatPanel({
                 )}
                 {queuedVoice && (
                   <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[11px] text-text-muted">
-                    will send next: “{queuedVoice.length > 40 ? `${queuedVoice.slice(0, 40)}…` : queuedVoice}”
+                    will send next: “{queuedVoice.text.length > 40 ? `${queuedVoice.text.slice(0, 40)}…` : queuedVoice.text}”
                   </span>
                 )}
                 {voiceMode.clipping && (

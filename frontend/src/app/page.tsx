@@ -775,6 +775,7 @@ export default function Home() {
               restricted: isRestricted,
               model,
               resume: { decision, always: false },
+              voice: true,
             })
           }
           notice={
