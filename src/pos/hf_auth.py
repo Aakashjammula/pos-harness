@@ -1,34 +1,74 @@
 """Hugging Face login, for downloading gated models (e.g. Phonon TTS).
 
 A token is found, in order, in:
-1. pos's own copy (`~/.config/pos/hf-token`, 0600), saved by "Log in";
+1. pos's own login: "Sign in with Hugging Face" (`~/.config/pos/hf-login.json`,
+   an OAuth token pos refreshes before it expires), then a pasted token
+   (`~/.config/pos/hf-token`). Both files are owner-only (0600).
 2. the `HF_TOKEN` environment variable;
-3. the file `HF_TOKEN_PATH` names, or the `hf auth login` token file
-   (`$HF_HOME/token`, default `~/.cache/huggingface/token`).
+3. the Hugging Face CLI login (`hf auth login`), read with
+   `huggingface_hub.get_token()` when installed so expired CLI sign-ins are
+   refreshed, else from `HF_TOKEN_PATH` / `$HF_HOME/token`.
 
-The token is only ever sent to huggingface.co: to check it (`whoami`) and on
-downloads of gated models. Logging out forgets pos's copy only; a token that
-came from the environment or `hf auth login` stays where it is.
+2 and 3 are skipped while "Stop using in pos" is on (`hf-ignore-external`).
+pos never writes or deletes Hugging Face's own files.
+
+A token is only ever sent to huggingface.co, is never logged, and is never
+returned by pos's API.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import secrets
 import tempfile
 import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 
 HF_HOST = "huggingface.co"
-WHOAMI_URL = f"https://{HF_HOST}/api/whoami-v2"
-TOKEN_PATH = Path.home() / ".config" / "pos" / "hf-token"
+HF_URL = f"https://{HF_HOST}"
+WHOAMI_URL = f"{HF_URL}/api/whoami-v2"
+DEVICE_URL = f"{HF_URL}/oauth/device"
+OAUTH_TOKEN_URL = f"{HF_URL}/oauth/token"
+# openid+profile: who you are; gated-repos: read public gated repos you were granted.
+OAUTH_SCOPE = "openid profile gated-repos"
+DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+
+CONFIG_DIR = Path.home() / ".config" / "pos"
+TOKEN_PATH = CONFIG_DIR / "hf-token"
+LOGIN_PATH = CONFIG_DIR / "hf-login.json"
+EXTERNAL_OFF_PATH = CONFIG_DIR / "hf-ignore-external"
+
+REFRESH_MARGIN = 600  # refresh an OAuth token this many seconds before it expires
 _LOCK = threading.Lock()
+# Tests swap these.
+_TRANSPORT: httpx.BaseTransport | None = None
+_now: Callable[[], float] = time.time
 
 
 class HfAuthError(RuntimeError):
     """The token was refused, or Hugging Face could not be reached."""
+
+
+def oauth_client_id() -> str:
+    return (os.environ.get("POS_HF_OAUTH_CLIENT_ID") or "").strip()
+
+
+def _client(transport: httpx.BaseTransport | None = None, timeout: float = 15.0) -> httpx.Client:
+    kwargs: dict[str, Any] = {"timeout": timeout}
+    t = transport or _TRANSPORT
+    if t is not None:
+        kwargs["transport"] = t
+    return httpx.Client(**kwargs)
+
+
+# ── files ──────────────────────────────────────────────────────────────────
 
 
 def _read(path: Path) -> str | None:
@@ -39,6 +79,65 @@ def _read(path: Path) -> str | None:
     return text or None
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Atomically writes `text` to an owner-only (0600) file."""
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _unlink(path: Path) -> bool:
+    try:
+        path.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _load_login() -> dict[str, Any] | None:
+    raw = _read(LOGIN_PATH)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("access_token"), str) or not data["access_token"]:
+        return None
+    return data
+
+
+def _save_login(data: dict[str, Any]) -> None:
+    _write_private(LOGIN_PATH, json.dumps(data) + "\n")
+
+
+def external_ignored() -> bool:
+    return EXTERNAL_OFF_PATH.exists()
+
+
+def set_external_ignored(ignored: bool) -> None:
+    with _LOCK:
+        if ignored:
+            _write_private(EXTERNAL_OFF_PATH, "1\n")
+        else:
+            _unlink(EXTERNAL_OFF_PATH)
+
+
+# ── finding a token ────────────────────────────────────────────────────────
+
+
 def _cli_token_path() -> Path:
     if os.environ.get("HF_TOKEN_PATH"):
         return Path(os.environ["HF_TOKEN_PATH"]).expanduser()
@@ -47,94 +146,365 @@ def _cli_token_path() -> Path:
     return base / "token"
 
 
-def find_token() -> tuple[str | None, str | None]:
-    """(token, source), where source is "pos", "env" or "hf-cli"."""
+def _hub_get_token() -> Callable[[], str | None] | None:
+    """huggingface_hub's get_token (refreshes expired CLI OAuth logins), if installed."""
+    try:
+        from huggingface_hub import get_token
+    except Exception:
+        return None
+    return get_token
+
+
+def _cli_token() -> str | None:
+    get = _hub_get_token()
+    if get is not None:
+        try:
+            token = get()
+        except Exception:
+            token = None
+        if token:
+            return token.strip() or None
+    return _read(_cli_token_path())
+
+
+def _refresh_login(login: dict[str, Any]) -> dict[str, Any]:
+    """Exchanges the refresh token for a new access token and saves it."""
+    refresh = login.get("refresh_token")
+    client_id = login.get("client_id") or oauth_client_id()
+    if not refresh or not client_id:
+        raise HfAuthError("Your Hugging Face sign-in expired. Sign in again.")
+    try:
+        with _client() as c:
+            resp = c.post(
+                OAUTH_TOKEN_URL,
+                data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id},
+            )
+        data = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HfAuthError("Could not reach Hugging Face to renew the sign-in.") from exc
+    if not isinstance(data, dict) or not data.get("access_token"):
+        raise HfAuthError("Your Hugging Face sign-in expired. Sign in again.")
+    new = {
+        **login,
+        "access_token": data["access_token"],
+        "refresh_token": data.get("refresh_token") or refresh,
+        "expires_at": int(_now()) + int(data.get("expires_in") or 3600),
+    }
+    _save_login(new)
+    return new
+
+
+def _oauth_token(*, refresh: bool) -> str | None:
+    login = _load_login()
+    if login is None:
+        return None
+    expires_at = login.get("expires_at")
+    if refresh and isinstance(expires_at, (int, float)) and expires_at - _now() < REFRESH_MARGIN:
+        with _LOCK:
+            login = _load_login() or login  # another thread may have refreshed it
+            if login.get("expires_at", 0) - _now() < REFRESH_MARGIN:
+                try:
+                    login = _refresh_login(login)
+                except HfAuthError:
+                    pass  # keep the old token; status() reports the expiry
+    return login["access_token"]
+
+
+def find_token(*, refresh: bool = True) -> tuple[str | None, str | None]:
+    """(token, source). Source is "oauth" or "pasted" (pos's own login),
+    "env" (HF_TOKEN) or "hf-cli"."""
+    token = _oauth_token(refresh=refresh)
+    if token:
+        return token, "oauth"
     token = _read(TOKEN_PATH)
     if token:
-        return token, "pos"
+        return token, "pasted"
+    if external_ignored():
+        return None, None
+    return _external_token()
+
+
+def _external_token() -> tuple[str | None, str | None]:
     env = (os.environ.get("HF_TOKEN") or "").strip()
     if env:
         return env, "env"
-    token = _read(_cli_token_path())
+    token = _cli_token()
     if token:
         return token, "hf-cli"
     return None, None
 
 
+# ── checking a token ───────────────────────────────────────────────────────
+
+
 def whoami(token: str, *, transport: httpx.BaseTransport | None = None, timeout: float = 15.0) -> dict[str, Any]:
-    """Who the token belongs to. Raises HfAuthError if it is refused."""
-    kwargs: dict[str, Any] = {"timeout": timeout}
-    if transport is not None:
-        kwargs["transport"] = transport
+    """Who the token belongs to, and whether it may read gated repos
+    (`can_read_gated`: True, False, or None when unknown). Raises HfAuthError if refused."""
     try:
-        with httpx.Client(**kwargs) as client:
+        with _client(transport, timeout) as client:
             resp = client.get(WHOAMI_URL, headers={"Authorization": f"Bearer {token}"})
     except httpx.HTTPError as exc:
-        raise HfAuthError(f"Could not reach Hugging Face: {exc}") from exc
+        raise HfAuthError("Could not reach Hugging Face.") from exc
     if resp.status_code == 401:
         raise HfAuthError("Hugging Face did not accept this token. Check it and try again.")
     if resp.status_code != 200:
         raise HfAuthError(f"Hugging Face answered HTTP {resp.status_code}.")
     data = resp.json()
-    return {"name": data.get("name") or "", "fullname": data.get("fullname") or ""}
+    access = ((data.get("auth") or {}).get("accessToken")) or {}
+    role = access.get("role")
+    if role == "fineGrained":
+        can: bool | None = bool((access.get("fineGrained") or {}).get("canReadGatedRepos"))
+    elif role in ("read", "write"):
+        can = True
+    else:
+        can = None
+    return {"name": data.get("name") or "", "fullname": data.get("fullname") or "", "can_read_gated": can}
 
 
 def status(*, check: bool = True, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
-    """Whether a token is available, where from, and (if `check`) whose it is."""
+    """What pos uses to download gated models. Never includes a token."""
     token, source = find_token()
+    out: dict[str, Any] = {
+        "logged_in": bool(token),
+        "source": source,
+        "name": None,
+        "can_read_gated": None,
+        "expires_at": None,
+        "error": None,
+        "ignored_source": None,
+        "oauth_available": bool(oauth_client_id()),
+    }
     if not token:
-        return {"logged_in": False, "source": None, "name": None, "error": None}
-    out: dict[str, Any] = {"logged_in": True, "source": source, "name": None, "error": None}
+        if external_ignored():
+            out["ignored_source"] = _external_token()[1]
+        return out
+    if source == "oauth":
+        login = _load_login() or {}
+        out["name"] = login.get("username") or None
+        out["can_read_gated"] = True  # granted with the gated-repos scope
+        exp = login.get("expires_at")
+        out["expires_at"] = exp if isinstance(exp, (int, float)) else None
+        if out["expires_at"] is not None and out["expires_at"] <= _now():
+            out["error"] = "Your Hugging Face sign-in expired. Sign in again."
+            return out
     if check:
         try:
-            out["name"] = whoami(token, transport=transport)["name"]
+            who = whoami(token, transport=transport)
         except HfAuthError as exc:
             out["error"] = str(exc)
+        else:
+            out["name"] = who["name"] or out["name"]
+            if source != "oauth":
+                out["can_read_gated"] = who["can_read_gated"]
     return out
 
 
+# ── logging in and out ─────────────────────────────────────────────────────
+
+
 def save_token(token: str, *, transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
-    """Checks `token` with Hugging Face, then keeps it for pos (owner-only file)."""
+    """Checks a pasted `token` with Hugging Face, then keeps it as pos's login
+    (replacing a sign-in) and turns external tokens back on."""
     token = token.strip()
     if not token:
         raise HfAuthError("Paste a Hugging Face access token.")
+    if len(token) > 512 or any(c.isspace() for c in token):
+        raise HfAuthError("That doesn't look like a Hugging Face token.")
     who = whoami(token, transport=transport)
     with _LOCK:
-        TOKEN_PATH.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=TOKEN_PATH.parent, prefix=".hf-token.", suffix=".tmp")
-        try:
-            if os.name != "nt" and hasattr(os, "fchmod"):
-                os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(token + "\n")
-            os.replace(tmp, TOKEN_PATH)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _write_private(TOKEN_PATH, token + "\n")
+        _unlink(LOGIN_PATH)
+        _unlink(EXTERNAL_OFF_PATH)
     return who
 
 
 def forget_token() -> bool:
-    """Removes pos's copy of the token. Returns whether there was one."""
+    """Removes pos's own login (sign-in and pasted token). Returns whether there was one."""
     with _LOCK:
-        try:
-            TOKEN_PATH.unlink()
-            return True
-        except FileNotFoundError:
-            return False
+        a = _unlink(LOGIN_PATH)
+        b = _unlink(TOKEN_PATH)
+    return a or b
+
+
+def logout() -> str | None:
+    """Stops using the current token. pos's own login is deleted; a token from
+    HF_TOKEN or the CLI is ignored from now on (its files are left alone).
+    Returns the source that was in use."""
+    _token, source = find_token(refresh=False)
+    if source in ("oauth", "pasted"):
+        forget_token()
+    elif source in ("env", "hf-cli"):
+        set_external_ignored(True)
+    return source
 
 
 def auth_header_for(url: str) -> dict[str, str]:
     """An Authorization header for `url` if it is on huggingface.co and a
     token is available; otherwise none. Never for any other host."""
     try:
-        host = httpx.URL(url).host
+        parsed = httpx.URL(url)
     except Exception:
         return {}
-    if host != HF_HOST:
+    if parsed.scheme != "https" or parsed.host != HF_HOST:
         return {}
     token, _source = find_token()
     return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+# ── "Sign in with Hugging Face" (OAuth device flow, RFC 8628) ──────────────
+
+
+@dataclass
+class DeviceFlow:
+    id: str
+    user_code: str
+    verification_uri: str
+    verification_uri_complete: str
+    expires_in: int
+    interval: int
+    client_id: str
+    device_code: str = field(repr=False)
+    state: str = "pending"  # pending | done | denied | expired | cancelled | error
+    error: str | None = None
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def public(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "user_code": self.user_code,
+            "verification_uri": self.verification_uri,
+            "verification_uri_complete": self.verification_uri_complete,
+            "expires_in": self.expires_in,
+            "state": self.state,
+            "error": self.error,
+        }
+
+
+_FLOWS: dict[str, DeviceFlow] = {}
+
+
+def _hf_link(url: Any, fallback: str) -> str:
+    """Only huggingface.co https links are shown to the user."""
+    try:
+        u = httpx.URL(str(url))
+    except Exception:
+        return fallback
+    return str(u) if u.scheme == "https" and u.host == HF_HOST else fallback
+
+
+def request_device_code() -> DeviceFlow:
+    client_id = oauth_client_id()
+    if not client_id:
+        raise HfAuthError("Sign in with Hugging Face isn't set up (POS_HF_OAUTH_CLIENT_ID). Paste a token instead.")
+    try:
+        with _client() as c:
+            resp = c.post(DEVICE_URL, data={"client_id": client_id, "scope": OAUTH_SCOPE})
+        data = resp.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HfAuthError("Could not reach Hugging Face.") from exc
+    if resp.status_code != 200 or not isinstance(data, dict) or not data.get("device_code") or not data.get("user_code"):
+        raise HfAuthError(f"Hugging Face could not start the sign-in (HTTP {resp.status_code}).")
+    verify = _hf_link(data.get("verification_uri"), f"{HF_URL}/oauth/device")
+    return DeviceFlow(
+        id=secrets.token_urlsafe(16),
+        user_code=str(data["user_code"])[:32],
+        verification_uri=verify,
+        verification_uri_complete=_hf_link(data.get("verification_uri_complete"), verify),
+        expires_in=int(data.get("expires_in") or 900),
+        interval=max(1, int(data.get("interval") or 5)),
+        client_id=client_id,
+        device_code=str(data["device_code"]),
+    )
+
+
+def run_device_flow(flow: DeviceFlow, *, wait: Callable[[float], bool] | None = None) -> None:
+    """Polls until the user approves, denies, the code expires, or the flow is
+    cancelled; on approval saves the login. `wait(seconds)` returns True to stop."""
+    wait = wait or flow.cancel_event.wait
+    interval = flow.interval
+    deadline = _now() + flow.expires_in
+    try:
+        while True:
+            if wait(interval) or flow.cancel_event.is_set():
+                flow.state = "cancelled"
+                return
+            if _now() >= deadline:
+                flow.state, flow.error = "expired", "The code expired. Start again."
+                return
+            try:
+                with _client() as c:
+                    resp = c.post(
+                        OAUTH_TOKEN_URL,
+                        data={"grant_type": DEVICE_GRANT, "device_code": flow.device_code, "client_id": flow.client_id},
+                    )
+                data = resp.json() if resp.status_code < 500 else None
+            except (httpx.HTTPError, ValueError):
+                data = None  # transient: keep polling until the deadline
+            if not isinstance(data, dict):
+                continue
+            if data.get("access_token"):
+                _finish_device_flow(flow, data)
+                return
+            err = data.get("error")
+            if err == "authorization_pending" or err is None:
+                continue
+            if err == "slow_down":
+                interval += 5
+            elif err == "expired_token":
+                flow.state, flow.error = "expired", "The code expired. Start again."
+                return
+            elif err == "access_denied":
+                flow.state, flow.error = "denied", "Sign-in was declined on Hugging Face."
+                return
+            else:
+                flow.state, flow.error = "error", f"Hugging Face refused the sign-in ({str(err)[:60]})."
+                return
+    except Exception as exc:  # never leave a flow stuck in "pending"
+        flow.state = "error"
+        flow.error = str(exc) if isinstance(exc, HfAuthError) else "Sign-in failed."
+
+
+def _finish_device_flow(flow: DeviceFlow, data: dict[str, Any]) -> None:
+    token = str(data["access_token"])
+    who = whoami(token)
+    with _LOCK:
+        _save_login({
+            "access_token": token,
+            "refresh_token": data.get("refresh_token"),
+            "expires_at": int(_now()) + int(data.get("expires_in") or 3600),
+            "username": who["name"],
+            "client_id": flow.client_id,
+        })
+        _unlink(TOKEN_PATH)
+        _unlink(EXTERNAL_OFF_PATH)
+    flow.state = "done"
+
+
+def start_device_flow() -> DeviceFlow:
+    """Starts a sign-in and polls for it in the background. One at a time."""
+    flow = request_device_code()
+    with _LOCK:
+        for old in _FLOWS.values():
+            old.cancel_event.set()
+        _FLOWS.clear()
+        _FLOWS[flow.id] = flow
+    _spawn(flow)
+    return flow
+
+
+def _spawn(flow: DeviceFlow) -> None:
+    threading.Thread(target=run_device_flow, args=(flow,), name="hf-device-login", daemon=True).start()
+
+
+def get_device_flow(flow_id: str) -> DeviceFlow | None:
+    return _FLOWS.get(flow_id)
+
+
+def cancel_device_flow(flow_id: str) -> bool:
+    flow = _FLOWS.get(flow_id)
+    if flow is None:
+        return False
+    flow.cancel_event.set()
+    if flow.state == "pending":
+        flow.state = "cancelled"
+    return True

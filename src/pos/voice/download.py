@@ -246,7 +246,7 @@ def download_model(
                     f"Hugging Face refused the download. Open {page}, accept the model's terms, then try again."
                 )
             raise DownloadError(
-                f"This model needs a Hugging Face login. Log in under Settings → Voice, accept its terms at {page}, then try again."
+                f"This model needs a Hugging Face login. Log in under Settings → Text to speech, accept its terms at {page}, then try again."
             )
         detail = "; ".join(errors) or "no download source"
         raise DownloadError(f"Download failed from every source ({detail}). Try again to resume.")

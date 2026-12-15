@@ -296,7 +296,7 @@ export function ReadAloudSettings() {
           <SectionTitle hint="Needed only to download Phonon, which asks you to accept its terms first.">
             Hugging Face account
           </SectionTitle>
-          <HuggingFaceLogin bare />
+          <HuggingFaceLogin bare onChange={(h) => setHfLoggedIn(h.logged_in && !h.error)} />
         </section>
       )}
     </div>

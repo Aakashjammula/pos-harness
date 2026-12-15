@@ -136,6 +136,23 @@ def _api_token(_throwaway_database, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_personal_hf_login(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """The user's own Hugging Face logins (pos's and the CLI's) never leak into a test."""
+    from pos import hf_auth
+
+    d = tmp_path_factory.mktemp("no-hf-login")
+    monkeypatch.setattr(hf_auth, "TOKEN_PATH", d / "hf-token")
+    monkeypatch.setattr(hf_auth, "LOGIN_PATH", d / "hf-login.json")
+    monkeypatch.setattr(hf_auth, "EXTERNAL_OFF_PATH", d / "hf-ignore-external")
+    monkeypatch.setattr(hf_auth, "_hub_get_token", lambda: None)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.delenv("POS_HF_OAUTH_CLIENT_ID", raising=False)
+    monkeypatch.setenv("HF_HOME", str(d / "hf-home"))
+    monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_personal_skills(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
     """The user's own ~/.config/pos/skills never leaks into a test."""
     from pos import agent
