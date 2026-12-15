@@ -86,6 +86,12 @@ from pos import routes_projects
 from pos import routes_providers
 from pos import routes_schedules
 from pos import routes_search
+from pos import routes_system
+from pos import routes_voice
+from pos import routes_voice_session
+from pos import routes_hf
+from pos import routes_tts
+from pos.voice import settings as voice_settings
 from pos import providers as providers_mod
 from pos import sandbox
 from pos import schedules
@@ -187,6 +193,10 @@ class ChatBody(BaseModel):
     restricted: bool = False
     # Optional Chat Mode project id (injects project instructions & knowledge files).
     project_id: str | None = None
+    # True when this turn came from hands-free voice mode.
+    voice: bool = False
+    # Optional client-measured voice mode timings (e.g. speech_end_to_send_ms).
+    voice_timing: dict[str, Any] | None = None
 
 
 class StopBody(BaseModel):
@@ -611,6 +621,11 @@ app.include_router(routes_schedules.router)
 app.include_router(routes_commands.router)
 app.include_router(routes_projects.router)
 app.include_router(routes_search.router)
+app.include_router(routes_system.router)
+app.include_router(routes_voice.router)
+app.include_router(routes_voice_session.router)
+app.include_router(routes_hf.router)
+app.include_router(routes_tts.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -1005,6 +1020,16 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         # Before the agent: its shell commands watch this too, so Stop
         # kills one that is running instead of waiting for it.
         stop = threading.Event()
+        voice_extra = project_ctx
+        if body.voice:
+            voice_extra = f"{project_ctx}\n\n{prompt.VOICE_PROMPT}" if project_ctx else prompt.VOICE_PROMPT
+        provider_name = config.split_model(model_spec)[0]
+        if body.reasoning_effort:
+            send_effort = models_mod.effort_to_send(provider_name, model_info, body.reasoning_effort)
+        elif body.voice and voice_settings.load().get("fast_answers", True):
+            send_effort = models_mod.lowest_effort(provider_name, model_info)
+        else:
+            send_effort = None
         try:
             # Off the event loop, like every other slow step here: a
             # blocked loop can't even read a /chat/stop request.
@@ -1031,15 +1056,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 allow_browser=unattended.allow_browser if unattended is not None else True,
                 sandbox_level=chat_level,
                 trusted=not restricted,
-                extra_instructions=project_ctx,
+                extra_instructions=voice_extra,
                 # Only a level this model has, in its provider's words; a
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.
-                reasoning_effort=models_mod.effort_to_send(
-                    config.split_model(model_spec)[0],
-                    model_info,
-                    body.reasoning_effort,
-                ),
+                reasoning_effort=send_effort,
             )
         except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
             yield _sse("error", {"message": errors.explain(e, model_spec)})
@@ -1248,6 +1269,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             first = out.get("first_token_at")
             payload["usage"]["ttft_ms"] = round((first - started) * 1000) if first else None
             payload["usage"]["total_ms"] = round((time.monotonic() - started) * 1000)
+            if body.voice_timing and isinstance(body.voice_timing.get("speech_end_to_send_ms"), (int, float)):
+                payload["usage"]["voice_turn_ms"] = round(float(body.voice_timing["speech_end_to_send_ms"]))
             payload["usage"]["snapshot"] = snapshot
             if rejected:
                 payload["usage"]["rejected_approval"] = True

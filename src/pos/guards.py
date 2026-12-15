@@ -26,6 +26,10 @@ _PATH_ARGS = ("file_path", "path")
 # shell sandbox (sandbox.py) and the UI's file routes (files.py).
 # Folders that hold credentials as a whole.
 SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure"})
+# Folders that are secret only at this place (parts, in order), wherever that
+# place sits in a path: pos's saved voice recordings, not any project folder
+# that happens to be called voice-recordings.
+SECRET_DIR_PATHS = ((".config", "pos", "voice-recordings"),)
 # Files whose exact name says they hold credentials.
 SECRET_FILE_NAMES = frozenset({
     ".netrc", ".pgpass", "credentials.json", ".git-credentials", ".npmrc", ".pypirc", ".dockercfg",
@@ -41,6 +45,21 @@ SECRET_TAILS = (
 )
 
 
+def in_private_pos_dir(target: Path) -> bool:
+    """Whether a resolved path is inside a folder of pos's own that agents may
+    never read (saved voice recordings), wherever the open folder is. Compared
+    as real paths, so it holds when the open folder is ~/.config or ~/.config/pos
+    and the path is given relative to it."""
+    from pos.voice import recordings  # late: tests point it elsewhere
+
+    try:
+        private = Path(recordings.RECORDINGS_DIR).resolve()
+        target = Path(target).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target == private or private in target.parents
+
+
 def is_secret_name(name: str) -> bool:
     """Whether a file name looks like it holds credentials."""
     name = name.lower()
@@ -53,11 +72,26 @@ def is_secret_name(name: str) -> bool:
     )
 
 
+def _has_run(parts: list[str], run: tuple[str, ...]) -> bool:
+    n = len(run)
+    return any(tuple(parts[i : i + n]) == run for i in range(len(parts) - n + 1))
+
+
+def is_secret_dir(path: str) -> bool:
+    """Whether a folder is a credentials folder (its own name, or where it sits)."""
+    lowered = [p.lower() for p in path.replace("\\", "/").split("/") if p]
+    if not lowered:
+        return False
+    return lowered[-1] in SECRET_DIRS or any(tuple(lowered[-len(run):]) == run for run in SECRET_DIR_PATHS)
+
+
 def is_secret_path(path: str) -> bool:
     """Whether any part of a path is a secret file or a credentials folder."""
     parts = [p for p in path.replace("\\", "/").split("/") if p]
     lowered = [p.lower() for p in parts]
     if any(p in SECRET_DIRS or is_secret_name(p) for p in lowered):
+        return True
+    if any(_has_run(lowered, run) for run in SECRET_DIR_PATHS):
         return True
     return any(tuple(lowered[-len(tail):]) == tail for tail in SECRET_TAILS if len(lowered) >= len(tail))
 
@@ -147,6 +181,10 @@ def _in_data_dir(
         data = Path(db.DB_DIR).resolve()
     except (OSError, RuntimeError):
         return False
+    # Saved voice recordings, by real path: holds through symlinks (a linked
+    # ~/.config) and whatever folder is open.
+    if any(in_private_pos_dir(real) for real in candidates):
+        return True
     chats_dir = (data / "chats").resolve()
     uploads_dir = (data / "uploads").resolve()
     allowed_uploads: Path | None = None

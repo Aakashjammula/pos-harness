@@ -16,6 +16,8 @@ minor bump can include breaking changes).
 - **Read-only Explore subagent** — isolated `explore_codebase` tool (`list_files`, `search_text`, `read_snippet`) to protect 32K–64K local model context windows.
 - **Usage accuracy & Export** — persistent per-chat `session_stats` that outlive deletion (no chat text), local-timezone days & peak hour, labeled Sun–Sat calendar heatmap, structured Tools & Activity cards, and streaming `Export all chats` JSON download (`GET /usage/export`).
 - **Local MCP presets & skills** — 9 one-click local `uvx`/stdio connectors (PostgreSQL, SQLite, Docker, Gmail, Obsidian, Blender, Git, Fetch, Time), plus `uv` and `yt-dlp` skills.
+- **System monitor** — live CPU, RAM, and per-GPU utilization/VRAM status line in the sidebar bottom (with click-to-open popover showing GPU-memory processes like LM Studio's `llama-server`) and a **Settings → System** hardware tab with Rescan (`GET /system/hardware`, `GET /system/usage`).
+- **Voice input** — mic button in the composer (click to start/stop, Esc to cancel, inserts text at cursor, keeps failed clips for retry/attach), first-click setup and **Settings → Voice** tab supporting local private transcription (`transcribe.cpp` optional `voice` extra + resumable SHA-256-verified Cohere Transcribe 2 Nano Q8 download) or browser speech, GPU memory warnings powered by the system monitor, and opt-in **Keep my recordings** (`~/.config/pos/voice-recordings/`, blocked from agent file tools and the shell sandbox).
 - **Per-thread uploads** — uploaded images and documents saved in `data/uploads/<thread_id>/`, readable read-only by `read_file`/`ls`/`grep`.
 
 ### Security & Reliability

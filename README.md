@@ -35,7 +35,7 @@ Google Gemini, OpenAI, Azure, OpenRouter, DeepSeek, Groq…) work too.
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync                   # add --no-group browser to skip the browser connector
+uv sync                   # add --no-group browser / --no-group voice to skip the browser connector / local mic input
 cp .env.example .env      # choose your model, below
 uv run pos                # opens http://127.0.0.1:8000
 ```
@@ -86,6 +86,8 @@ Click **Open folder**, pick a project and start chatting. The
 - **[Files changed](docs/USAGE.md#files-changed)** — exactly what a turn or a whole feature changed, file by file.
 - **[Trace](docs/USAGE.md#trace) & Usage** — step-by-step trace graph, per-chat persistent usage stats, calendar activity heatmap, model breakdown, and JSON session export.
 - **[Scheduled tasks](docs/USAGE.md#scheduled-tasks)** — run a prompt daily, weekly or every few hours, read-only by default, with spending limits and optional email.
+- **System monitor** — live CPU, RAM, and GPU usage + VRAM process breakdown in the sidebar footer, plus a **Settings → System** hardware tab.
+- **Voice input** — click-to-talk mic button in the composer backed by local private speech-to-text (`transcribe.cpp`, installed by default; Cohere Transcribe 2 Nano or another model from Settings → Voice) or browser speech, with optional local recording archive (blocked from agent tools).
 - **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
 
 ## Why use pos?

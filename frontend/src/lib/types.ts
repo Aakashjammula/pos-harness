@@ -118,9 +118,9 @@ export interface TranscriptLine {
   /** Tool calls seen while the reply is still streaming. Replaced by
    * `usage.tool_calls` once the turn finishes. */
   liveCalls?: ToolCall[];
-  /** The model's thinking so far, while the reply is still streaming.
+  /** The model's thinking per round while the reply is still streaming.
    * Replaced by each round's `reasoning` once the turn finishes. */
-  liveThinking?: string;
+  liveThinkingRounds?: string[];
   usage?: Usage;
   latency?: Latency;
   /** Your messages: the stored turn's id, once the server has it. */

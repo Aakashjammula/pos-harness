@@ -17,6 +17,9 @@ import { addPermissionRule, getHooks, getPermissionRules, removePermissionRule }
 import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, type Preset, type ServerInfo } from "@/lib/mcp";
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
+import { SystemSettings } from "./SystemSettings";
+import { ReadAloudSettings } from "./ReadAloudSettings";
+import { VoiceSetup } from "./VoiceSetup";
 import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
 import { exportSessionsUrl } from "@/lib/usage";
@@ -31,10 +34,11 @@ interface SettingsPageProps {
   onLevelChange: (level: string) => void;
   onProvidersChanged: () => void;
   onTrustChanged?: () => void;
+  initialTab?: Tab;
   onBack: () => void;
 }
 
-type Tab = "general" | "providers" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
+export type Tab = "general" | "providers" | "voice" | "readaloud" | "system" | "usage" | "prompt" | "safety" | "plugins" | "skills" | "tools";
 /** Where you are in Settings: a page, plus what is open inside it. */
 interface View {
   tab: Tab;
@@ -42,10 +46,13 @@ interface View {
   group?: string; // a tool group, on the Tools page
 }
 
-const NAV: (Tab | "-")[] = ["general", "providers", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
+const NAV: (Tab | "-")[] = ["general", "providers", "voice", "readaloud", "system", "usage", "-", "prompt", "safety", "-", "plugins", "skills", "tools"];
 const LABELS: Record<Tab, string> = {
   general: "General",
   providers: "Providers",
+  voice: "Voice input",
+  readaloud: "Text to speech",
+  system: "System",
   usage: "Usage",
   prompt: "System prompt",
   safety: "Safety",
@@ -133,8 +140,8 @@ function Initial({ name }: { name: string }) {
 
 /** Settings as a window over the chat, menu on the left (like claude.ai),
  * with back/forward through everything opened inside it. */
-export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onTrustChanged, onBack }: SettingsPageProps) {
-  const [history, setHistory] = useState<View[]>([{ tab: "general" }]);
+export function SettingsPage({ models, model, onModelChange, levels, level, onLevelChange, onProvidersChanged, onTrustChanged, initialTab = "general", onBack }: SettingsPageProps) {
+  const [history, setHistory] = useState<View[]>([{ tab: initialTab }]);
   const [at, setAt] = useState(0);
   const view = history[at];
   const go = useCallback(
@@ -255,6 +262,16 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
               />
             )}
             {view.tab === "providers" && <ProvidersSettings onProvidersChanged={onProvidersChanged} />}
+            {view.tab === "voice" && <VoiceSetup variant="settings" />}
+            {view.tab === "readaloud" && (
+              <>
+                <Title sub="The speaker button under a reply reads it aloud with a voice that runs on this computer.">
+                  Text to speech
+                </Title>
+                <ReadAloudSettings />
+              </>
+            )}
+            {view.tab === "system" && <SystemSettings />}
             {view.tab === "usage" && (
               <>
                 <Title sub="Tokens, cost and activity, from your own stored chats.">Usage</Title>

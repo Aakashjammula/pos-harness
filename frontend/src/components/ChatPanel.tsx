@@ -4,16 +4,21 @@ import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
 import { SandboxPicker } from "./SandboxPicker";
-import type { SandboxLevel } from "@/lib/chatStream";
-import { ArrowDownIcon, FolderIcon, MenuIcon } from "./icons";
+import type { Approval, ImageAttachment, SandboxLevel } from "@/lib/chatStream";
+import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
+import { VoiceSetup } from "./VoiceSetup";
+import { VoiceModeButton } from "./VoiceModeButton";
+import { useVoiceInput } from "@/hooks/useVoiceInput";
+import { playChime, spokenPart, useVoiceSession, type VoiceState } from "@/lib/voiceSession";
+import { fetchVoiceSettings } from "@/lib/voice";
+import { speakText } from "@/lib/tts";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadThreadAttachment } from "@/lib/files";
 import { listCustomCommands } from "@/lib/commands";
 import { fetchSettings, fetchTools } from "@/lib/tools";
-import type { ImageAttachment } from "@/lib/chatStream";
 
 interface ChatPanelProps {
   lines: TranscriptLine[];
@@ -24,6 +29,8 @@ interface ChatPanelProps {
     modelOverride?: string,
     attachments?: TurnAttachment[],
     threadIdOverride?: string,
+    voice?: boolean,
+    voiceTiming?: { speech_end_to_send_ms?: number },
   ) => void;
   /** Current thread ID (used to group uploaded files in data/uploads/<thread_id>/). */
   threadId?: string | null;
@@ -101,6 +108,10 @@ interface ChatPanelProps {
   onOpenProjects?: () => void;
   /** Bumps when Settings closes so enabled skills refresh. */
   settingsVersion?: number;
+  /** Tool approval currently waiting on the user, if any. */
+  pendingApproval?: Approval | null;
+  /** Approves or denies the open approval card (used by voice "yes"/"no"). */
+  onAnswerApproval?: (decision: "approve" | "reject") => void;
 }
 
 /** What "/" offers at the start of the box. */
@@ -226,6 +237,8 @@ export function ChatPanel({
   activeProjectName,
   onOpenProjects,
   settingsVersion = 0,
+  pendingApproval,
+  onAnswerApproval,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -270,6 +283,224 @@ export function ChatPanel({
   const [fileItems, setFileItems] = useState<MenuItem[]>([]);
   const [menuActive, setMenuActive] = useState(0);
   const [showHelp, setShowHelp] = useState(false);
+  const [voiceSetupOpen, setVoiceSetupOpen] = useState(false);
+  const [voiceSetupReason, setVoiceSetupReason] = useState<string | null>(null);
+  const voice = useVoiceInput({
+    onTranscript: (spoken) => {
+      const el = textareaRef.current;
+      setTextValue((prev) => {
+        const start = el?.selectionStart ?? prev.length;
+        const end = el?.selectionEnd ?? prev.length;
+        const before = prev.slice(0, start);
+        const after = prev.slice(end);
+        const needLeadingSpace = before.length > 0 && !/\s$/.test(before);
+        const needTrailingSpace = after.length > 0 && !/^\s/.test(after);
+        const inserted = `${needLeadingSpace ? " " : ""}${spoken}${needTrailingSpace ? " " : ""}`;
+        const next = before + inserted + after;
+        const nextPos = before.length + inserted.length;
+        window.requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            textareaRef.current.focus();
+            textareaRef.current.setSelectionRange(nextPos, nextPos);
+          }
+        });
+        return next;
+      });
+    },
+    onNeedsSetup: (reason) => {
+      setVoiceSetupReason(reason ?? null);
+      setVoiceSetupOpen(true);
+    },
+  });
+
+  // Voice belongs to the chat it was started in: switching chats cancels a
+  // recording or a transcription still running, so its text can't land in
+  // the next chat's box. (A cancelled session drops its result.)
+  const voiceBusy = voice.state !== "idle" && voice.state !== "error";
+  const voiceBusyRef = useRef(false);
+  const cancelVoiceRef = useRef(voice.cancel);
+  useEffect(() => {
+    voiceBusyRef.current = voiceBusy;
+    cancelVoiceRef.current = voice.cancel;
+  }, [voiceBusy, voice.cancel]);
+  const voiceKeyRef = useRef(draftKey);
+  useEffect(() => {
+    if (voiceKeyRef.current === draftKey) return;
+    voiceKeyRef.current = draftKey;
+    if (voiceBusyRef.current) cancelVoiceRef.current();
+  }, [draftKey]);
+
+  // Esc cancels a recording only. Listens in the capture phase, so it runs
+  // before the stop-reply listener below and keeps a reply that is still
+  // streaming from being stopped by the same key press.
+  const voiceActive = voice.state === "recording" || voice.state === "starting";
+  const cancelVoice = voice.cancel;
+  useEffect(() => {
+    if (!voiceActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelVoice();
+      }
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, [voiceActive, cancelVoice]);
+  // Hands-free voice mode session.
+  const [queuedVoice, setQueuedVoice] = useState<{ text: string; speechEndMs?: number } | null>(null);
+  const [speakReplies, setSpeakReplies] = useState(true);
+  const [voiceLatencyMs, setVoiceLatencyMs] = useState<number | null>(null);
+  const lastTurnSentAtRef = useRef<number | null>(null);
+  const activeSpeechRef = useRef<{ stop: () => void } | null>(null);
+  const replyingRef = useRef(replying);
+  const activityRef = useRef(activity);
+  const pendingApprovalRef = useRef(pendingApproval);
+  const onAnswerApprovalRef = useRef(onAnswerApproval);
+  useEffect(() => {
+    replyingRef.current = replying;
+    activityRef.current = activity;
+    pendingApprovalRef.current = pendingApproval;
+    onAnswerApprovalRef.current = onAnswerApproval;
+  }, [replying, activity, pendingApproval, onAnswerApproval]);
+
+  const stopSpeaking = () => {
+    const cur = activeSpeechRef.current;
+    activeSpeechRef.current = null;
+    cur?.stop();
+  };
+
+  const voiceMode = useVoiceSession(threadId, {
+    replying,
+    activity,
+    onTurn: (text, speechEndMs) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      const now = performance.now();
+      if (replyingRef.current) {
+        setQueuedVoice({ text: cleaned, speechEndMs });
+        return;
+      }
+      lastTurnSentAtRef.current = now;
+      const timing = speechEndMs !== undefined ? { speech_end_to_send_ms: speechEndMs } : undefined;
+      onSendText(cleaned, undefined, undefined, undefined, undefined, true, timing);
+      setLevelChanged(false);
+    },
+    onBargeIn: () => {
+      stopSpeaking();
+    },
+    onCommand: (name) => {
+      if (name === "stop") {
+        stopSpeaking();
+        setQueuedVoice(null);
+        onStop();
+      } else if (name === "yes" || name === "no") {
+        if (pendingApprovalRef.current && !replyingRef.current && onAnswerApprovalRef.current) {
+          stopSpeaking();
+          onAnswerApprovalRef.current(name === "yes" ? "approve" : "reject");
+        }
+      }
+    },
+  });
+
+  const setVoiceSpeaking = voiceMode.setSpeaking;
+  const speak = useRef<(text: string) => void>(() => {});
+  useEffect(() => {
+    speak.current = (text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      stopSpeaking();
+      setVoiceSpeaking(true, clean);
+      activeSpeechRef.current = speakText(clean, {
+        onStart: () => {
+          if (lastTurnSentAtRef.current !== null) {
+            setVoiceLatencyMs(Math.round(performance.now() - lastTurnSentAtRef.current));
+            lastTurnSentAtRef.current = null;
+          }
+        },
+        onEnd: () => {
+          activeSpeechRef.current = null;
+          setVoiceSpeaking(false, "");
+        },
+      });
+    };
+  }, [setVoiceSpeaking]);
+
+  // Stop speech cleanly if voice mode turns off.
+  useEffect(() => {
+    if (!voiceMode.active) {
+      stopSpeaking();
+    }
+  }, [voiceMode.active]);
+
+  // Flush queued voice turn as soon as the current reply finishes.
+  useEffect(() => {
+    if (replying || queuedVoice === null) return;
+    lastTurnSentAtRef.current = performance.now();
+    const timing =
+      queuedVoice.speechEndMs !== undefined ? { speech_end_to_send_ms: queuedVoice.speechEndMs } : undefined;
+    onSendText(queuedVoice.text, undefined, undefined, undefined, undefined, true, timing);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- flush queue on reply end
+    setQueuedVoice(null);
+    setLevelChanged(false);
+  }, [replying, queuedVoice, onSendText]);
+
+  // Long tool filler: after 6 s of an active tool run with Speak replies on, say "Working on it." once per run.
+  const toolRunning = !!activity;
+  const fillerSpokenRef = useRef(false);
+  useEffect(() => {
+    if (!replying) {
+      fillerSpokenRef.current = false;
+      return;
+    }
+    if (!toolRunning || !voiceMode.active || !speakReplies || fillerSpokenRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (replyingRef.current && activityRef.current && !fillerSpokenRef.current && !activeSpeechRef.current) {
+        fillerSpokenRef.current = true;
+        speak.current("Working on it.");
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [replying, toolRunning, voiceMode.active, speakReplies]);
+
+  // On reply completion: speak the approval prompt or first paragraph (Speak replies on), or chime (off).
+  const prevReplyingForVoiceRef = useRef(replying);
+  useEffect(() => {
+    const wasReplying = prevReplyingForVoiceRef.current;
+    prevReplyingForVoiceRef.current = replying;
+    if (!wasReplying || replying || !voiceMode.active) return;
+
+    if (pendingApproval) {
+      const promptText = `Needs your approval: ${pendingApproval.tool}. Say yes or no.`;
+      if (speakReplies) {
+        speak.current(promptText);
+      } else {
+        playChime();
+      }
+      return;
+    }
+
+    if (speakReplies) {
+      const lastBot = [...lines].reverse().find((l) => l.who === "bot");
+      const part = lastBot ? spokenPart(lastBot.text) : "";
+      if (part) {
+        speak.current(part);
+      }
+    } else {
+      playChime();
+    }
+  }, [replying, voiceMode.active, speakReplies, pendingApproval, lines]);
+
+  const VOICE_STATE_LABELS: Record<VoiceState, string> = {
+    off: "",
+    starting: "Starting…",
+    listening: "Listening",
+    hearing: "Hearing…",
+    thinking: "Thinking",
+    working: "Working",
+    speaking: "Speaking",
+  };
+
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -916,6 +1147,130 @@ export function ChatPanel({
             </div>
           )}
           {attachError && <div className="mb-2 text-[12px] text-danger">{attachError}</div>}
+          {voiceMode.active && (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-bg/80 px-3 py-1.5 text-[12px]">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
+                  {[0.4, 0.8, 1, 0.6].map((w, i) => {
+                    const norm = Math.max(0, Math.min(1, (voiceMode.levelDb + 50) / 45));
+                    return (
+                      <span
+                        key={i}
+                        className="w-[2px] rounded-full bg-accent transition-all duration-75"
+                        style={{ height: `${Math.max(3, Math.round(Math.min(1, norm * w + 0.15) * 12))}px` }}
+                      />
+                    );
+                  })}
+                </span>
+                <span className="font-medium text-text">
+                  {VOICE_STATE_LABELS[voiceMode.state]}
+                  {voiceMode.state === "working" && activity ? ` (${activity})` : ""}
+                </span>
+                {voiceMode.liveText && (
+                  <span className="truncate italic text-text-muted">{voiceMode.liveText}</span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {voiceLatencyMs !== null && (
+                  <span className="font-mono text-[10.5px] text-text-faint" title="Last turn to first audio">
+                    {(voiceLatencyMs / 1000).toFixed(1)}s
+                  </span>
+                )}
+                {pendingApproval && !replying && (
+                  <span className="text-[11px] font-medium text-accent">
+                    Needs your approval: {pendingApproval.tool}. Say yes or no.
+                  </span>
+                )}
+                {queuedVoice && (
+                  <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[11px] text-text-muted">
+                    will send next: “{queuedVoice.text.length > 40 ? `${queuedVoice.text.slice(0, 40)}…` : queuedVoice.text}”
+                  </span>
+                )}
+                {voiceMode.clipping && (
+                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                    Your mic is very loud; lower input volume.
+                  </span>
+                )}
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-text-muted select-none">
+                  <input
+                    type="checkbox"
+                    checked={speakReplies}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setSpeakReplies(next);
+                      if (!next) stopSpeaking();
+                    }}
+                    className="h-3.5 w-3.5 accent-accent"
+                  />
+                  <span>Speak replies</span>
+                </label>
+              </div>
+            </div>
+          )}
+          {voiceMode.error && (
+            <div
+              role="alert"
+              className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-tint px-3 py-2 text-[12px] text-danger"
+            >
+              <span>{voiceMode.error}</span>
+              <button
+                type="button"
+                onClick={voiceMode.dismissError}
+                aria-label="Dismiss voice mode error"
+                className="text-danger/80 hover:text-danger"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+          {voice.state === "recording" && voice.partialText && (
+            <div className="mb-2 rounded-lg border border-border bg-bg/70 px-3 py-1.5 text-[12.5px] italic text-text-muted">
+              {voice.partialText}
+            </div>
+          )}
+          {voice.error && (
+            <div
+              role="alert"
+              className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-tint px-3 py-2 text-[12px] text-danger"
+            >
+              <span>{voice.error}</span>
+              <div className="flex items-center gap-2">
+                {voice.failedClip && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void voice.retry()}
+                      className="rounded-md border border-danger/40 bg-bg px-2 py-0.5 text-[11.5px] font-medium text-text hover:border-text"
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const clip = voice.failedClip;
+                        if (clip) {
+                          const file = new File([clip], `voice-${Date.now()}.wav`, { type: "audio/wav" });
+                          addFiles([file]);
+                        }
+                        voice.dismissError();
+                      }}
+                      className="rounded-md border border-border bg-bg px-2 py-0.5 text-[11.5px] text-text-muted hover:text-text"
+                    >
+                      Attach clip
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={voice.dismissError}
+                  aria-label="Dismiss voice error"
+                  className="text-danger/80 hover:text-danger"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
           {visionOffer && (
             <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-[12.5px] text-text-muted">
               <span>
@@ -1088,6 +1443,76 @@ export function ChatPanel({
                 costKnown={chatCostKnown}
                 compactionUsd={chatCompactionUsd}
               />
+              {voice.state === "recording" ? (
+                <div className="ml-1 flex items-center gap-1.5 rounded-full border border-danger/40 bg-danger-tint px-2 py-0.5">
+                  <span className="flex h-3 items-end gap-[2px]" aria-hidden="true">
+                    {[0.35, 0.7, 1, 0.6].map((w, i) => (
+                      <span
+                        key={i}
+                        className="w-[2px] rounded-full bg-danger transition-all duration-75"
+                        style={{ height: `${Math.max(3, Math.round(Math.min(1, voice.level * w + 0.15) * 12))}px` }}
+                      />
+                    ))}
+                  </span>
+                  <span className="font-mono text-[11px] text-danger">
+                    {Math.floor(voice.elapsedSec / 60)}:{String(voice.elapsedSec % 60).padStart(2, "0")}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={voice.cancel}
+                    aria-label="Cancel recording (Esc)"
+                    title="Cancel (Esc)"
+                    className="rounded-full px-1 text-[11px] text-text-muted hover:text-text"
+                  >
+                    ✕
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void voice.stop()}
+                    aria-label="Stop recording"
+                    title="Stop recording"
+                    className="flex h-5 w-5 items-center justify-center rounded-full bg-danger text-white"
+                  >
+                    <span className="block h-2 w-2 rounded-[1px] bg-white" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void voice.start()}
+                  disabled={locked || voice.state === "transcribing" || voice.state === "starting"}
+                  aria-label={voice.state === "transcribing" ? "Transcribing voice" : "Voice input"}
+                  title={voice.state === "transcribing" ? "Transcribing…" : "Voice input"}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-text-muted transition-colors hover:bg-border hover:text-text disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {voice.state === "transcribing" || voice.state === "starting" ? (
+                    <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-text-muted border-t-transparent" />
+                  ) : (
+                    <MicIcon className="h-4 w-4" />
+                  )}
+                </button>
+              )}
+              <VoiceModeButton
+                state={voiceMode.state}
+                disabled={locked || voice.state === "recording" || voice.state === "transcribing"}
+                onToggle={() => {
+                  if (voiceMode.active) {
+                    voiceMode.stop("user");
+                  } else {
+                    void fetchVoiceSettings()
+                      .then((cfg) => {
+                        setSpeakReplies(cfg.speak_replies ?? true);
+                        return voiceMode.start({
+                          model: cfg.live_model ?? undefined,
+                          quant: cfg.live_quant ?? undefined,
+                          wait: cfg.turn_wait,
+                          idleMinutes: cfg.idle_minutes,
+                        });
+                      })
+                      .catch(() => voiceMode.start());
+                  }
+                }}
+              />
               {/* Stop only when there is nothing typed. With a message in
                   the box this stays Send (it queues), so clicking where
                   Send was a moment ago can't cut the reply short. */}
@@ -1117,6 +1542,16 @@ export function ChatPanel({
           </div>
         </div>
       </div>
+      {voiceSetupOpen && (
+        <VoiceSetup
+          variant="modal"
+          reason={voiceSetupReason}
+          onClose={() => {
+            setVoiceSetupOpen(false);
+            setVoiceSetupReason(null);
+          }}
+        />
+      )}
     </div>
   );
 }

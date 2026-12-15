@@ -17,7 +17,7 @@ import { fetchModels, type ModelInfo } from "@/lib/models";
 import { fetchTools } from "@/lib/tools";
 import { Sidebar, type AppMode } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
-import { SettingsPage } from "@/components/SettingsPage";
+import { SettingsPage, type Tab as SettingsTab } from "@/components/SettingsPage";
 import { ScheduledPage } from "@/components/ScheduledPage";
 import { schedulerStatus } from "@/lib/schedules";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -142,6 +142,11 @@ export default function Home() {
     if (m !== "full") localStorage.setItem("pos.permissionMode", m);
   };
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const openSettings = useCallback((tab: SettingsTab = "general") => {
+    setSettingsTab(tab);
+    setShowSettings(true);
+  }, []);
   const [settingsVersion, setSettingsVersion] = useState(0);
   const [showScheduled, setShowScheduled] = useState(false);
   // The chat list on a narrow screen, where it is a drawer.
@@ -404,6 +409,8 @@ export default function Home() {
       modelOverride?: string,
       attachments?: TurnAttachment[],
       threadIdOverride?: string,
+      voice?: boolean,
+      voiceTiming?: { speech_end_to_send_ms?: number },
     ) => {
       const trimmed = text.trim();
       if (/^\/(clear|new)$/i.test(trimmed) && !images?.length && !attachments?.length) {
@@ -461,6 +468,8 @@ export default function Home() {
         sandboxLevel: isRestricted ? "strict" : chatSandbox,
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
+        voice,
+        voiceTiming,
       });
     },
     [session, handleNewChat, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
@@ -653,7 +662,8 @@ export default function Home() {
           await refreshSessions();
         }}
         onOpenFolder={workspace.openFolder}
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => openSettings("general")}
+        onOpenSystemSettings={() => openSettings("system")}
         onOpenScheduled={() => {
           setShowProjectsModal(false);
           setShowScheduled(true);
@@ -754,6 +764,20 @@ export default function Home() {
           activeProjectName={isChatMode ? activeProject?.name ?? null : null}
           onOpenProjects={isChatMode ? () => setShowProjectsModal(true) : undefined}
           settingsVersion={settingsVersion}
+          pendingApproval={session.pendingApproval}
+          onAnswerApproval={(decision) =>
+            session.sendText("", {
+              folder: isChatMode ? null : workspace.folderPath,
+              chatMode: isChatMode,
+              reasoningEffort: effectiveLevel,
+              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              restricted: isRestricted,
+              model,
+              resume: { decision, always: false },
+              voice: true,
+            })
+          }
           notice={
             session.pendingPlan && !session.replying && !readOnly ? (
               <PlanCard
@@ -825,6 +849,7 @@ export default function Home() {
       )}
       {showSettings && (
         <SettingsPage
+          initialTab={settingsTab}
           models={models}
           model={model}
           onModelChange={setModel}

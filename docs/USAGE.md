@@ -43,7 +43,7 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 
 ```bash
 git clone https://github.com/Aakashjammula/pos-harness.git && cd pos-harness
-uv sync                   # --no-group browser skips the browser connector
+uv sync                   # --no-group browser / --no-group voice skip the browser connector / local mic
 cp .env.example .env      # then set up a model, below
 uv run pos                # serves http://127.0.0.1:8000 and opens it
 ```

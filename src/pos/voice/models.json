@@ -1,0 +1,1357 @@
+[
+  {
+    "id": "cohere-transcribe-2.0-nano",
+    "label": "Cohere Transcribe 2 Nano",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "it",
+      "es",
+      "pt",
+      "el",
+      "nl",
+      "pl",
+      "zh",
+      "ja",
+      "ko",
+      "vi",
+      "ar"
+    ],
+    "license": "Apache-2.0",
+    "family": "Cohere Transcribe 2",
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "mid",
+    "notes": "Default. Best accuracy for its size; weaker on clips under 4 s.",
+    "aliases": [
+      "cohere-transcribe-2.0-nano-q8"
+    ],
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+        "size_bytes": 334728224,
+        "sha256": "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "cohere-transcribe-2.0-nano-Q5_K_M.gguf",
+        "size_bytes": 385788960,
+        "sha256": "b4777c482d026ef4f9b9df26692e41abf0a214cf4324ebbee86756e97c16286f"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "cohere-transcribe-2.0-nano-Q6_K.gguf",
+        "size_bytes": 420820000,
+        "sha256": "367ab6e7dabc0e9c439281fa65565fc47a81080bb8c7cbaafd754d6e8fd2ffaf"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        "size_bytes": 527797280,
+        "sha256": "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89"
+      },
+      {
+        "quant": "BF16",
+        "file": "cohere-transcribe-2.0-nano-BF16.gguf",
+        "size_bytes": 941902880,
+        "sha256": "990033e5cfc4c819748a7e639e7febd901fa07e29708828a89d638411eb814c8"
+      },
+      {
+        "quant": "F16",
+        "file": "cohere-transcribe-2.0-nano-F16.gguf",
+        "size_bytes": 941902880,
+        "sha256": "05349ae07c7278173f733ee443a6f8e094e13ed2172c63ff4ec7e652696011aa"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "e964315c3683c5c767418452ccce0819f455ac11"
+  },
+  {
+    "id": "moonshine-streaming-tiny",
+    "label": "Moonshine Streaming Tiny",
+    "family": "Moonshine Streaming",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/moonshine-streaming-tiny-gguf",
+    "languages": [
+      "en"
+    ],
+    "license": "MIT",
+    "license_custom": false,
+    "streaming": true,
+    "roles": [
+      "draft"
+    ],
+    "tier": "low",
+    "notes": "Smallest live draft. Can invent or repeat words.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q8_0",
+        "file": "moonshine-streaming-tiny-Q8_0.gguf",
+        "size_bytes": 50462816,
+        "sha256": "930e4622ad3a24158b91406c30c977fa6a26b34cb32d6ac3e57cfb23383a869e"
+      },
+      {
+        "quant": "F16",
+        "file": "moonshine-streaming-tiny-F16.gguf",
+        "size_bytes": 89784416,
+        "sha256": "cfe64aacd68b0c4244369c04dab9828e324f005e4799af5ec33bbc1d37ebd681"
+      },
+      {
+        "quant": "F32",
+        "file": "moonshine-streaming-tiny-F32.gguf",
+        "size_bytes": 177817696,
+        "sha256": "38ad83ec7a9db0b23be02f71fea1615ef8403eb28e79a915668d26026415d5f6"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "4125c28c22a76494162094ab3566387cd92fb2f5"
+  },
+  {
+    "id": "moonshine-streaming-small",
+    "label": "Moonshine Streaming Small",
+    "family": "Moonshine Streaming",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/moonshine-streaming-small-gguf",
+    "languages": [
+      "en"
+    ],
+    "license": "MIT",
+    "license_custom": false,
+    "streaming": true,
+    "roles": [
+      "draft",
+      "final"
+    ],
+    "tier": "low",
+    "notes": "Live draft; good enough as the final model on low-end machines.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q8_0",
+        "file": "moonshine-streaming-small-Q8_0.gguf",
+        "size_bytes": 198506848,
+        "sha256": "d03670f69629b649085d0f44a63d97668b4119117cc9611a4e4ad94341713dfc"
+      },
+      {
+        "quant": "F16",
+        "file": "moonshine-streaming-small-F16.gguf",
+        "size_bytes": 282092128,
+        "sha256": "4e0b872dd11072c3b6ae06a25e832d4eb29281ae0d6931992d1c58889c65eb2f"
+      },
+      {
+        "quant": "F32",
+        "file": "moonshine-streaming-small-F32.gguf",
+        "size_bytes": 562146912,
+        "sha256": "cb231274a2c402d42376e5f25378d17f8b229f530cb06cef6e6cf812d39a5dc3"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "e53f28b0cb90308390c852068b950a1aadd238b0"
+  },
+  {
+    "id": "moonshine-streaming-medium",
+    "label": "Moonshine Streaming Medium",
+    "family": "Moonshine Streaming",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/moonshine-streaming-medium-gguf",
+    "languages": [
+      "en"
+    ],
+    "license": "MIT",
+    "license_custom": false,
+    "streaming": true,
+    "roles": [
+      "draft",
+      "final"
+    ],
+    "tier": "mid",
+    "notes": "Most accurate Moonshine.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q8_0",
+        "file": "moonshine-streaming-medium-Q8_0.gguf",
+        "size_bytes": 295793568,
+        "sha256": "f7c9564249b508f6012927ec4f9e536087da53a7047f858ca9975bea5f75299e"
+      },
+      {
+        "quant": "F16",
+        "file": "moonshine-streaming-medium-F16.gguf",
+        "size_bytes": 533781408,
+        "sha256": "cf2ab2c366df44e8885e1c127c23275dc9a0aa0d10557c2fec325506058b9de8"
+      },
+      {
+        "quant": "F32",
+        "file": "moonshine-streaming-medium-F32.gguf",
+        "size_bytes": 1065204640,
+        "sha256": "70b4fad683358feba54631e440b4ee9d813a416e239c4cf163f422189dfef03f"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "56302cde2ae162d1357a833d91775bcd06e91e1b"
+  },
+  {
+    "id": "nemotron-3.5-asr-streaming-0.6b",
+    "label": "Nemotron 3.5 ASR Streaming 0.6B",
+    "family": "Nemotron",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
+    "languages": [
+      "en",
+      "es",
+      "fr",
+      "it",
+      "pt",
+      "nl",
+      "de",
+      "tr",
+      "ru",
+      "ar",
+      "hi",
+      "ja",
+      "ko",
+      "vi",
+      "uk",
+      "pl",
+      "sv",
+      "cs",
+      "nb",
+      "da",
+      "bg",
+      "fi",
+      "hr",
+      "sk",
+      "zh",
+      "hu",
+      "ro",
+      "et"
+    ],
+    "license": "OpenMDW-1.1",
+    "license_custom": false,
+    "streaming": true,
+    "roles": [
+      "draft",
+      "final"
+    ],
+    "tier": "high",
+    "notes": "Multilingual live draft, including Hindi.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf",
+        "size_bytes": 495831520,
+        "sha256": "41c99fa5fb6f3d35f68e79adc3e755eca2232a8d921178bd647b71194792b8fd"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "nemotron-3.5-asr-streaming-0.6b-Q5_K_M.gguf",
+        "size_bytes": 559647200,
+        "sha256": "86429e8c4f7fdcf9b3312269ad1ca6669478ba7805331c4aea7a2e33e9910d65"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "nemotron-3.5-asr-streaming-0.6b-Q6_K.gguf",
+        "size_bytes": 621356512,
+        "sha256": "4ff802c6207c4a7df23242003fd2aa849a1ab02bba6bc80c3db02e7e82606c28"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
+        "size_bytes": 751094240,
+        "sha256": "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c"
+      },
+      {
+        "quant": "F16",
+        "file": "nemotron-3.5-asr-streaming-0.6b-F16.gguf",
+        "size_bytes": 1277750240,
+        "sha256": "f21a0cea64d232981def7f8f2b7ab322459703a2e89359962c042c57159755b1"
+      },
+      {
+        "quant": "F32",
+        "file": "nemotron-3.5-asr-streaming-0.6b-F32.gguf",
+        "size_bytes": 2552277984,
+        "sha256": "fbbc82e8e1084301a670fbc4d79c69c0c8980da506352fd83e74a182f38f5b78"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "53ce288f69326b415aeef030cfcb02a08a8096dd"
+  },
+  {
+    "id": "nemotron-speech-streaming-en-0.6b",
+    "label": "Nemotron Speech Streaming EN 0.6B",
+    "family": "Nemotron",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/nemotron-speech-streaming-en-0.6b-gguf",
+    "languages": [
+      "en"
+    ],
+    "license": "nvidia-open-model-license",
+    "license_custom": true,
+    "streaming": true,
+    "roles": [
+      "draft",
+      "final"
+    ],
+    "tier": "high",
+    "notes": "English live draft.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "nemotron-speech-streaming-en-0.6b-Q4_K_M.gguf",
+        "size_bytes": 475436032,
+        "sha256": "dc959ca31499b114e395c44eb4f0778968f20e5cfb03305a08a39925b2da8e1e"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "nemotron-speech-streaming-en-0.6b-Q5_K_M.gguf",
+        "size_bytes": 538989568,
+        "sha256": "d6b8b36f9aca6a751779d064a29f6583f3e82c0c15646904383c8436a25c1489"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "nemotron-speech-streaming-en-0.6b-Q6_K.gguf",
+        "size_bytes": 600420352,
+        "sha256": "b31fcc5e9f3b00cb33c10ff0f05d7e71265f160eeed6b497a65cd296dddd21f3"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "nemotron-speech-streaming-en-0.6b-Q8_0.gguf",
+        "size_bytes": 729650176,
+        "sha256": "90d8c89714cd31efc88be62a40c6b2bea57e0cc2063af1ffe2c28f1a228ca110"
+      },
+      {
+        "quant": "F16",
+        "file": "nemotron-speech-streaming-en-0.6b-F16.gguf",
+        "size_bytes": 1237652608,
+        "sha256": "dc8c4bd7dce6e1805b4e00bef391c3870aca4fa99a563ec02a6f5e0f15d2f489"
+      },
+      {
+        "quant": "F32",
+        "file": "nemotron-speech-streaming-en-0.6b-F32.gguf",
+        "size_bytes": 2472386176,
+        "sha256": "53bdc1d4d21e419d4da513d2df31ce88784e25cc908841386490658854b13b41"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "7df420cc3fb915a3b334560dac712af44fc41ef5"
+  },
+  {
+    "id": "voxtral-mini-4b-realtime",
+    "label": "Voxtral Mini 4B Realtime",
+    "family": "Voxtral",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
+    "languages": [
+      "en",
+      "fr",
+      "es",
+      "de",
+      "ru",
+      "zh",
+      "ja",
+      "it",
+      "pt",
+      "nl",
+      "ar",
+      "hi",
+      "ko"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": true,
+    "roles": [
+      "draft",
+      "final"
+    ],
+    "tier": "very_high",
+    "notes": "Multilingual streaming; needs a large GPU.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
+        "size_bytes": 2830493984,
+        "sha256": "39dc1f65539373a406edea7490505822d77c12edff521744678717eef4da4723"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "Voxtral-Mini-4B-Realtime-2602-Q5_K_M.gguf",
+        "size_bytes": 3281439008,
+        "sha256": "e20a7582c5cf8159454c909b7f57b184b287cb3d7c3ec85744727a2cec51b08f"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "Voxtral-Mini-4B-Realtime-2602-Q6_K.gguf",
+        "size_bytes": 3661018912,
+        "sha256": "92038784cffa20ea8ee925f10fd28c110285124d94730eacce48bab6c214fa48"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "Voxtral-Mini-4B-Realtime-2602-Q8_0.gguf",
+        "size_bytes": 4731791648,
+        "sha256": "6fb22249463c1e7a600d920ad732e2dd0a231510e9db59fb8061d3d1d48d0c67"
+      },
+      {
+        "quant": "BF16",
+        "file": "Voxtral-Mini-4B-Realtime-2602-BF16.gguf",
+        "size_bytes": 8868301088,
+        "sha256": "dca6a7bece55858472e1b2df1f928642bdc1e964b1a91f3378c3a4e72fc5bc04"
+      },
+      {
+        "quant": "F16",
+        "file": "Voxtral-Mini-4B-Realtime-2602-F16.gguf",
+        "size_bytes": 8879114528,
+        "sha256": "243258ae0ad80f748b18cfd9c8141998157d74eb32fbb131ba8f69e0c01564d7"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "7fd3d424fc558edca2c53808578b0541ef52a81a"
+  },
+  {
+    "id": "cohere-transcribe-2.0",
+    "label": "Cohere Transcribe 2",
+    "family": "Cohere Transcribe 2",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/cohere-transcribe-2.0-gguf",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "it",
+      "es",
+      "pt",
+      "el",
+      "nl",
+      "pl",
+      "zh",
+      "ja",
+      "ko",
+      "vi",
+      "ar"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "very_high",
+    "notes": "Most accurate; 3-4x slower than Nano.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "cohere-transcribe-2.0-Q4_K_M.gguf",
+        "size_bytes": 1404711296,
+        "sha256": "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "cohere-transcribe-2.0-Q5_K_M.gguf",
+        "size_bytes": 1660023168,
+        "sha256": "dc4636fdfaee6f073eedc9f596277571b0d8ae978d5cb350aea1b68f9b1d6c72"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "cohere-transcribe-2.0-Q6_K.gguf",
+        "size_bytes": 1838045568,
+        "sha256": "917dce43b6fa76512bb33d1beb80b67e626e578b0fb7791639bf3de2ffb08f09"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "cohere-transcribe-2.0-Q8_0.gguf",
+        "size_bytes": 2352361856,
+        "sha256": "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"
+      },
+      {
+        "quant": "BF16",
+        "file": "cohere-transcribe-2.0-BF16.gguf",
+        "size_bytes": 4343263616,
+        "sha256": "d8d3d340370814d4b1d0cf768cb3a7ea9aa47902b978f9108d413a1714e5cd96"
+      },
+      {
+        "quant": "F16",
+        "file": "cohere-transcribe-2.0-F16.gguf",
+        "size_bytes": 4343263616,
+        "sha256": "f5a2c13d6c99ec4f86a9107c997b776bb025c934f4b517985b409b26e8bee3f2"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "c5ee570b152bafdede71a08da15a10526d889209"
+  },
+  {
+    "id": "parakeet-tdt-0.6b-v3",
+    "label": "Parakeet TDT 0.6B v3",
+    "family": "Parakeet",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/parakeet-tdt-0.6b-v3-gguf",
+    "languages": [
+      "bg",
+      "hr",
+      "cs",
+      "da",
+      "nl",
+      "en",
+      "et",
+      "fi",
+      "fr",
+      "de",
+      "el",
+      "hu",
+      "it",
+      "lv",
+      "lt",
+      "mt",
+      "pl",
+      "pt",
+      "ro",
+      "ru",
+      "sk",
+      "sl",
+      "es",
+      "sv",
+      "uk"
+    ],
+    "license": "CC-BY-4.0",
+    "license_custom": false,
+    "streaming": true,
+    "roles": [
+      "draft",
+      "final"
+    ],
+    "tier": "mid",
+    "notes": "25 European languages; fast.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        "size_bytes": 485425504,
+        "sha256": "b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "parakeet-tdt-0.6b-v3-Q5_K_M.gguf",
+        "size_bytes": 548946272,
+        "sha256": "cc722e76adc1a629fc0b2535de879d99b8160d07ad4c0215e2ca7d7ea0ae4b8f"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "parakeet-tdt-0.6b-v3-Q6_K.gguf",
+        "size_bytes": 610342240,
+        "sha256": "ab1bbcbe3e1c4c2ec12ca1df1aeafd22e9043ce7262e4b5f5c5d7d76418a9ae8"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+        "size_bytes": 739508576,
+        "sha256": "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7"
+      },
+      {
+        "quant": "F16",
+        "file": "parakeet-tdt-0.6b-v3-F16.gguf",
+        "size_bytes": 1255869856,
+        "sha256": "d9ec7e2c39da7b4fec3e01e71e82c7f7bbe97741e08c0c054091bf3d520a41d3"
+      },
+      {
+        "quant": "F32",
+        "file": "parakeet-tdt-0.6b-v3-F32.gguf",
+        "size_bytes": 2508435616,
+        "sha256": "bbd36acd8c6fbb817e658e3acc9f75002cb6a74932c687e74fefccfcc7b9f47e"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "d8d8c32cb2017c57e5307767343e97870f8a7f53"
+  },
+  {
+    "id": "qwen3-asr-0.6b",
+    "label": "Qwen3-ASR 0.6B",
+    "family": "Qwen3-ASR",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/Qwen3-ASR-0.6B-gguf",
+    "languages": [
+      "zh",
+      "en",
+      "yue",
+      "ar",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "id",
+      "it",
+      "ko",
+      "ru",
+      "th",
+      "vi",
+      "ja",
+      "tr",
+      "hi",
+      "ms",
+      "nl",
+      "sv",
+      "da",
+      "fi",
+      "pl",
+      "cs",
+      "fil",
+      "fa",
+      "el",
+      "ro",
+      "hu",
+      "mk"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "mid",
+    "notes": "30 languages including Hindi.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "Qwen3-ASR-0.6B-Q4_K_M.gguf",
+        "size_bytes": 589560480,
+        "sha256": "5b58f32a58ffa2c8783e0b0963485623e286e6272d953dfc9e28bc3447dee0c0"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "Qwen3-ASR-0.6B-Q5_K_M.gguf",
+        "size_bytes": 645356192,
+        "sha256": "062a7bcb18675c2fe5ffd0e8b354eac6a1ceada9b2af9ef7168746ae16b54358"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "Qwen3-ASR-0.6B-Q6_K.gguf",
+        "size_bytes": 690417824,
+        "sha256": "3b051f108f03c0c91bbe1a3b2c1ee15e3ed51e4caec2a48751b01f2a21441cc3"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "Qwen3-ASR-0.6B-Q8_0.gguf",
+        "size_bytes": 850423456,
+        "sha256": "f081b2d5e23bd669d92cc331d722a8a0681943b8e6f34b48996fd5c319b5acd8"
+      },
+      {
+        "quant": "BF16",
+        "file": "Qwen3-ASR-0.6B-BF16.gguf",
+        "size_bytes": 1571490016,
+        "sha256": "dadb8196937aa6b998a94124a043fce694e0ab6c3c6eb0ae1669fa49d04aab84"
+      },
+      {
+        "quant": "F16",
+        "file": "Qwen3-ASR-0.6B-F16.gguf",
+        "size_bytes": 1579793056,
+        "sha256": "5c90e4b1a72a4c59cd12afa5ebb0cc8628848148f2b337d025cc5121ae4d2eea"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "7e7c69a577fa2725dfedbe34b5e999336e30a19b"
+  },
+  {
+    "id": "qwen3-asr-1.7b",
+    "label": "Qwen3-ASR 1.7B",
+    "family": "Qwen3-ASR",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/Qwen3-ASR-1.7B-gguf",
+    "languages": [
+      "zh",
+      "en",
+      "yue",
+      "ar",
+      "de",
+      "fr",
+      "es",
+      "pt",
+      "id",
+      "it",
+      "ko",
+      "ru",
+      "th",
+      "vi",
+      "ja",
+      "tr",
+      "hi",
+      "ms",
+      "nl",
+      "sv",
+      "da",
+      "fi",
+      "pl",
+      "cs",
+      "fil",
+      "fa",
+      "el",
+      "ro",
+      "hu",
+      "mk"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "high",
+    "notes": "Near the top of the Open ASR Leaderboard.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "Qwen3-ASR-1.7B-Q4_K_M.gguf",
+        "size_bytes": 1319830496,
+        "sha256": "b7afe3674f653fa84f712ed2440353c6e7cf7f93697fef76b05a26538b24844e"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "Qwen3-ASR-1.7B-Q5_K_M.gguf",
+        "size_bytes": 1517290464,
+        "sha256": "034c557fe92ff8fcd9a9c041cbdaad347be0a86a58d3a348f63cf3f0180879d0"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "Qwen3-ASR-1.7B-Q6_K.gguf",
+        "size_bytes": 1692554208,
+        "sha256": "c75a961b7134a6c952d89797865cb0d0376876185aee04ef6d12c31c2952e4e1"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "Qwen3-ASR-1.7B-Q8_0.gguf",
+        "size_bytes": 2185030624,
+        "sha256": "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7"
+      },
+      {
+        "quant": "BF16",
+        "file": "Qwen3-ASR-1.7B-BF16.gguf",
+        "size_bytes": 4083087904,
+        "sha256": "57db745f8ec3ad2ea391b0205661e7d74f76158877a33f151e4d4624ed2b7cc9"
+      },
+      {
+        "quant": "F16",
+        "file": "Qwen3-ASR-1.7B-F16.gguf",
+        "size_bytes": 4091390944,
+        "sha256": "edb09c29b8f73822c639168d5ef72aa2dccdf8b4e48fc4b8518885352ff62c71"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f"
+  },
+  {
+    "id": "whisper-large-v3-turbo",
+    "label": "Whisper large-v3 turbo",
+    "family": "Whisper",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/whisper-large-v3-turbo-gguf",
+    "languages": [
+      "af",
+      "am",
+      "ar",
+      "as",
+      "az",
+      "ba",
+      "be",
+      "bg",
+      "bn",
+      "bo",
+      "br",
+      "bs",
+      "ca",
+      "cs",
+      "cy",
+      "da",
+      "de",
+      "el",
+      "en",
+      "es",
+      "et",
+      "eu",
+      "fa",
+      "fi",
+      "fo",
+      "fr",
+      "gl",
+      "gu",
+      "haw",
+      "ha",
+      "he",
+      "hi",
+      "hr",
+      "ht",
+      "hu",
+      "hy",
+      "id",
+      "is",
+      "it",
+      "ja",
+      "jw",
+      "ka",
+      "kk",
+      "km",
+      "kn",
+      "ko",
+      "la",
+      "lb",
+      "ln",
+      "lo",
+      "lt",
+      "lv",
+      "mg",
+      "mi",
+      "mk",
+      "ml",
+      "mn",
+      "mr",
+      "ms",
+      "mt",
+      "my",
+      "ne",
+      "nl",
+      "nn",
+      "no",
+      "oc",
+      "pa",
+      "pl",
+      "ps",
+      "pt",
+      "ro",
+      "ru",
+      "sa",
+      "sd",
+      "si",
+      "sk",
+      "sl",
+      "sn",
+      "so",
+      "sq",
+      "sr",
+      "su",
+      "sv",
+      "sw",
+      "ta",
+      "te",
+      "tg",
+      "th",
+      "tk",
+      "tl",
+      "tr",
+      "tt",
+      "uk",
+      "ur",
+      "uz",
+      "vi",
+      "yi",
+      "yo",
+      "yue",
+      "zh"
+    ],
+    "license": "MIT",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "very_high",
+    "notes": "Widest coverage (100 languages, incl. Telugu and Tamil). Can invent text on noise.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "whisper-large-v3-turbo-Q4_K_M.gguf",
+        "size_bytes": 536069696,
+        "sha256": "c6e172d0074f0fa9440b88247854b50643cd4bb58b8515c797bbed16d858c7df"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "whisper-large-v3-turbo-Q5_K_M.gguf",
+        "size_bytes": 619628096,
+        "sha256": "06fc9923c09fb3ae878ea12c34d1be3ed18fad039ab14b4b045c7b6c40af56b2"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "whisper-large-v3-turbo-Q6_K.gguf",
+        "size_bytes": 692536896,
+        "sha256": "b8b4d57e1a6fc49bcd7843faadf224c27cb27707e13db7e6dbfbfffe39878103"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "whisper-large-v3-turbo-Q8_0.gguf",
+        "size_bytes": 886381728,
+        "sha256": "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220"
+      },
+      {
+        "quant": "F16",
+        "file": "whisper-large-v3-turbo-F16.gguf",
+        "size_bytes": 1625935488,
+        "sha256": "c8506ddfa3d4eb9279170d722a75422db00dbdbd7618531bbb81926e0598eb8f"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "18ada752005f5fddef499256f9a458d0b37a203a"
+  },
+  {
+    "id": "granite-speech-5.0-470m-turboctc",
+    "label": "Granite Speech 5.0 TurboCTC 470M",
+    "family": "Granite Speech",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/granite-speech-5.0-470m-turboctc-gguf",
+    "languages": [
+      "en"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "mid",
+    "notes": "Fast English.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "granite-speech-5.0-470m-turboctc-Q4_K_M.gguf",
+        "size_bytes": 279114080,
+        "sha256": "3f30525381d72246b7f99e49b6cb66b249cf1b990c6c3d0e031a7765735f513e"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "granite-speech-5.0-470m-turboctc-Q5_K_M.gguf",
+        "size_bytes": 335737184,
+        "sha256": "a18c6882ff9dbcefbe674ccb8f8653578ed7dbc3fa9a955f036f3617b9627cce"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "granite-speech-5.0-470m-turboctc-Q6_K.gguf",
+        "size_bytes": 391836000,
+        "sha256": "b01301a564e2d86872572c304884332b2a7140ffd3d646cb718018aa9693eb46"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "granite-speech-5.0-470m-turboctc-Q8_0.gguf",
+        "size_bytes": 505606496,
+        "sha256": "0408fe0b33be19af5be423d8ba6b43768608b6f065e1ac97b78c84b55c140738"
+      },
+      {
+        "quant": "BF16",
+        "file": "granite-speech-5.0-470m-turboctc-BF16.gguf",
+        "size_bytes": 947824480,
+        "sha256": "8b17c76fd4a519f2906eef0974e3c4a34efdae159278c4ed364f853cfe404a66"
+      },
+      {
+        "quant": "F16",
+        "file": "granite-speech-5.0-470m-turboctc-F16.gguf",
+        "size_bytes": 947824480,
+        "sha256": "ce9fa4971549def08b6bcb78fd61f7dec326158d5a13576a1f995e0a04b732a7"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "0cf5be9f4bcd479989e6a24d142094d34d552daa"
+  },
+  {
+    "id": "granite-speech-4.1-2b",
+    "label": "Granite Speech 4.1 2B",
+    "family": "Granite Speech",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/granite-speech-4.1-2b-gguf",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "ja"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "high",
+    "notes": "Also translates.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "granite-speech-4.1-2b-Q4_K_M.gguf",
+        "size_bytes": 1602904896,
+        "sha256": "c63e6d7e2f4811a732f3870b48d122e38d5d19c6b60c9c0eee731b2be911916c"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "granite-speech-4.1-2b-Q5_K_M.gguf",
+        "size_bytes": 1829704640,
+        "sha256": "d9a53cd466b611c0a06bb2766eebc1424f79d6fb8e28300d9aaf09444bfab531"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "granite-speech-4.1-2b-Q6_K.gguf",
+        "size_bytes": 2024968032,
+        "sha256": "272005a2de2d302e275a4fec7f0146a52b5d42c1bad83dca46f5c6f675f81640"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "granite-speech-4.1-2b-Q8_0.gguf",
+        "size_bytes": 2559878944,
+        "sha256": "f6054d4ceb6c4e1984a8d72de8f947d360731a4672311f6ce7b9110cce691369"
+      },
+      {
+        "quant": "BF16",
+        "file": "granite-speech-4.1-2b-BF16.gguf",
+        "size_bytes": 4631640192,
+        "sha256": "21f9683c4171c853980f8c9a9613695b7545e25bee90535901f170265bad73c4"
+      },
+      {
+        "quant": "F16",
+        "file": "granite-speech-4.1-2b-F16.gguf",
+        "size_bytes": 4632623200,
+        "sha256": "266ee1ff8142338fda162aafcc631d87c6467f5b0f4389f3b8098bee04e13f99"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "6c6a92dfc36d2b9eda767ef2fb2320237672c4b6"
+  },
+  {
+    "id": "sensevoice-small",
+    "label": "SenseVoice Small",
+    "family": "SenseVoice",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/SenseVoiceSmall-gguf",
+    "languages": [
+      "zh",
+      "yue",
+      "en",
+      "ja",
+      "ko"
+    ],
+    "license": "model-license",
+    "license_custom": true,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "low",
+    "notes": "Chinese, Cantonese, English, Japanese, Korean.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "SenseVoiceSmall-Q4_K_M.gguf",
+        "size_bytes": 145738304,
+        "sha256": "9d775303e6b4e793d049ef226214c400b2b1746c734ed017146a1a085b13d02b"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "SenseVoiceSmall-Q5_K_M.gguf",
+        "size_bytes": 172474880,
+        "sha256": "622a819ef9b37dc5506f0079ddedca6ec22e272bb9b4fe950d8f13422d1ccd0b"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "SenseVoiceSmall-Q6_K.gguf",
+        "size_bytes": 196438336,
+        "sha256": "5724d2ff6329f4355a29cee6a2432ecd1f60547a0a4ef7726cfceda7dafb394f"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "SenseVoiceSmall-Q8_0.gguf",
+        "size_bytes": 252684608,
+        "sha256": "6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29"
+      },
+      {
+        "quant": "F16",
+        "file": "SenseVoiceSmall-F16.gguf",
+        "size_bytes": 470412128,
+        "sha256": "dc172fd5ffaff0a396393cd4edd82e18403c53f8f5873bcc544ba012b70598f6"
+      },
+      {
+        "quant": "F32",
+        "file": "SenseVoiceSmall-F32.gguf",
+        "size_bytes": 936617824,
+        "sha256": "dda511c3eac009568643b5c64541468d62be2e2a59700113f49c72675464d13d"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "ff8f085a8fa2e5ccae0e849ef19ebc6dc18e608b"
+  },
+  {
+    "id": "fun-asr-mlt-nano-2512",
+    "label": "Fun-ASR MLT Nano",
+    "family": "Fun-ASR",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/Fun-ASR-MLT-Nano-2512-gguf",
+    "languages": [
+      "zh",
+      "en",
+      "yue",
+      "ja",
+      "ko",
+      "vi",
+      "id",
+      "th",
+      "ms",
+      "tl",
+      "ar",
+      "hi",
+      "bg",
+      "hr",
+      "cs",
+      "da",
+      "nl",
+      "et",
+      "fi",
+      "el",
+      "hu",
+      "ga",
+      "lv",
+      "lt",
+      "mt",
+      "pl",
+      "pt",
+      "ro",
+      "sk",
+      "sl",
+      "sv"
+    ],
+    "license": "funasr-model-license-v1.1",
+    "license_custom": true,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "mid",
+    "notes": "31 languages, Asian focus, incl. Hindi.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "Fun-ASR-MLT-Nano-2512-Q4_K_M.gguf",
+        "size_bytes": 556975328,
+        "sha256": "38c40bbaaf72f683acc8ac0ca2d37c6d34c5afecd475223b98285a16d1c01a7a"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "Fun-ASR-MLT-Nano-2512-Q5_K_M.gguf",
+        "size_bytes": 631129312,
+        "sha256": "09cdca09adb2297fef0c285205b5437462a4f0ce7c7d4cc338f4783005dfd08e"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "Fun-ASR-MLT-Nano-2512-Q6_K.gguf",
+        "size_bytes": 690744544,
+        "sha256": "0279ca04a597d723d0ddbb90ffc560ad12e9c9e2caf556886a7eec31da5f8f77"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "Fun-ASR-MLT-Nano-2512-Q8_0.gguf",
+        "size_bytes": 891271392,
+        "sha256": "419d350b220d5a1d398740ec1511c8ea751517f2157043a73a399b76b60f21e4"
+      },
+      {
+        "quant": "BF16",
+        "file": "Fun-ASR-MLT-Nano-2512-BF16.gguf",
+        "size_bytes": 1667504352,
+        "sha256": "379487163aace1d7d11b82d92571bbf9385f56d68b9723862110d76520e079ca"
+      },
+      {
+        "quant": "F16",
+        "file": "Fun-ASR-MLT-Nano-2512-F16.gguf",
+        "size_bytes": 1667504352,
+        "sha256": "f34f23f58a050a1b5bbc86376cc16adcf68bde9336a9238fd3a9f5a93c7b3829"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "08f28dadd984030331802b2f9fbd9ecac97bf834"
+  },
+  {
+    "id": "gigaam-v3-e2e-rnnt",
+    "label": "GigaAM v3",
+    "family": "GigaAM",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/gigaam-v3-e2e-rnnt-gguf",
+    "languages": [
+      "ru"
+    ],
+    "license": "MIT",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "low",
+    "notes": "Russian.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "gigaam-v3-e2e-rnnt-Q4_K_M.gguf",
+        "size_bytes": 183948704,
+        "sha256": "7d69952fb431a8d7800ed9910dc61fea37d8406bfe96d10bf24c8bd4b7c68623"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "gigaam-v3-e2e-rnnt-Q5_K_M.gguf",
+        "size_bytes": 206392736,
+        "sha256": "0f5969b05f7e196e8922e243c64963132025a5ae7ec2f83d028ae120d201594f"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "gigaam-v3-e2e-rnnt-Q6_K.gguf",
+        "size_bytes": 227953952,
+        "sha256": "1ef0f771d9ab0b0675c45ce67a3e5b79ac7497fe35ebb08a51704c4ee423edce"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "gigaam-v3-e2e-rnnt-Q8_0.gguf",
+        "size_bytes": 273724832,
+        "sha256": "78d63b47723b7f8d78c6113a6ef983b5a86e2a86f6c273e1f5cb6967b1c4467a"
+      },
+      {
+        "quant": "F16",
+        "file": "gigaam-v3-e2e-rnnt-F16.gguf",
+        "size_bytes": 452381408,
+        "sha256": "87b12fa3523939d3c47c4b427f587e415dda41dcafa9e4ba17f2a1cab2f0d5ad"
+      },
+      {
+        "quant": "F32",
+        "file": "gigaam-v3-e2e-rnnt-F32.gguf",
+        "size_bytes": 890138592,
+        "sha256": "0de6fa626b8a3429dc80e4b34c4b03c0e85b02e2eca4c654efbeb27a8a0a4c5b"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d"
+  },
+  {
+    "id": "medasr",
+    "label": "MedASR",
+    "family": "MedASR",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/medasr-gguf",
+    "languages": [
+      "en"
+    ],
+    "license": "health-ai-developer-foundations",
+    "license_custom": true,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "low",
+    "notes": "English medical dictation.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "medasr-Q4_K_M.gguf",
+        "size_bytes": 83082432,
+        "sha256": "b23b52db7e1e17a5a21c24f3b78add04e1055bbe026b7c7196324c34ab6f3e2f"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "medasr-Q5_K_M.gguf",
+        "size_bytes": 94239936,
+        "sha256": "873c90a9a78d98446b5e02506073108496df6ff2d062d26f5f7b90f6f1368f1f"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "medasr-Q6_K.gguf",
+        "size_bytes": 106094784,
+        "sha256": "59be9d324cde3a64c813383e7090b3009713e261bf7fdce90b48e2f7bcbc28fa"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "medasr-Q8_0.gguf",
+        "size_bytes": 127712448,
+        "sha256": "5a391a2154416b96241b829ac2c7eed8b64d197f00372512c9bbf63f4849c978"
+      },
+      {
+        "quant": "F16",
+        "file": "medasr-F16.gguf",
+        "size_bytes": 211455168,
+        "sha256": "70e51cf5da1d3ea0838cf6d94a19f3dc1fdf28b24d8665589f43c50eaf429580"
+      },
+      {
+        "quant": "F32",
+        "file": "medasr-F32.gguf",
+        "size_bytes": 421301440,
+        "sha256": "4b1b5b3a3092b96299624788b4eb28d04f7c66c447f0953c0216285c518f2ed5"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "f17cb2ed8e1fe7943a3108b2fa43b289893b4427"
+  },
+  {
+    "id": "moss-transcribe-diarize",
+    "label": "MOSS-Transcribe-Diarize",
+    "family": "MOSS",
+    "runtime": "transcribe_cpp",
+    "repo": "handy-computer/moss-transcribe-diarize-gguf",
+    "languages": [
+      "en",
+      "zh"
+    ],
+    "license": "Apache-2.0",
+    "license_custom": false,
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "high",
+    "notes": "English and Chinese, with speaker labels.",
+    "default_quant": "Q8_0",
+    "variants": [
+      {
+        "quant": "Q4_K_M",
+        "file": "MOSS-Transcribe-Diarize-Q4_K_M.gguf",
+        "size_bytes": 617345728,
+        "sha256": "f582b83a60a9b85212c84117b3516882340dee4de1ce2d817b32a333e89f60b4"
+      },
+      {
+        "quant": "Q5_K_M",
+        "file": "MOSS-Transcribe-Diarize-Q5_K_M.gguf",
+        "size_bytes": 700314304,
+        "sha256": "1f492eaf6ab449dfa44726b072bef0268f2c0b71055576ef53c2f91bd9d47df2"
+      },
+      {
+        "quant": "Q6_K",
+        "file": "MOSS-Transcribe-Diarize-Q6_K.gguf",
+        "size_bytes": 768152256,
+        "sha256": "0facd1e89c5a36c0bf24cdfee828a042ac5568302316a668deac2f2a59fcb63a"
+      },
+      {
+        "quant": "Q8_0",
+        "file": "MOSS-Transcribe-Diarize-Q8_0.gguf",
+        "size_bytes": 986900160,
+        "sha256": "6bc3afe18c18ceec90f8c7e22300942db27ff0549c08f8e864f7168866445944"
+      },
+      {
+        "quant": "BF16",
+        "file": "MOSS-Transcribe-Diarize-BF16.gguf",
+        "size_bytes": 1826883264,
+        "sha256": "155eb3ed6390300c7891edc56cce0c9fb5103a8dcc09a708a2fb7502d99b8a30"
+      },
+      {
+        "quant": "F16",
+        "file": "MOSS-Transcribe-Diarize-F16.gguf",
+        "size_bytes": 1833666240,
+        "sha256": "9f1d00e22cf9bb8154bad6f05372e0a95ebd0da8e103fd2eb0b22dc17285ff1e"
+      }
+    ],
+    "vram_overhead_bytes": 250000000,
+    "revision": "5780e665a3eb60694e0402ed25b6775ee587681b"
+  }
+]
