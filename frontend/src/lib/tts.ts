@@ -243,6 +243,52 @@ class ReadAloudPlayer {
 
 export const readAloud = new ReadAloudPlayer();
 
+let speakSeq = 0;
+
+/** Speak `text` through the shared ReadAloudPlayer, with start/end callbacks and instant stop. */
+export function speakText(
+  text: string,
+  callbacks?: { onStart?: () => void; onEnd?: () => void },
+): { stop: () => void } {
+  const key = `voice-mode-${++speakSeq}`;
+  let started = false;
+  let finished = false;
+  let unsub: (() => void) | null = null;
+
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    unsub?.();
+    unsub = null;
+    callbacks?.onEnd?.();
+  };
+
+  unsub = readAloud.subscribe(() => {
+    const snap = readAloud.getSnapshot();
+    if (snap.key === key) {
+      if (snap.state === "playing" && !started) {
+        started = true;
+        callbacks?.onStart?.();
+      } else if (snap.state === "error" || snap.state === "idle") {
+        finish();
+      }
+    } else if (snap.key !== null || started) {
+      finish();
+    }
+  });
+
+  readAloud.play(key, text);
+
+  return {
+    stop: () => {
+      if (readAloud.getSnapshot().key === key) {
+        readAloud.stop();
+      }
+      finish();
+    },
+  };
+}
+
 /** The player's state as it applies to the message `key`. */
 export function useReadAloud(key: string): { state: ReadAloudState; error: string | null } {
   const snap = useSyncExternalStore(readAloud.subscribe, readAloud.getSnapshot, readAloud.getSnapshot);

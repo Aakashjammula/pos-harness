@@ -43,6 +43,27 @@ function wsUrl(path: string): string {
   return `${proto}//${window.location.host}${path}`;
 }
 
+/** Extract the first paragraph (before the first blank line), cut cleanly at a sentence end <= maxChars. */
+export function spokenPart(markdown: string, maxChars = 400): string {
+  const trimmed = markdown.trim();
+  if (!trimmed) return "";
+  const firstPara = trimmed.split(/\n\s*\n/)[0].replace(/\s+/g, " ").trim();
+  if (firstPara.length <= maxChars) return firstPara;
+
+  const slice = firstPara.slice(0, maxChars);
+  let bestEnd = -1;
+  const re = /[.!?](?:\s|$)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(slice)) !== null) {
+    bestEnd = m.index + 1;
+  }
+  if (bestEnd > 0) {
+    return slice.slice(0, bestEnd).trim();
+  }
+  const lastSpace = slice.lastIndexOf(" ");
+  return (lastSpace > 40 ? slice.slice(0, lastSpace) : slice).trim();
+}
+
 export function playChime(): void {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

@@ -4,20 +4,20 @@ import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
 import { SandboxPicker } from "./SandboxPicker";
-import type { SandboxLevel } from "@/lib/chatStream";
+import type { Approval, ImageAttachment, SandboxLevel } from "@/lib/chatStream";
 import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { VoiceSetup } from "./VoiceSetup";
 import { VoiceModeButton } from "./VoiceModeButton";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
-import { playChime, useVoiceSession, type VoiceState } from "@/lib/voiceSession";
+import { playChime, spokenPart, useVoiceSession, type VoiceState } from "@/lib/voiceSession";
+import { speakText } from "@/lib/tts";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
 import { readBase64, searchFiles, uploadThreadAttachment } from "@/lib/files";
 import { listCustomCommands } from "@/lib/commands";
 import { fetchSettings, fetchTools } from "@/lib/tools";
-import type { ImageAttachment } from "@/lib/chatStream";
 
 interface ChatPanelProps {
   lines: TranscriptLine[];
@@ -106,6 +106,10 @@ interface ChatPanelProps {
   onOpenProjects?: () => void;
   /** Bumps when Settings closes so enabled skills refresh. */
   settingsVersion?: number;
+  /** Tool approval currently waiting on the user, if any. */
+  pendingApproval?: Approval | null;
+  /** Approves or denies the open approval card (used by voice "yes"/"no"). */
+  onAnswerApproval?: (decision: "approve" | "reject") => void;
 }
 
 /** What "/" offers at the start of the box. */
@@ -231,6 +235,8 @@ export function ChatPanel({
   activeProjectName,
   onOpenProjects,
   settingsVersion = 0,
+  pendingApproval,
+  onAnswerApproval,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -341,8 +347,20 @@ export function ChatPanel({
   }, [voiceActive, cancelVoice]);
   // Hands-free voice mode session.
   const [queuedVoice, setQueuedVoice] = useState<string | null>(null);
+  const [speakReplies, setSpeakReplies] = useState(true);
+  const activeSpeechRef = useRef<{ stop: () => void } | null>(null);
   const replyingRef = useRef(replying);
   replyingRef.current = replying;
+  const pendingApprovalRef = useRef(pendingApproval);
+  pendingApprovalRef.current = pendingApproval;
+  const onAnswerApprovalRef = useRef(onAnswerApproval);
+  onAnswerApprovalRef.current = onAnswerApproval;
+
+  const stopSpeaking = () => {
+    const cur = activeSpeechRef.current;
+    activeSpeechRef.current = null;
+    cur?.stop();
+  };
 
   const voiceMode = useVoiceSession(threadId, {
     replying,
@@ -357,12 +375,43 @@ export function ChatPanel({
       onSendText(cleaned, undefined, undefined, undefined, undefined, true);
       setLevelChanged(false);
     },
+    onBargeIn: () => {
+      stopSpeaking();
+    },
     onCommand: (name) => {
       if (name === "stop") {
+        stopSpeaking();
+        setQueuedVoice(null);
         onStop();
+      } else if (name === "yes" || name === "no") {
+        if (pendingApprovalRef.current && !replyingRef.current && onAnswerApprovalRef.current) {
+          stopSpeaking();
+          onAnswerApprovalRef.current(name === "yes" ? "approve" : "reject");
+        }
       }
     },
   });
+
+  const speak = useRef<(text: string) => void>(() => {});
+  speak.current = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    stopSpeaking();
+    voiceMode.setSpeaking(true, clean);
+    activeSpeechRef.current = speakText(clean, {
+      onEnd: () => {
+        activeSpeechRef.current = null;
+        voiceMode.setSpeaking(false, "");
+      },
+    });
+  };
+
+  // Stop speech cleanly if voice mode turns off.
+  useEffect(() => {
+    if (!voiceMode.active) {
+      stopSpeaking();
+    }
+  }, [voiceMode.active]);
 
   // Flush queued voice turn as soon as the current reply finishes.
   useEffect(() => {
@@ -373,15 +422,50 @@ export function ChatPanel({
     setLevelChanged(false);
   }, [replying, queuedVoice, onSendText]);
 
-  // Play a soft chime when a reply finishes in text-replies voice mode.
-  const prevReplyingForChimeRef = useRef(replying);
+  // Long tool filler: after 6 s busy with Speak replies on, say "Working on it." once per run.
+  const fillerSpokenRef = useRef(false);
   useEffect(() => {
-    const wasReplying = prevReplyingForChimeRef.current;
-    prevReplyingForChimeRef.current = replying;
-    if (wasReplying && !replying && voiceMode.active) {
+    if (!replying) {
+      fillerSpokenRef.current = false;
+      return;
+    }
+    if (!voiceMode.active || !speakReplies || fillerSpokenRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (replyingRef.current && !fillerSpokenRef.current && !activeSpeechRef.current) {
+        fillerSpokenRef.current = true;
+        speak.current("Working on it.");
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [replying, voiceMode.active, speakReplies]);
+
+  // On reply completion: speak the approval prompt or first paragraph (Speak replies on), or chime (off).
+  const prevReplyingForVoiceRef = useRef(replying);
+  useEffect(() => {
+    const wasReplying = prevReplyingForVoiceRef.current;
+    prevReplyingForVoiceRef.current = replying;
+    if (!wasReplying || replying || !voiceMode.active) return;
+
+    if (pendingApproval) {
+      const promptText = `Needs your approval: ${pendingApproval.tool}. Say yes or no.`;
+      if (speakReplies) {
+        speak.current(promptText);
+      } else {
+        playChime();
+      }
+      return;
+    }
+
+    if (speakReplies) {
+      const lastBot = [...lines].reverse().find((l) => l.who === "bot");
+      const part = lastBot ? spokenPart(lastBot.text) : "";
+      if (part) {
+        speak.current(part);
+      }
+    } else {
       playChime();
     }
-  }, [replying, voiceMode.active]);
+  }, [replying, voiceMode.active, speakReplies, pendingApproval, lines]);
 
   const VOICE_STATE_LABELS: Record<VoiceState, string> = {
     off: "",
@@ -1063,6 +1147,11 @@ export function ChatPanel({
                 )}
               </div>
               <div className="flex items-center gap-2">
+                {pendingApproval && !replying && (
+                  <span className="text-[11px] font-medium text-accent">
+                    Needs your approval: {pendingApproval.tool}. Say yes or no.
+                  </span>
+                )}
                 {queuedVoice && (
                   <span className="rounded bg-surface-sunken px-1.5 py-0.5 text-[11px] text-text-muted">
                     will send next: “{queuedVoice.length > 40 ? `${queuedVoice.slice(0, 40)}…` : queuedVoice}”
@@ -1073,6 +1162,19 @@ export function ChatPanel({
                     Your mic is very loud; lower input volume.
                   </span>
                 )}
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px] text-text-muted select-none">
+                  <input
+                    type="checkbox"
+                    checked={speakReplies}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setSpeakReplies(next);
+                      if (!next) stopSpeaking();
+                    }}
+                    className="h-3.5 w-3.5 accent-accent"
+                  />
+                  <span>Speak replies</span>
+                </label>
               </div>
             </div>
           )}

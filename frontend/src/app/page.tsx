@@ -762,6 +762,19 @@ export default function Home() {
           activeProjectName={isChatMode ? activeProject?.name ?? null : null}
           onOpenProjects={isChatMode ? () => setShowProjectsModal(true) : undefined}
           settingsVersion={settingsVersion}
+          pendingApproval={session.pendingApproval}
+          onAnswerApproval={(decision) =>
+            session.sendText("", {
+              folder: isChatMode ? null : workspace.folderPath,
+              chatMode: isChatMode,
+              reasoningEffort: effectiveLevel,
+              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
+              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              restricted: isRestricted,
+              model,
+              resume: { decision, always: false },
+            })
+          }
           notice={
             session.pendingPlan && !session.replying && !readOnly ? (
               <PlanCard
