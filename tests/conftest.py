@@ -146,6 +146,10 @@ def _no_personal_hf_login(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
     monkeypatch.setattr(hf_auth, "EXTERNAL_OFF_PATH", d / "hf-ignore-external")
     monkeypatch.setattr(hf_auth, "_hub_get_token", lambda: None)
     monkeypatch.setattr(hf_auth, "_refresh_retry_at", 0.0)
+    # No test probes the real network for a dead IPv6 route.
+    from pos import netfamily
+
+    monkeypatch.setattr(netfamily, "ipv6_ok", lambda host, port=443: True)
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
     monkeypatch.delenv("POS_HF_OAUTH_CLIENT_ID", raising=False)

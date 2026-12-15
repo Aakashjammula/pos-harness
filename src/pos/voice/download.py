@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from pos import hf_auth, voice
+from pos import hf_auth, netfamily, voice
 
 HF_BASE_URL = "https://huggingface.co"
 _CHUNK_SIZE = 256 * 1024
@@ -61,6 +61,10 @@ def _fetch(
     headers: dict[str, str] = dict(extra_headers or {})
     if existing > 0 and (expected_size == 0 or existing < expected_size):
         headers["Range"] = f"bytes={existing}-"
+    if "transport" not in client_kwargs:
+        t = netfamily.transport_for(url)  # dodge a dead IPv6 route
+        if t is not None:
+            client_kwargs = {**client_kwargs, "transport": t}
     try:
         with httpx.Client(**client_kwargs) as client:
             with client.stream("GET", url, headers=headers) as resp:

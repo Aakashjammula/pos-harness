@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchHfStatus } from "@/lib/hf";
 import {
   deleteTtsModel,
   downloadTtsModel,
@@ -43,9 +42,7 @@ export function ReadAloudSettings() {
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not load read aloud.");
     }
-    fetchHfStatus()
-      .then((h) => setHfLoggedIn(h.logged_in && !h.error))
-      .catch(() => {});
+    // The login state comes from the Hugging Face row below (its onChange).
   }, []);
 
   useEffect(() => {
@@ -128,7 +125,8 @@ export function ReadAloudSettings() {
             const key = `${m.id}:${variant.quant}`;
             const inUse = isSelected && selected.quant === variant.quant && variant.installed;
             const rowBusy = busy?.key === key;
-            const needsLogin = m.gated && !hfLoggedIn;
+            // Only a download needs the login: an installed size never does.
+          const needsLogin = m.gated && !hfLoggedIn && !variant.installed;
             return (
               <div
                 key={m.id}

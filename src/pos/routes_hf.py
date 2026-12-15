@@ -21,8 +21,19 @@ class FlowPayload(BaseModel):
     id: str = Field(max_length=64)
 
 
+CHECK_LIMIT = 20.0  # seconds: never leave Settings stuck on "Checking…"
+
+
 async def _status(check: bool = True) -> dict:
-    return await asyncio.to_thread(hf_auth.status, check=check)
+    if not check:
+        return await asyncio.to_thread(hf_auth.status, check=False)
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(hf_auth.status, check=True), CHECK_LIMIT)
+    except TimeoutError:
+        out = await asyncio.to_thread(hf_auth.status, check=False)
+        if out["logged_in"]:
+            out["error"] = "Hugging Face didn't answer in time. Check your connection."
+        return out
 
 
 @router.get("/status")

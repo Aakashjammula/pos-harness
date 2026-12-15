@@ -31,6 +31,8 @@ from typing import Any
 
 import httpx
 
+from pos import netfamily
+
 HF_HOST = "huggingface.co"
 HF_URL = f"https://{HF_HOST}"
 WHOAMI_URL = f"{HF_URL}/api/whoami-v2"
@@ -62,7 +64,7 @@ def oauth_client_id() -> str:
 
 def _client(transport: httpx.BaseTransport | None = None, timeout: float = 15.0) -> httpx.Client:
     kwargs: dict[str, Any] = {"timeout": timeout}
-    t = transport or _TRANSPORT
+    t = transport or _TRANSPORT or netfamily.transport_for(HF_URL)  # dodge a dead IPv6 route
     if t is not None:
         kwargs["transport"] = t
     return httpx.Client(**kwargs)
