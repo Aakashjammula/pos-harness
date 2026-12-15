@@ -1,0 +1,20 @@
+[
+  {
+    "id": "silero-vad",
+    "name": "Silero VAD",
+    "repo": "onnx-community/silero-vad",
+    "file": "onnx/model.onnx",
+    "size": 2243022,
+    "sha256": "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808",
+    "license": "MIT"
+  },
+  {
+    "id": "smart-turn-v3",
+    "name": "Smart Turn v3",
+    "repo": "pipecat-ai/smart-turn-v3",
+    "file": "smart-turn-v3.2-cpu.onnx",
+    "size": 8679182,
+    "sha256": "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
+    "license": "BSD-2-Clause"
+  }
+]

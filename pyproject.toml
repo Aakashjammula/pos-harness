@@ -42,6 +42,7 @@ browser = [
     "playwright>=1.65.3",
 ]
 voice = [
+    "onnxruntime>=1.30",
     "transcribe-cpp>=0.6.0",
 ]
 tts = [
@@ -78,6 +79,7 @@ browser = [
 # is removed by every `uv sync` without --extra, which would break the mic
 # after a plain `git pull && uv sync`. Skip it with `uv sync --no-group voice`.
 voice = [
+    "onnxruntime>=1.30",
     "transcribe-cpp>=0.6.0",
 ]
 # Read aloud (local text-to-speech, ~200 MB with ONNX Runtime): Kokoro,

@@ -17,6 +17,7 @@ from pos.voice import download as voice_download
 from pos.voice import recordings as voice_recordings
 from pos.voice import runtime as voice_runtime
 from pos.voice import settings as voice_settings
+from pos.voice.live import assets as live_assets
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["voice"])
@@ -42,6 +43,10 @@ class VoiceSettingsPayload(BaseModel):
     language: str | None = None
     mode: str | None = None
     keep_recordings: bool | None = None
+
+
+class LiveDownloadPayload(BaseModel):
+    id: str
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -338,3 +343,73 @@ async def transcribe_voice(
 async def delete_voice_recordings():
     deleted = await asyncio.to_thread(voice_recordings.delete_all)
     return {"deleted": deleted, "recordings": voice_recordings.stats()}
+
+
+@router.get("/live/status")
+async def get_voice_live_status():
+    def _collect() -> dict[str, Any]:
+        models = live_assets.catalog()
+        inst = live_assets.installed()
+        return {
+            "models": models,
+            "installed": inst,
+            "ready": bool(inst) and all(inst.values()),
+        }
+
+    return await asyncio.to_thread(_collect)
+
+
+@router.post("/live/download")
+async def download_voice_live_asset(body: LiveDownloadPayload):
+    entry = live_assets.get_asset(body.id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Unknown listening model.")
+    key = f"live:{entry['id']}"
+    with _DOWNLOADING_LOCK:
+        busy = key in _DOWNLOADING
+    if busy:
+        raise HTTPException(status_code=409, detail="This listening model is already downloading.")
+    cancel = threading.Event()
+
+    async def _stream():
+        with _DOWNLOADING_LOCK:
+            claimed = key not in _DOWNLOADING
+            if claimed:
+                _DOWNLOADING.add(key)
+        if not claimed:
+            yield _sse("error", {"status": "error", "error": "This listening model is already downloading."})
+            return
+        queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def _worker():
+            try:
+                for progress in live_assets.download(entry["id"], cancel=cancel):
+                    ev = "done" if progress.get("status") == "done" else "progress"
+                    loop.call_soon_threadsafe(queue.put_nowait, (ev, progress))
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", {"status": "error", "error": str(exc)}))
+            finally:
+                with _DOWNLOADING_LOCK:
+                    _DOWNLOADING.discard(key)
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
+                except RuntimeError:
+                    pass
+
+        task = asyncio.create_task(asyncio.to_thread(_worker))
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                ev, payload = item
+                yield _sse(ev, payload)
+        finally:
+            cancel.set()
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
+
+    return StreamingResponse(_stream(), media_type="text/event-stream")
