@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
@@ -45,6 +44,34 @@ class VoiceSettingsPayload(BaseModel):
 
 def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _too_large(limit: int) -> HTTPException:
+    return HTTPException(status_code=413, detail=f"Audio clip is too large (max {limit // (1024 * 1024)} MB).")
+
+
+async def _read_capped(request: Request, file: UploadFile | None, limit: int) -> bytes:
+    """The uploaded clip, refused as soon as it passes `limit` bytes instead
+    of after the whole body is in memory."""
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > limit + 64 * 1024:  # room for multipart headers
+        raise _too_large(limit)
+    if file is not None:
+        if file.size is not None and file.size > limit:
+            raise _too_large(limit)
+        data = await file.read(limit + 1)
+    else:
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit:
+                raise _too_large(limit)
+            chunks.append(chunk)
+        data = b"".join(chunks)
+    if len(data) > limit:
+        raise _too_large(limit)
+    return data
 
 
 @router.get("/settings")
@@ -138,7 +165,15 @@ async def download_voice_model(
             except Exception as exc:
                 loop.call_soon_threadsafe(queue.put_nowait, ("error", {"status": "error", "error": str(exc)}))
             finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                # Freed here, by the thread that writes the .partial, once it
+                # has stopped: a new download can't start while this one still
+                # has a chunk in flight.
+                with _DOWNLOADING_LOCK:
+                    _DOWNLOADING.discard(key)
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
+                except RuntimeError:
+                    pass  # the event loop has closed
 
         task = asyncio.create_task(asyncio.to_thread(_worker))
         try:
@@ -150,13 +185,13 @@ async def download_voice_model(
                 yield _sse(ev, payload)
         finally:
             # The client went away (setup closed) or the download ended: stop
-            # the worker between chunks, then free the model for a new request.
+            # the worker between chunks. Shielded, so a cancelled request still
+            # lets the worker finish its current chunk; the worker frees the key.
             cancel.set()
             try:
-                await task
-            finally:
-                with _DOWNLOADING_LOCK:
-                    _DOWNLOADING.discard(key)
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                pass
 
     return StreamingResponse(_stream(), media_type="text/event-stream")
 
@@ -170,9 +205,14 @@ async def delete_voice_model(
     if model is None:
         raise HTTPException(status_code=404, detail="Unknown voice model.")
 
+    with _DOWNLOADING_LOCK:
+        busy = f"{model['id']}:{model.get('quant')}" in _DOWNLOADING
+    if busy:
+        raise HTTPException(status_code=409, detail="This size is downloading. Cancel the download first.")
+
     def _do() -> bool:
         rt = voice_runtime.get_runtime(model.get("runtime", "transcribe_cpp"))
-        rt.unload()
+        rt.unload_if(voice_download.model_file_path(model))
         return voice_download.delete_model(model)
 
     removed = await asyncio.to_thread(_do)
@@ -188,10 +228,7 @@ async def transcribe_voice(
     device: str | None = Query(default=None),
     test: bool = Query(default=False),
 ):
-    if file is not None:
-        wav_bytes = await file.read()
-    else:
-        wav_bytes = await request.body()
+    wav_bytes = await _read_capped(request, file, voice_runtime.MAX_WAV_BYTES)
 
     cfg = voice_settings.load()
     model = voice.get_model(cfg.get("model"), cfg.get("quant")) or voice.default_model(cfg.get("quant"))
@@ -215,10 +252,9 @@ async def transcribe_voice(
 
     def _run() -> dict[str, Any]:
         pcm, duration = voice_runtime.decode_wav_to_pcm16k(wav_bytes)
-        t0 = time.perf_counter()
-        resolved_device = rt.load(model_path, eff_device)
         if voice_runtime.is_silent(pcm):
-            # Nothing said: don't let the model make a sentence up.
+            # Nothing said: don't let the model make a sentence up, and don't
+            # load a model for it either.
             return {
                 "text": "",
                 "seconds": 0.0,
@@ -227,8 +263,10 @@ async def transcribe_voice(
                 "silent": True,
                 "peak_db": voice_runtime.level_db(voice_runtime.peak_level(pcm)),
             }
-        text = rt.transcribe(pcm, language=None if eff_language == "auto" else eff_language, mode=eff_mode)
-        elapsed = round(time.perf_counter() - t0, 2)
+        text, resolved_device, seconds = rt.run(
+            model_path, eff_device, pcm, None if eff_language == "auto" else eff_language, eff_mode
+        )
+        elapsed = round(seconds, 2)  # transcription only; loading the model is not counted
 
         if cfg.get("keep_recordings") and not test:
             voice_recordings.save_recording(

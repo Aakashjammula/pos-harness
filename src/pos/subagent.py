@@ -45,7 +45,10 @@ def _in_data_dir(root: Path, target: Path) -> bool:
     """Whether `target` lands inside pos's own data folder (DB_DIR), except
     for a chat-mode session's own scratch folder under DB_DIR/chats/<id>."""
     from pos import db
+    from pos.guards import in_private_pos_dir
 
+    if in_private_pos_dir(target):
+        return True
     try:
         data = Path(db.DB_DIR).resolve()
     except (OSError, RuntimeError):

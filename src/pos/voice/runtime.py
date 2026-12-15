@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import io
 import threading
+import time
 import wave
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -87,6 +88,12 @@ def decode_wav_to_pcm16k(wav_bytes: bytes) -> tuple[np.ndarray, float]:
     if duration > MAX_DURATION_SECONDS:
         raise AudioFormatError(f"Audio clip is too long ({duration:.0f}s; max {int(MAX_DURATION_SECONDS)}s).")
 
+    # A clip cut off mid-frame: keep only whole frames.
+    frame_bytes = sampwidth * channels
+    raw = raw[: len(raw) // frame_bytes * frame_bytes]
+    if not raw:
+        raise AudioFormatError("Audio clip contains no complete samples.")
+
     if sampwidth == 2:
         samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
     elif sampwidth == 4:
@@ -133,6 +140,22 @@ class Runtime(ABC):
     def unload(self) -> None:
         """Releases any cached model."""
 
+    def run(
+        self, model_path: Path, device: str, pcm16k: np.ndarray, language: str | None, mode: str
+    ) -> tuple[str, str, float]:
+        """Loads `model_path` and transcribes as one step, so a concurrent
+        request can't swap the model in between. Returns (text, resolved
+        device, seconds spent transcribing, load excluded)."""
+        resolved = self.load(model_path, device)
+        t0 = time.perf_counter()
+        text = self.transcribe(pcm16k, language=language, mode=mode)
+        return text, resolved, time.perf_counter() - t0
+
+    def unload_if(self, model_path: Path) -> bool:
+        """Unloads only when `model_path` is the loaded model."""
+        self.unload()
+        return True
+
 
 def _model_kwargs(mod: Any, backend_obj: Any) -> dict[str, Any]:
     """Model() arguments for a chosen device. transcribe.cpp takes the backend
@@ -166,7 +189,8 @@ class TranscribeCppRuntime(Runtime):
     id = "transcribe_cpp"
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # Re-entrant: run() holds it across load() and transcribe(), which take it too.
+        self._lock = threading.RLock()
         self._model: Any = None
         self._loaded_path: Path | None = None
         self._loaded_device_req: str | None = None
@@ -332,6 +356,19 @@ class TranscribeCppRuntime(Runtime):
             # 100 ms), which is what the published accuracy was measured on.
             with self._model.session() as session:
                 return self._run(session, pcm16k, language, mode)
+
+    def run(
+        self, model_path: Path, device: str, pcm16k: np.ndarray, language: str | None, mode: str
+    ) -> tuple[str, str, float]:
+        with self._lock:
+            return super().run(model_path, device, pcm16k, language, mode)
+
+    def unload_if(self, model_path: Path) -> bool:
+        with self._lock:
+            if self._loaded_path != model_path:
+                return False
+            self.unload()
+            return True
 
     def unload(self) -> None:
         with self._lock:

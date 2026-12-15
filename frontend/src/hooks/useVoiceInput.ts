@@ -72,6 +72,8 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const browserFinalRef = useRef<string>("");
   const cancelledRef = useRef(false);
+  // Set by stop() for the recording it is sending; cleared when a new one starts.
+  const stoppingRef = useRef(false);
   // Set by the browser recognizer's onerror, so the onend that always follows keeps that message.
   const browserErroredRef = useRef(false);
   // Blocks a second start() while one is still awaiting fetches or mic permission.
@@ -126,6 +128,8 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
           device: (overrideSettings?.device ?? cfg?.device) as VoiceDevicePref | undefined,
           test: isTest,
         });
+        // Cancelled while the server worked: don't put the text in.
+        if (cancelledRef.current || !mountedRef.current) return;
         const text = res.text.trim();
         if (!text) {
           setFailedClip(null);
@@ -141,6 +145,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         setState("idle");
         onTranscript(text, res);
       } catch (e) {
+        if (cancelledRef.current || !mountedRef.current) return;
         setFailedClip(wavBlob);
         setState("error");
         setError(e instanceof Error ? e.message : "Transcription failed.");
@@ -359,6 +364,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     if (startingRef.current || recognitionRef.current || streamRef.current) return;
     startingRef.current = true;
     cancelledRef.current = false;
+    stoppingRef.current = false;
     setError(null);
     setState("starting");
     try {
@@ -377,8 +383,12 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       }
       return;
     }
-    if (state !== "recording") return;
+    // Claimed at once (state only changes on the next render): a second click,
+    // or Stop then Cancel during the resample, must not send the clip again.
+    if (state !== "recording" || stoppingRef.current) return;
+    stoppingRef.current = true;
     const chunks = chunksRef.current;
+    chunksRef.current = [];
     const rate = sampleRateRef.current;
     const cfg = activeSettingsRef.current;
     cleanupAudio();
@@ -400,7 +410,10 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       merged.set(c, offset);
       offset += c.length;
     }
+    setState("transcribing");
     const pcm16k = await resampleTo16kHQ(merged, rate);
+    // Cancelled (or closed) while resampling: drop the clip.
+    if (cancelledRef.current || !mountedRef.current) return;
     const wav = encodePcm16Wav(pcm16k, 16000);
     if (isTest) setLastClip(wav);
     await sendClip(wav, cfg);
@@ -429,6 +442,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
 
   const retry = useCallback(async () => {
     if (!failedClip) return;
+    cancelledRef.current = false; // a retry is a fresh request
     await sendClip(failedClip, activeSettingsRef.current);
   }, [failedClip, sendClip]);
 

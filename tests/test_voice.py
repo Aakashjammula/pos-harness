@@ -496,3 +496,141 @@ def test_every_catalog_file_is_downloadable():
                 if r.status_code != 200 or size != v["size_bytes"]:
                     bad.append(f"{entry['id']} {v['quant']}: HTTP {r.status_code}, {size} bytes")
     assert not bad, "\n".join(bad)
+
+
+def _use_small_fake_model(monkeypatch) -> None:
+    """Point the selected model at a tiny installed file of the right size."""
+    payload = b"fake-gguf"
+    model = {**voice.default_model(), "size_bytes": len(payload), "sha256": ""}
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: model)
+    monkeypatch.setattr(voice, "default_model", lambda _quant=None: model)
+    _install_fake_model(model, payload)
+
+
+# --- review fixes ---------------------------------------------------------
+
+
+def test_recordings_blocked_when_open_folder_is_config(tmp_path, monkeypatch):
+    """Opening ~/.config or ~/.config/pos must not expose saved recordings
+    through paths given relative to the open folder."""
+    from pos import files, subagent
+
+    config = tmp_path / "home" / ".config"
+    rec = config / "pos" / "voice-recordings"
+    rec.mkdir(parents=True)
+    (rec / "clip.wav").write_bytes(b"RIFF")
+    (config / "pos" / "notes.txt").write_text("ok")
+    monkeypatch.setattr(voice_recordings, "RECORDINGS_DIR", rec)
+
+    for root, rel in ((config, "pos/voice-recordings/clip.wav"), (config / "pos", "voice-recordings/clip.wav")):
+        with pytest.raises(files.FileAccessError) as e:
+            files.resolve_inside(str(root), rel)
+        assert e.value.status == 403
+        with pytest.raises(ValueError, match="Refused"):
+            subagent._resolve_inside(root.resolve(), rel)
+
+    # The rest of the folder stays readable, and the tree marks the folder locked.
+    assert files.resolve_inside(str(config), "pos/notes.txt").name == "notes.txt"
+    entries, _ = files.list_dir(str(config), "pos")
+    assert {e.name: e.locked for e in entries}["voice-recordings"] is True
+
+
+def test_truncated_wav_decodes_instead_of_crashing():
+    wav = _make_wav(0.5, channels=2)
+    pcm, _ = voice_runtime.decode_wav_to_pcm16k(wav[:-3])  # cut mid-frame
+    assert len(pcm) > 0
+    with pytest.raises(voice_runtime.AudioFormatError):
+        voice_runtime.decode_wav_to_pcm16k(wav[:44] + b"\x01")  # header + one stray byte
+
+
+def test_silent_clip_does_not_load_the_model(monkeypatch):
+    fake = _FakeRuntime()
+    voice_runtime.set_runtime_override(fake)
+    _use_small_fake_model(monkeypatch)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 16000)
+    r = TestClient(app).post("/voice/transcribe", files={"file": ("c.wav", buf.getvalue(), "audio/wav")})
+    assert r.status_code == 200 and r.json()["silent"] is True
+    assert fake.loaded == [] and fake.calls == []
+
+
+def test_reported_time_excludes_model_load(monkeypatch):
+    import time as _time
+
+    class _SlowLoad(_FakeRuntime):
+        def load(self, model_path, device="auto"):
+            _time.sleep(0.3)
+            return super().load(model_path, device)
+
+    voice_runtime.set_runtime_override(_SlowLoad())
+    _use_small_fake_model(monkeypatch)
+    r = TestClient(app).post("/voice/transcribe", files={"file": ("c.wav", _make_wav(0.5), "audio/wav")})
+    assert r.status_code == 200
+    assert r.json()["seconds"] < 0.2
+
+
+def test_oversize_upload_is_refused_early():
+    voice_runtime.set_runtime_override(_FakeRuntime())
+    big = b"\x00" * (voice_runtime.MAX_WAV_BYTES + 1)
+    r = TestClient(app).post("/voice/transcribe", content=big, headers={"Content-Type": "audio/wav"})
+    assert r.status_code == 413
+
+
+def test_delete_unloads_only_the_loaded_model_and_not_mid_download(monkeypatch):
+    from pos import routes_voice
+
+    rt = voice_runtime.TranscribeCppRuntime()
+    rt._model = object()
+    rt._loaded_path = Path("/models/a.gguf")
+    assert rt.unload_if(Path("/models/b.gguf")) is False
+    assert rt._model is not None
+    assert rt.unload_if(Path("/models/a.gguf")) is True
+    assert rt._model is None
+
+    model = {**voice.default_model(), "quant": "Q8_0"}
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: model)
+    key = f"{model['id']}:Q8_0"
+    routes_voice._DOWNLOADING.add(key)
+    try:
+        assert TestClient(app).delete("/voice/model").status_code == 409
+    finally:
+        routes_voice._DOWNLOADING.discard(key)
+
+
+def test_load_and_transcribe_hold_one_lock():
+    """A concurrent request can't swap the model between load and transcribe."""
+    import threading
+
+    rt = voice_runtime.TranscribeCppRuntime()
+    seen: list[bool] = []
+
+    def fake_load(path, device="auto"):
+        with rt._lock:
+            return "CPU"
+
+    def fake_transcribe(pcm, language=None, mode="clean"):
+        # Another thread must not be able to take the lock now.
+        got = threading.Thread(target=lambda: seen.append(rt._lock.acquire(timeout=0.05)))
+        got.start()
+        got.join()
+        return "ok"
+
+    rt.load = fake_load  # type: ignore[method-assign]
+    rt.transcribe = fake_transcribe  # type: ignore[method-assign]
+    text, device, _ = rt.run(Path("/m.gguf"), "cpu", np.zeros(10, dtype=np.float32), None, "clean")
+    assert (text, device) == ("ok", "CPU")
+    assert seen == [False]
+
+
+def test_cpu_percent_is_shared_between_pollers(monkeypatch):
+    from pos import system
+
+    calls = iter([10.0, 99.0])
+    monkeypatch.setattr(system.psutil, "cpu_percent", lambda interval=None: next(calls))
+    monkeypatch.setattr(system, "_cpu_last", None)
+    assert system._cpu_percent() == 10.0
+    assert system._cpu_percent() == 10.0  # a second poller within a second gets the same reading

@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,24 @@ if psutil is not None:
     except Exception:
         pass
 
+# cpu_percent(interval=None) measures since the previous call by anyone, so
+# several views polling at once would each see a few-ms window (0 or 100%).
+# Readings are shared and refreshed at most once per _CPU_MIN_WINDOW seconds.
+_CPU_MIN_WINDOW = 1.0
+_cpu_lock = threading.Lock()
+_cpu_last: tuple[float, float] | None = None  # (monotonic time, percent)
+
+
+def _cpu_percent() -> float:
+    global _cpu_last
+    with _cpu_lock:
+        now = time.monotonic()
+        if _cpu_last is not None and now - _cpu_last[0] < _CPU_MIN_WINDOW:
+            return _cpu_last[1]
+        pct = float(psutil.cpu_percent(interval=None))
+        _cpu_last = (now, pct)
+        return pct
+
 
 def _ensure_nvml() -> Any | None:
     """Initializes NVML once and returns the module, or None if unavailable."""
@@ -70,11 +89,13 @@ def _ensure_nvml() -> Any | None:
 
 def _reset_caches() -> None:
     """Clears cached hardware info and NVML state (used by tests and refresh)."""
-    global _hw_cache, _nvml_ready
+    global _hw_cache, _nvml_ready, _cpu_last
     with _hw_lock:
         _hw_cache = None
     with _nvml_lock:
         _nvml_ready = None
+    with _cpu_lock:
+        _cpu_last = None
 
 
 def _decode_str(value: Any) -> str:
@@ -595,7 +616,7 @@ def usage() -> dict[str, Any]:
 
     if psutil is not None:
         try:
-            cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
+            cpu_pct = round(_cpu_percent(), 1)
         except Exception:
             cpu_pct = None
         try:

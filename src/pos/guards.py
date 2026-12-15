@@ -45,6 +45,21 @@ SECRET_TAILS = (
 )
 
 
+def in_private_pos_dir(target: Path) -> bool:
+    """Whether a resolved path is inside a folder of pos's own that agents may
+    never read (saved voice recordings), wherever the open folder is. Compared
+    as real paths, so it holds when the open folder is ~/.config or ~/.config/pos
+    and the path is given relative to it."""
+    from pos.voice import recordings  # late: tests point it elsewhere
+
+    try:
+        private = Path(recordings.RECORDINGS_DIR).resolve()
+        target = Path(target).resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target == private or private in target.parents
+
+
 def is_secret_name(name: str) -> bool:
     """Whether a file name looks like it holds credentials."""
     name = name.lower()

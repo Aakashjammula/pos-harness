@@ -57,7 +57,10 @@ def _in_data_dir(base: Path, target: Path) -> bool:
     """Whether `target` lands inside pos's own data folder (DB_DIR), except
     for a chat-mode session's own scratch folder under DB_DIR/chats/<id>."""
     from pos import db
+    from pos.guards import in_private_pos_dir
 
+    if in_private_pos_dir(target):
+        return True
     try:
         data = Path(db.DB_DIR).resolve()
     except (OSError, RuntimeError):
@@ -160,7 +163,7 @@ def list_dir(root: str, relative: str = "") -> tuple[list[Entry], bool]:
             type="dir" if is_dir else "file",
             size=size,
             heavy=is_dir and child.name in HEAVY_DIRS,
-            locked=escapes or is_secret(child.name),
+            locked=escapes or is_secret(child.name) or _in_data_dir(base, Path(child.path).resolve()),
         ))
 
     entries.sort(key=lambda e: (e.type != "dir", e.name.lower()))
