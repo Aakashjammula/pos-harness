@@ -142,6 +142,116 @@ class BatchStt:
         self._worker.join(timeout=5.0)
 
 
+def _stream_family_options(mod: Any, family: str) -> Any | None:
+    fam = family.strip().lower()
+    if "moonshine" in fam and hasattr(mod, "MoonshineStreamingOptions"):
+        return mod.MoonshineStreamingOptions()
+    if "parakeet" in fam and hasattr(mod, "ParakeetStreamOptions"):
+        return mod.ParakeetStreamOptions()
+    if "voxtral" in fam and hasattr(mod, "VoxtralRealtimeStreamOptions"):
+        return mod.VoxtralRealtimeStreamOptions()
+    return None
+
+
+class StreamStt:
+    """Live streaming speech-to-text adapter wrapping transcribe_cpp `Stream`."""
+
+    kind: Literal["batch", "stream"] = "stream"
+
+    def __init__(
+        self,
+        stream_factory: Callable[[], Any],
+        *,
+        on_close_stream: Callable[[Any], None] | None = None,
+    ) -> None:
+        self._factory = stream_factory
+        self._on_close_stream = on_close_stream
+        self._lock = threading.Lock()
+        self._stream: Any | None = None
+        self._last_partial = ""
+        self._closed = False
+
+    def _ensure_stream(self) -> Any | None:
+        if self._closed:
+            return None
+        if self._stream is None:
+            self._stream = self._factory()
+        return self._stream
+
+    def _close_current(self) -> None:
+        cur = self._stream
+        self._stream = None
+        self._last_partial = ""
+        if cur is None:
+            return
+        if self._on_close_stream is not None:
+            try:
+                self._on_close_stream(cur)
+                return
+            except Exception:
+                pass
+        if hasattr(cur, "reset"):
+            try:
+                cur.reset()
+            except Exception:
+                pass
+
+    def _read_text(self, stream: Any) -> str:
+        t = stream.text()
+        if isinstance(t, str):
+            return t.strip()
+        display = getattr(t, "display", None)
+        if isinstance(display, str):
+            return display.strip()
+        full = getattr(t, "full", None)
+        if isinstance(full, str):
+            return full.strip()
+        return str(t or "").strip()
+
+    def feed(self, frame: np.ndarray) -> str | None:
+        with self._lock:
+            stream = self._ensure_stream()
+            if stream is None:
+                return None
+            try:
+                stream.feed(np.asarray(frame, dtype=np.float32))
+                text = self._read_text(stream)
+            except Exception as exc:
+                log.warning("Stream STT feed failed: %s", exc)
+                return None
+            if text and text != self._last_partial:
+                self._last_partial = text
+                return text
+            return None
+
+    def piece(self, audio: np.ndarray) -> None:
+        # Streaming models consume frames directly via feed().
+        return None
+
+    def finish_turn(self) -> str:
+        with self._lock:
+            stream = self._stream
+            if stream is None:
+                return ""
+            try:
+                stream.finalize()
+                final_text = self._read_text(stream)
+            except Exception as exc:
+                log.warning("Stream STT finalize failed: %s", exc)
+                final_text = self._last_partial
+            self._close_current()
+            return final_text
+
+    def reset(self) -> None:
+        with self._lock:
+            self._close_current()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._close_current()
+
+
 def make_adapter(
     model: dict[str, Any],
     settings: dict[str, Any],
@@ -153,12 +263,49 @@ def make_adapter(
     model_path = voice_download.model_file_path(model)
     device = str(settings.get("device") or "auto")
     mode = str(settings.get("mode") or "clean")
+    need_bytes = model.get("vram_estimate_bytes")
+
+    if model.get("streaming"):
+        sessions: dict[int, Any] = {}
+
+        def _open_stream() -> Any:
+            rt.load(model_path, device, need_bytes=need_bytes)
+            mod = rt._import() if hasattr(rt, "_import") else None  # type: ignore[attr-defined]
+            raw_model = getattr(rt, "_model", None)
+            if raw_model is None:
+                raise RuntimeError("Streaming STT model is not loaded.")
+            sess = raw_model.session()
+            if hasattr(sess, "__enter__"):
+                sess.__enter__()
+            family_opts = _stream_family_options(mod, str(model.get("family") or "")) if mod is not None else None
+            kwargs: dict[str, Any] = {
+                "language": "en",
+                "timestamps": "none",
+                "transcript_style": "verbatim" if mode == "verbatim" else "clean",
+            }
+            if family_opts is not None:
+                kwargs["family"] = family_opts
+            stream = sess.stream(**kwargs)
+            sessions[id(stream)] = sess
+            return stream
+
+        def _close_stream(stream: Any) -> None:
+            try:
+                if hasattr(stream, "reset"):
+                    stream.reset()
+            finally:
+                sess = sessions.pop(id(stream), None)
+                if sess is not None and hasattr(sess, "__exit__"):
+                    sess.__exit__(None, None, None)
+
+        return StreamStt(_open_stream, on_close_stream=_close_stream)
+
     return BatchStt(
         rt,
         model_path,
         device=device,
         language="en",
         mode=mode,
-        need_bytes=model.get("vram_estimate_bytes"),
+        need_bytes=need_bytes,
         on_piece_text=on_piece_text,
     )
