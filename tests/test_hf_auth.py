@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -71,7 +72,8 @@ def test_save_token_checks_it_and_keeps_it_private():
     who = hf_auth.save_token("  hf_good ", transport=_whoami_transport())
     assert who["name"] == "alice"
     assert hf_auth.TOKEN_PATH.read_text().strip() == "hf_good"
-    assert (hf_auth.TOKEN_PATH.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (hf_auth.TOKEN_PATH.stat().st_mode & 0o777) == 0o600
 
     assert hf_auth.forget_token() is True
     assert hf_auth.forget_token() is False
@@ -208,7 +210,8 @@ def test_expired_signin_is_refreshed_and_saved(hub, clock):
     saved = json.loads(hf_auth.LOGIN_PATH.read_text())
     assert saved["access_token"] == "hf_new" and saved["refresh_token"] == "hf_refresh2"
     assert saved["expires_at"] == clock[0] + 3600
-    assert (hf_auth.LOGIN_PATH.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (hf_auth.LOGIN_PATH.stat().st_mode & 0o777) == 0o600
 
     # Still fresh: no second refresh.
     n = len(fake.calls)
@@ -313,7 +316,8 @@ def test_device_flow_happy_path(hub, clock, monkeypatch):
         "access_token": "hf_new", "refresh_token": "hf_r", "expires_at": clock[0] + 28800,
         "username": "alice", "client_id": "pos-app",
     }
-    assert (hf_auth.LOGIN_PATH.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (hf_auth.LOGIN_PATH.stat().st_mode & 0o777) == 0o600
     # Signing in replaces the pasted token and turns outside tokens back on.
     assert not hf_auth.TOKEN_PATH.exists() and not hf_auth.external_ignored()
     st = hf_auth.status(check=False)
@@ -375,7 +379,8 @@ def test_stop_using_outside_token(monkeypatch):
     assert hf_auth.auth_header_for("https://huggingface.co/o/r/resolve/x/f") == {}
     st = hf_auth.status()
     assert st["logged_in"] is False and st["ignored_source"] == "env"
-    assert (hf_auth.EXTERNAL_OFF_PATH.stat().st_mode & 0o777) == 0o600
+    if sys.platform != "win32":
+        assert (hf_auth.EXTERNAL_OFF_PATH.stat().st_mode & 0o777) == 0o600
 
     hf_auth.set_external_ignored(False)
     assert hf_auth.find_token() == ("hf_env", "env")

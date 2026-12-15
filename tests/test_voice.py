@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -740,6 +741,7 @@ def test_oversize_multipart_upload_is_refused_before_parsing(monkeypatch):
     assert parsed == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits are not enforced on Windows")
 def test_recordings_are_private_to_the_user(monkeypatch):
     monkeypatch.setattr(os, "umask", os.umask)  # restored by monkeypatch
     old = os.umask(0o022)

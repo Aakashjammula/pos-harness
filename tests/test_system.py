@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -87,6 +88,7 @@ def test_hardware_and_usage_with_fake_nvml_and_psutil(monkeypatch, tmp_path: Pat
 
     monkeypatch.setattr(system, "_PROC_CPUINFO", cpuinfo)
     monkeypatch.setattr(system, "_DRM_ROOT", drm)
+    monkeypatch.setattr(system.sys, "platform", "linux")
     monkeypatch.setattr(system, "psutil", _fake_psutil(
         processes={4242: ("llama-server", "/home/user/.lmstudio/bin/llama-server", ["--model", "qwen"])}
     ))
@@ -151,6 +153,7 @@ def test_no_gpu_machine(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(system, "_DRM_ROOT", drm)
     monkeypatch.setattr(system, "_pynvml", None)
     monkeypatch.setattr(system, "psutil", _fake_psutil())
+    monkeypatch.setattr(system.sys, "platform", "linux")
 
     hw = system.hardware(refresh=True)
     assert hw["gpus"] == []
@@ -177,6 +180,7 @@ def test_failing_probes_degrade_to_unknown(monkeypatch):
     monkeypatch.setattr(system, "_pynvml", broken_nvml)
     monkeypatch.setattr(system, "_PROC_CPUINFO", Path("/nonexistent/cpuinfo"))
     monkeypatch.setattr(system, "_DRM_ROOT", Path("/nonexistent/drm"))
+    monkeypatch.setattr(system.sys, "platform", "linux")
     monkeypatch.setattr(system.platform, "processor", boom)
 
     hw = system.hardware(refresh=True)
@@ -218,6 +222,7 @@ def test_routes_require_auth_and_return_shapes(monkeypatch, tmp_path: Path):
     assert stranger.get("/system/usage").status_code == 401
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux sysfs PCI slot names contain colons")
 def test_sleeping_nvidia_gpu_is_not_woken(tmp_path, monkeypatch):
     """A runtime-suspended laptop dGPU is reported asleep without NVML calls,
     which would wake it every poll."""
