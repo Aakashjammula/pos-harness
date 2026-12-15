@@ -52,6 +52,8 @@ export interface SystemUsage {
     percent: number | null;
   };
   gpus: GpuUsage[];
+  /** False when the GPUs were not queried (`?gpu=0`): no usage numbers for them. */
+  gpu_live?: boolean;
 }
 
 export async function fetchSystemHardware(refresh = false): Promise<SystemHardware> {
@@ -61,8 +63,8 @@ export async function fetchSystemHardware(refresh = false): Promise<SystemHardwa
   return res.json();
 }
 
-export async function fetchSystemUsage(signal?: AbortSignal): Promise<SystemUsage> {
-  const res = await fetch(`${API_URL}/system/usage`, { signal });
+export async function fetchSystemUsage(signal?: AbortSignal, gpu = true): Promise<SystemUsage> {
+  const res = await fetch(`${API_URL}/system/usage${gpu ? "" : "?gpu=0"}`, { signal });
   if (!res.ok) throw new Error(`Usage check failed (${res.status})`);
   return res.json();
 }

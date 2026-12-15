@@ -18,6 +18,7 @@ async def get_hardware(refresh: bool = False):
 
 
 @router.get("/usage")
-async def get_usage():
-    """Live CPU %, RAM usage, and per-GPU utilization / memory / processes."""
-    return await asyncio.to_thread(system.usage)
+async def get_usage(gpu: bool = True):
+    """Live CPU %, RAM usage, and per-GPU utilization / memory / processes.
+    `gpu=0` skips querying the GPUs (see system.usage)."""
+    return await asyncio.to_thread(system.usage, gpu)

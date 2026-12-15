@@ -68,6 +68,13 @@ dev = [
 browser = [
     "playwright>=1.65.3",
 ]
+# The local speech-to-text runtime (~65 MB), also offered as the `voice` extra
+# for pip installs. A default group for the same reason as `browser`: an extra
+# is removed by every `uv sync` without --extra, which would break the mic
+# after a plain `git pull && uv sync`. Skip it with `uv sync --no-group voice`.
+voice = [
+    "transcribe-cpp>=0.6.0",
+]
 
 [tool.uv]
-default-groups = ["dev", "browser"]
+default-groups = ["dev", "browser", "voice"]

@@ -245,3 +245,36 @@ def test_sleeping_nvidia_gpu_is_not_woken(tmp_path, monkeypatch):
 
     (tmp_path / "0000:01:00.0" / "power" / "runtime_status").write_text("active\n")
     assert system._nvidia_gpus_asleep() is False
+
+
+def test_light_usage_does_not_query_gpus(monkeypatch):
+    """The always-on sidebar polls with gpu=0: no NVML and no sysfs GPU reads."""
+    monkeypatch.setattr(system, "_hw_cache", {"gpus": [
+        {"index": 0, "name": "RTX 4060", "vendor": "nvidia", "vram_bytes": 8 * 1024**3},
+    ]})
+    monkeypatch.setattr(system, "_nvidia_gpus_asleep", lambda: False)
+
+    def boom(*_a, **_k):
+        raise AssertionError("GPU queried")
+
+    monkeypatch.setattr(system, "_probe_nvml_usage", boom)
+    monkeypatch.setattr(system, "_probe_drm_usage", boom)
+    u = system.usage(gpu=False)
+    assert u["gpu_live"] is False
+    assert u["gpus"][0]["memory_total_bytes"] == 8 * 1024**3
+    assert u["gpus"][0]["utilization_percent"] is None
+
+    r = TestClient(app).get("/system/usage?gpu=0")
+    assert r.status_code == 200 and r.json()["gpu_live"] is False
+
+
+def test_hardware_scan_does_not_enumerate_voice_backends(monkeypatch):
+    """transcribe_cpp.backends() opens the GPU driver; the scan must not call it."""
+    import sys
+    from types import SimpleNamespace as NS
+
+    calls: list[int] = []
+    monkeypatch.setitem(sys.modules, "transcribe_cpp", NS(backends=lambda: calls.append(1) or []))
+    found = system._probe_backends([{"vendor": "nvidia"}])
+    assert calls == []
+    assert "cpu" in found and "cuda" in found

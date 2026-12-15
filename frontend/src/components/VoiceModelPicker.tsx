@@ -40,9 +40,14 @@ const GIB = 1024 ** 3;
 
 /** What this computer can run comfortably, from RAM and the free memory of its best GPU. */
 function machineTier(hw: SystemHardware | null, usage: SystemUsage | null): ModelTier {
+  // A GPU that is asleep (or wasn't asked) reports no free memory; it will
+  // have all of it when woken, so count its total from the hardware scan.
+  const totalOf = (index: number) => hw?.gpus.find((h) => h.index === index)?.vram_bytes ?? 0;
   const freeVram = Math.max(
     0,
-    ...(usage?.gpus ?? []).filter((g) => g.vendor !== "intel").map((g) => g.memory_free_bytes ?? 0),
+    ...(usage?.gpus ?? [])
+      .filter((g) => g.vendor !== "intel")
+      .map((g) => g.memory_free_bytes ?? (g.asleep || usage?.gpu_live === false ? totalOf(g.index) : 0)),
   );
   const ram = hw?.ram.total_bytes ?? usage?.ram.total_bytes ?? 0;
   if (freeVram >= 12 * GIB) return "very_high";

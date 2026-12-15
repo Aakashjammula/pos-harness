@@ -398,20 +398,12 @@ def _probe_windows_hardware(skip_nvidia: bool, start_index: int) -> list[dict[st
 
 
 def _probe_backends(gpus: list[dict[str, Any]]) -> list[str]:
+    """Compute backends this machine can likely use, inferred from its GPUs
+    and installed drivers. transcribe_cpp.backends() is deliberately not
+    called here: enumerating CUDA/Vulkan devices opens the GPU driver in this
+    process, which can wake a sleeping laptop GPU and keep it awake. Voice asks
+    the runtime itself, only when voice is used."""
     found: list[str] = ["cpu"]
-    # Ask transcribe_cpp directly when installed.
-    try:
-        import transcribe_cpp  # type: ignore[import-not-found]
-
-        for dev in transcribe_cpp.backends():
-            kind = str(getattr(dev, "device_type", "") or getattr(dev, "backend", "") or "").lower()
-            for candidate in ("vulkan", "cuda", "metal"):
-                if candidate in kind and candidate not in found:
-                    found.append(candidate)
-    except Exception:
-        pass
-
-    # Infer from detected GPUs.
     for gpu in gpus:
         vendor = gpu.get("vendor")
         if vendor == "nvidia" and "cuda" not in found:
@@ -629,8 +621,28 @@ def _nvidia_gpus_asleep() -> bool:
     return bool(states) and all(st == "suspended" for st in states)
 
 
-def usage() -> dict[str, Any]:
-    """Live CPU %, RAM usage, and per-GPU utilization/memory/processes."""
+def _gpu_unqueried(gpu_hw: dict[str, Any]) -> dict[str, Any]:
+    """A GPU as known from the hardware scan, without asking it anything."""
+    return {
+        "index": gpu_hw["index"],
+        "name": gpu_hw["name"],
+        "vendor": gpu_hw.get("vendor", "unknown"),
+        "utilization_percent": None,
+        "memory_used_bytes": None,
+        "memory_total_bytes": gpu_hw.get("vram_bytes"),
+        "memory_free_bytes": None,
+        "processes": [],
+    }
+
+
+def usage(gpu: bool = True) -> dict[str, Any]:
+    """Live CPU %, RAM usage, and per-GPU utilization/memory/processes.
+
+    `gpu=False` asks the GPUs nothing (no NVML, no sysfs counters): their
+    names and sizes come from the cached hardware scan. The always-visible
+    sidebar polls that way, so a laptop GPU isn't kept awake by a 2 s poll;
+    the full reading is for views the user opened.
+    """
     cpu_pct: float | None = None
     ram_used: int | None = None
     ram_total: int | None = None
@@ -656,6 +668,18 @@ def usage() -> dict[str, Any]:
         cached_gpus = list(_hw_cache["gpus"]) if _hw_cache else []
 
     asleep = _nvidia_gpus_asleep()
+    if not gpu:
+        gpus_light = [_gpu_unqueried(g) for g in cached_gpus]
+        for entry in gpus_light:
+            if asleep and entry["vendor"] == "nvidia":
+                entry["asleep"] = True
+        gpus_light.sort(key=lambda g: g["index"])
+        return {
+            "cpu_percent": cpu_pct,
+            "ram": {"used_bytes": ram_used, "total_bytes": ram_total, "percent": ram_pct},
+            "gpus": gpus_light,
+            "gpu_live": False,
+        }
     nvml_usage = [] if asleep else _probe_nvml_usage()
     nvml_indices = {g["index"] for g in nvml_usage}
     gpus = list(nvml_usage)
@@ -680,4 +704,5 @@ def usage() -> dict[str, Any]:
             "percent": ram_pct,
         },
         "gpus": gpus,
+        "gpu_live": True,
     }

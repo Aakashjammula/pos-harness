@@ -129,12 +129,12 @@ def test_status_and_transcribe_when_extra_missing():
     assert r.status_code == 200
     body = r.json()
     assert body["extra_installed"] is False
-    assert "uv sync --extra voice" in body["install_commands"]["uv"]
+    assert "uv sync --group voice" in body["install_commands"]["uv"]
     assert body["devices"] == []
 
     r_tr = client.post("/voice/transcribe", files={"file": ("clip.wav", _make_wav(), "audio/wav")})
     assert r_tr.status_code == 503
-    assert "uv sync --extra voice" in r_tr.json()["detail"]
+    assert "uv sync --group voice" in r_tr.json()["detail"]
 
 
 def test_transcribe_with_fake_runtime_caps_and_recordings(monkeypatch):
@@ -324,7 +324,7 @@ def test_second_download_of_same_model_is_refused(monkeypatch):
 @pytest.mark.skipif(not os.environ.get("POS_LIVE_VOICE_TEST"), reason="Set POS_LIVE_VOICE_TEST=1 to run live STT test")
 def test_live_transcribe_cpp():
     rt = voice_runtime.TranscribeCppRuntime()
-    assert rt.available(), "Install with: uv sync --extra voice"
+    assert rt.available(), "Install with: uv sync --group voice"
     model = voice.default_model()
     assert voice_download.is_installed(model), "Download the model first"
     pcm, _ = voice_runtime.decode_wav_to_pcm16k(_make_wav(1.0))
@@ -750,3 +750,79 @@ def test_recordings_are_private_to_the_user(monkeypatch):
     assert (wav.stat().st_mode & 0o777) == 0o600
     assert (wav.with_suffix(".json").stat().st_mode & 0o777) == 0o600
     assert (wav.parent.stat().st_mode & 0o777) == 0o700
+
+
+# --- third review ---------------------------------------------------------
+
+
+def test_failed_recording_save_keeps_the_transcription(monkeypatch):
+    voice_runtime.set_runtime_override(_FakeRuntime(reply="kept text"))
+    _use_small_fake_model(monkeypatch)
+
+    def boom(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(voice_recordings, "save_recording", boom)
+    client = TestClient(app)
+    assert client.put("/voice/settings", json={"keep_recordings": True}).status_code == 200
+    r = client.post("/voice/transcribe", files={"file": ("c.wav", _make_wav(0.5), "audio/wav")})
+    assert r.status_code == 200
+    assert r.json()["text"] == "kept text"
+
+
+def test_auto_moves_back_to_the_gpu_when_it_frees_up(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    rt = voice_runtime.TranscribeCppRuntime()
+    gpu = NS(name="Vulkan1", description="RTX 4060", kind="vulkan", device_type="gpu",
+             memory_free=500_000_000, memory_total=8_000_000_000)
+    cpu = NS(name="CPU", description="i7", kind="cpu", device_type="cpu", memory_free=None, memory_total=None)
+    loads: list[str] = []
+
+    def model_ctor(path, *, backend="auto", device=None):
+        loads.append(backend)
+        return object()
+
+    mod = NS(backends=lambda: [gpu, cpu], Model=model_ctor)
+    rt._import = lambda: mod  # type: ignore[method-assign]
+    m = Path("/m.gguf")
+
+    assert rt.load(m, "auto", 750_000_000) == "CPU"  # an LLM holds the GPU
+    assert rt.load(m, "auto", 750_000_000) == "CPU"  # still full: cached, no reload
+    assert loads == ["cpu"]
+    gpu.memory_free = 6_000_000_000  # the LLM unloaded
+    assert rt.load(m, "auto", 750_000_000) == "RTX 4060 (Vulkan)"
+    assert loads == ["cpu", "vulkan"]
+    # On the GPU now, its own model makes it look fuller: it stays put.
+    gpu.memory_free = 300_000_000
+    assert rt.load(m, "auto", 750_000_000) == "RTX 4060 (Vulkan)"
+    assert loads == ["cpu", "vulkan"]
+
+
+def test_auto_waits_before_retrying_a_gpu_that_failed(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    rt = voice_runtime.TranscribeCppRuntime()
+    gpu = NS(name="Vulkan1", description="RTX 4060", kind="vulkan", device_type="gpu",
+             memory_free=6_000_000_000, memory_total=8_000_000_000)
+    cpu = NS(name="CPU", description="i7", kind="cpu", device_type="cpu", memory_free=None, memory_total=None)
+    loads: list[str] = []
+
+    def model_ctor(path, *, backend="auto", device=None):
+        loads.append(backend)
+        if backend == "vulkan":
+            raise RuntimeError("out of device memory")
+        return object()
+
+    rt._import = lambda: NS(backends=lambda: [gpu, cpu], Model=model_ctor)  # type: ignore[method-assign]
+    assert rt.load(Path("/m.gguf"), "auto") == "CPU"
+    assert rt.load(Path("/m.gguf"), "auto") == "CPU"
+    assert loads == ["vulkan", "cpu"]  # no second GPU attempt right away
+
+
+def test_voice_runtime_survives_a_plain_uv_sync():
+    import tomllib
+
+    data = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text())
+    assert any(d.startswith("transcribe-cpp") for d in data["dependency-groups"]["voice"])
+    assert "voice" in data["tool"]["uv"]["default-groups"]

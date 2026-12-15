@@ -302,6 +302,23 @@ export function ChatPanel({
     },
   });
 
+  // Voice belongs to the chat it was started in: switching chats cancels a
+  // recording or a transcription still running, so its text can't land in
+  // the next chat's box. (A cancelled session drops its result.)
+  const voiceBusy = voice.state !== "idle" && voice.state !== "error";
+  const voiceBusyRef = useRef(false);
+  const cancelVoiceRef = useRef(voice.cancel);
+  useEffect(() => {
+    voiceBusyRef.current = voiceBusy;
+    cancelVoiceRef.current = voice.cancel;
+  }, [voiceBusy, voice.cancel]);
+  const voiceKeyRef = useRef(draftKey);
+  useEffect(() => {
+    if (voiceKeyRef.current === draftKey) return;
+    voiceKeyRef.current = draftKey;
+    if (voiceBusyRef.current) cancelVoiceRef.current();
+  }, [draftKey]);
+
   // Esc cancels a recording only. Listens in the capture phase, so it runs
   // before the stop-reply listener below and keeps a reply that is still
   // streaming from being stopped by the same key press.

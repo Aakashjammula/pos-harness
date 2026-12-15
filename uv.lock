@@ -1459,6 +1459,9 @@ browser = [
 dev = [
     { name = "pytest" },
 ]
+voice = [
+    { name = "transcribe-cpp" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1492,6 +1495,7 @@ provides-extras = ["browser", "voice"]
 [package.metadata.requires-dev]
 browser = [{ name = "playwright", specifier = ">=1.65.3" }]
 dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+voice = [{ name = "transcribe-cpp", specifier = ">=0.6.0" }]
 
 [[package]]
 name = "protobuf"

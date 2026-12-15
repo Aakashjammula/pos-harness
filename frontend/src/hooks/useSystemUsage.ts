@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { fetchSystemUsage, type SystemUsage } from "@/lib/system";
 
-/** Polls /system/usage every `intervalMs` while the tab is visible. */
-export function useSystemUsage(intervalMs = 2000, enabled = true): SystemUsage | null {
+/** Polls /system/usage every `intervalMs` while the tab is visible.
+ * `gpu: false` asks the server not to query the GPUs (CPU and RAM only), for
+ * always-on views: polling a laptop GPU keeps it from going to sleep. */
+export function useSystemUsage(intervalMs = 2000, enabled = true, gpu = true): SystemUsage | null {
   const [usage, setUsage] = useState<SystemUsage | null>(null);
 
   useEffect(() => {
@@ -16,7 +18,7 @@ export function useSystemUsage(intervalMs = 2000, enabled = true): SystemUsage |
       controller?.abort();
       controller = new AbortController();
       try {
-        const data = await fetchSystemUsage(controller.signal);
+        const data = await fetchSystemUsage(controller.signal, gpu);
         if (!disposed) setUsage(data);
       } catch {
         // Transient network error or abort: keep last known reading.
@@ -51,7 +53,7 @@ export function useSystemUsage(intervalMs = 2000, enabled = true): SystemUsage |
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [intervalMs, enabled]);
+  }, [intervalMs, enabled, gpu]);
 
   return usage;
 }

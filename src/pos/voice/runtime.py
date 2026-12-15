@@ -188,6 +188,8 @@ def _model_kwargs(mod: Any, backend_obj: Any) -> dict[str, Any]:
 
 # Auto uses a GPU only with at least this much free memory (model ~0.75 GB + room).
 AUTO_GPU_MIN_FREE_BYTES = 1_000_000_000
+# After a failed GPU load, auto stays on the CPU this long before trying again.
+AUTO_GPU_RETRY_SECONDS = 60.0
 
 
 class TranscribeCppRuntime(Runtime):
@@ -202,6 +204,9 @@ class TranscribeCppRuntime(Runtime):
         self._loaded_path: Path | None = None
         self._loaded_device_req: str | None = None
         self._resolved_device: str = "cpu"
+        # When auto last failed to load on a GPU (monotonic time), so it
+        # doesn't retry the GPU on every clip.
+        self._auto_gpu_failed_at: float | None = None
 
     def _import(self) -> Any | None:
         try:
@@ -315,12 +320,25 @@ class TranscribeCppRuntime(Runtime):
     def load(self, model_path: Path, device: str = "auto", need_bytes: int | None = None) -> str:
         mod = self._import()
         if mod is None:
-            raise RuntimeUnavailableError("Voice extra is not installed. Run: uv sync --extra voice")
+            raise RuntimeUnavailableError("The voice runtime is not installed. Run: uv sync --group voice")
         with self._lock:
-            if self._model is not None and self._loaded_path == model_path and self._loaded_device_req == device:
-                return self._resolved_device
+            cached = self._model is not None and self._loaded_path == model_path and self._loaded_device_req == device
+            backend_obj: Any = None
+            label = ""
+            if cached:
+                if device != "auto" or self._resolved_device != "CPU":
+                    return self._resolved_device
+                # Auto fell back to the CPU earlier: move to the GPU once it
+                # has room again (an LLM unloaded). Only upward: a model on
+                # the GPU makes that GPU look full, which isn't a reason to leave.
+                if self._auto_gpu_failed_at is not None and time.monotonic() - self._auto_gpu_failed_at < AUTO_GPU_RETRY_SECONDS:
+                    return self._resolved_device
+                backend_obj, label = self._pick_backend(mod, device, need_bytes)
+                if label == "CPU":
+                    return self._resolved_device
 
-            backend_obj, label = self._pick_backend(mod, device, need_bytes)
+            if not label:
+                backend_obj, label = self._pick_backend(mod, device, need_bytes)
             self._model = None
             try:
                 self._model = mod.Model(str(model_path), **_model_kwargs(mod, backend_obj))
@@ -329,6 +347,7 @@ class TranscribeCppRuntime(Runtime):
                 # wrongly, or taken meanwhile): run it on the CPU instead.
                 if device != "auto" or label == "CPU":
                     raise
+                self._auto_gpu_failed_at = time.monotonic()
                 backend_obj, label = self._pick_backend(mod, "cpu")
                 self._model = mod.Model(str(model_path), **_model_kwargs(mod, backend_obj))
             self._loaded_path = model_path

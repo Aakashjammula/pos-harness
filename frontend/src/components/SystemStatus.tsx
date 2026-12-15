@@ -63,8 +63,10 @@ function MeterRow({
 
 /** Compact CPU / GPU status line at the bottom of the sidebar with a click-to-open popover. */
 export function SystemStatus({ onOpenSystemSettings }: SystemStatusProps) {
-  const usage = useSystemUsage(2000);
   const [open, setOpen] = useState(false);
+  // The GPUs are queried only while the popover is open: the always-visible
+  // line polls CPU and RAM alone, so a laptop GPU can go to sleep.
+  const usage = useSystemUsage(2000, true, open);
   const [hw, setHw] = useState<SystemHardware | null>(null);
   const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -121,7 +123,7 @@ export function SystemStatus({ onOpenSystemSettings }: SystemStatusProps) {
 
   if (!usage) return null;
 
-  const gpu = primaryGpu(usage.gpus);
+  const gpu = usage.gpu_live === false ? null : primaryGpu(usage.gpus);
   const gpuMem = gpu ? memRatio(gpu.memory_used_bytes, gpu.memory_total_bytes) : null;
   const ramRatio = usage.ram.percent != null ? usage.ram.percent / 100 : null;
   const cpuRatio = usage.cpu_percent != null ? usage.cpu_percent / 100 : null;

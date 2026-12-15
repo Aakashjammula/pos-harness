@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from typing import Any
 
@@ -17,10 +18,11 @@ from pos.voice import recordings as voice_recordings
 from pos.voice import runtime as voice_runtime
 from pos.voice import settings as voice_settings
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["voice"])
 
 INSTALL_COMMANDS = {
-    "uv": "uv sync --extra voice",
+    "uv": "uv sync --group voice",
     "uv_tool": "uv tool install 'pos-harness[voice]'",
     "pip": "pip install 'pos-harness[voice]'",
 }
@@ -259,7 +261,7 @@ async def transcribe_voice(
     if not rt.available():
         raise HTTPException(
             status_code=503,
-            detail=f"Voice extra is not installed. Run: {INSTALL_COMMANDS['uv']}",
+            detail=f"The voice runtime is not installed. Run: {INSTALL_COMMANDS['uv']}",
         )
     if not voice_download.is_installed(model):
         raise HTTPException(
@@ -296,18 +298,23 @@ async def transcribe_voice(
         elapsed = round(seconds, 2)  # transcription only; loading the model is not counted
 
         if cfg.get("keep_recordings") and not test:
-            voice_recordings.save_recording(
-                wav_bytes,
-                {
-                    "text": text,
-                    "model": model["id"],
-                    "language": eff_language,
-                    "mode": eff_mode,
-                    "device": resolved_device,
-                    "duration_seconds": round(duration, 2),
-                    "transcribe_seconds": elapsed,
-                },
-            )
+            # Keeping a copy is extra: a failure to save (disk full, no
+            # permission) must not throw away text that was transcribed.
+            try:
+                voice_recordings.save_recording(
+                    wav_bytes,
+                    {
+                        "text": text,
+                        "model": model["id"],
+                        "language": eff_language,
+                        "mode": eff_mode,
+                        "device": resolved_device,
+                        "duration_seconds": round(duration, 2),
+                        "transcribe_seconds": elapsed,
+                    },
+                )
+            except OSError as exc:
+                log.warning("Could not save the voice recording: %s", exc)
         return {
             "text": text,
             "seconds": elapsed,
