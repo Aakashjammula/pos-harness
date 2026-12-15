@@ -144,6 +144,23 @@ def _has_token(request: Any) -> bool:
     return bool(sent) and hmac.compare_digest(sent.encode(), api_token().encode())
 
 
+def websocket_allowed(ws: Any) -> bool:
+    """The HTTP guards (host, origin, token) don't run for WebSockets, so a
+    socket route calls this before accepting. A page on another site can open
+    a WebSocket to localhost with the user's cookies; its Origin gives it away."""
+    from urllib.parse import urlsplit
+
+    from pos import config
+
+    host = ws.headers.get("host", "")
+    if _hostname(host) not in config.ALLOWED_HOSTS:
+        return False
+    origin = ws.headers.get("origin")
+    if origin is not None and urlsplit(origin).netloc.lower() != host.lower():
+        return False
+    return _has_token(ws)
+
+
 def _is_asset(path: str, static_dir: Path | None) -> bool:
     """A file of the built UI -- nothing secret, served to anyone."""
     if path.startswith("/assets/"):

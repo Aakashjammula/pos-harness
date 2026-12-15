@@ -5,6 +5,7 @@ import { formatGiB, shortGpuName } from "@/lib/system";
 import { Dropdown } from "./Dropdown";
 import { VoiceModelPicker } from "./VoiceModelPicker";
 import { HuggingFaceLogin } from "./HuggingFaceLogin";
+import { ReadAloudSettings } from "./ReadAloudSettings";
 import {
   deleteVoiceRecordings,
   fetchVoiceSettings,
@@ -398,6 +399,9 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
 
           {/* Hugging Face login, for gated models (Settings tab) */}
           {variant === "settings" && <HuggingFaceLogin />}
+
+          {/* Read aloud: local text-to-speech (Settings tab) */}
+          {variant === "settings" && <ReadAloudSettings />}
 
           {/* 6. Keep my recordings (Settings tab) */}
           {variant === "settings" && (

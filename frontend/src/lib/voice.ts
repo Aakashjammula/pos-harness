@@ -177,6 +177,11 @@ export async function downloadVoiceModel(
   target?: ModelTarget,
 ): Promise<void> {
   const res = await fetch(`${API_URL}/voice/model/download${targetQuery(target)}`, { method: "POST", signal });
+  await readDownloadStream(res, onProgress);
+}
+
+/** Reads a model download's SSE progress until it ends; throws its error. */
+export async function readDownloadStream(res: Response, onProgress: (p: DownloadProgress) => void): Promise<void> {
   if (!res.ok || !res.body) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || `Download failed (${res.status})`);

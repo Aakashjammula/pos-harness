@@ -37,6 +37,9 @@ def source_urls(model: dict[str, Any], base_url: str | None = None) -> list[str]
     """Where a model file can be fetched, in order: its Hugging Face repo at
     the pinned commit, then each backup mirror. Every source must serve the
     same bytes; the SHA-256 check after download enforces it."""
+    if model.get("url"):
+        # A fixed file outside Hugging Face (e.g. a GitHub release asset).
+        return [str(model["url"])]
     root = (base_url or HF_BASE_URL).rstrip("/")
     revision = model.get("revision") or "main"
     urls = [f"{root}/{model['repo']}/resolve/{revision}/{model['file']}"]

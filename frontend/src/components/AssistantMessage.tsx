@@ -5,6 +5,7 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 import { Markdown } from "./Markdown";
 import { ActivityTrail, Chevron, ThinkingRow, activitySummary, changedFiles } from "./ActivityTrail";
 import { CopyButton } from "./CopyButton";
+import { ReadAloudButton } from "./ReadAloudButton";
 import { InfoIcon, UndoIcon } from "./icons";
 
 /** The part of a reply that belongs in the bubble.
@@ -206,6 +207,12 @@ export function AssistantMessage({ lines, streaming, latest, activity, onOpenFil
             <CopyButton
               text={copyText}
               label="Copy reply"
+              className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-surface-sunken hover:text-text"
+            />
+          )}
+          {copyText && (
+            <ReadAloudButton
+              text={copyText}
               className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-surface-sunken hover:text-text"
             />
           )}
