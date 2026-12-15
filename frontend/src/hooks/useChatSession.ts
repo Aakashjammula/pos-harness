@@ -170,11 +170,15 @@ export function useChatSession() {
        * call id, since progress reports arrive before the call is whole. */
       const upsertCall = (id: string, tool: string, args: Record<string, unknown>, chars?: number) => {
         const index = liveIds.current.indexOf(id);
-        const callRound = liveRound;
         if (index < 0) {
+          if (newRoundPending) {
+            liveRound += 1;
+            newRoundPending = false;
+          }
           liveIds.current.push(id);
           liveTools.current.set(id, tool);
         }
+        const callRound = liveRound;
         livePending.current.add(id);
         patchLine(botId, (l) => {
           const calls = l.liveCalls ?? [];
@@ -266,11 +270,11 @@ export function useChatSession() {
             // And add it to the reply's own list, so the activity trail
             // builds up as the turn runs rather than appearing at the end.
             upsertCall(id, tool, args);
-            newRoundPending = true;
           },
           onActivityResult: (id, result) => {
             const index = liveIds.current.indexOf(id);
             if (index < 0) return;
+            newRoundPending = true;
             livePending.current.delete(id);
             if (livePending.current.size === 0) setActivity(null);
             if (WRITING_TOOLS.has(liveTools.current.get(id) ?? "")) setFilesVersion((v) => v + 1);

@@ -446,13 +446,14 @@ export function ChatPanel({
   }, [replying, queuedVoice, onSendText]);
 
   // Long tool filler: after 6 s of an active tool run with Speak replies on, say "Working on it." once per run.
+  const toolRunning = !!activity;
   const fillerSpokenRef = useRef(false);
   useEffect(() => {
     if (!replying) {
       fillerSpokenRef.current = false;
       return;
     }
-    if (!activity || !voiceMode.active || !speakReplies || fillerSpokenRef.current) return;
+    if (!toolRunning || !voiceMode.active || !speakReplies || fillerSpokenRef.current) return;
     const timer = window.setTimeout(() => {
       if (replyingRef.current && activityRef.current && !fillerSpokenRef.current && !activeSpeechRef.current) {
         fillerSpokenRef.current = true;
@@ -460,7 +461,7 @@ export function ChatPanel({
       }
     }, 6000);
     return () => window.clearTimeout(timer);
-  }, [replying, activity, voiceMode.active, speakReplies]);
+  }, [replying, toolRunning, voiceMode.active, speakReplies]);
 
   // On reply completion: speak the approval prompt or first paragraph (Speak replies on), or chime (off).
   const prevReplyingForVoiceRef = useRef(replying);
