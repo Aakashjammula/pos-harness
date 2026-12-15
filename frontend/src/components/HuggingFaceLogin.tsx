@@ -135,14 +135,25 @@ export function HuggingFaceLogin({
     run(async () => {
       const out = await hfLogout();
       show(out);
+      // pos's own login is gone but HF_TOKEN / the CLI login is still there: say so.
+      const fallback =
+        (out.stopped === "oauth" || out.stopped === "pasted") && (out.source === "env" || out.source === "hf-cli") ? (
+          <>
+            {" "}
+            pos now uses your {out.source === "env" ? "HF_TOKEN setting" : "Hugging Face CLI login"}; choose
+            &ldquo;Stop using in pos&rdquo; to stop that too.
+          </>
+        ) : null;
       setNote(
         out.stopped === "oauth" ? (
           <>
             Signed out. To also remove pos's access, open <Ext href={HF_CONNECTED_APPS_URL}>connected applications</Ext>.
+            {fallback}
           </>
         ) : out.stopped === "pasted" ? (
           <>
             Token removed from pos. You can delete it at <Ext href={HF_TOKENS_URL}>huggingface.co/settings/tokens</Ext>.
+            {fallback}
           </>
         ) : null,
       );
@@ -166,6 +177,8 @@ export function HuggingFaceLogin({
         {st.source ? ` · ${SOURCE_LABEL[st.source]}` : ""}
       </>
     );
+  } else if (st.signin_expired) {
+    line = <span className="text-warn">Your Hugging Face sign-in expired. Sign in again.</span>;
   } else if (st.ignored_source) {
     line = <>Not using {EXTERNAL_LABEL[st.ignored_source]}. Log in here, or use it again.</>;
   } else line = "Some models (like Phonon) need a free Hugging Face account to download.";
@@ -197,6 +210,8 @@ export function HuggingFaceLogin({
           — create one with "Read access to public gated repos", then paste it.
         </span>
       );
+    else if (st.signin_expired)
+      sub = <span className="text-warn">Your pos sign-in expired, so pos uses this login instead.</span>;
     else if (st.can_read_gated) sub = "Can download gated models. Used only for those downloads.";
     else sub = "Used only to download gated models.";
   } else if (st?.ignored_source) {

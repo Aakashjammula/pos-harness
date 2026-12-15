@@ -220,7 +220,66 @@ def test_refused_refresh_reports_expired_signin(hub, clock):
     hub(FakeHub(token_replies=[(400, {"error": "invalid_grant"})]))
     _write_login(access_token="hf_old", expires_at=clock[0] - 5)
     st = hf_auth.status(check=False)
-    assert st["source"] == "oauth" and "expired" in st["error"]
+    assert st["logged_in"] is False and st["signin_expired"] is True and "expired" in st["error"]
+
+
+def test_refused_refresh_is_not_retried_and_other_logins_take_over(hub, clock, tmp_path):
+    fake = hub(FakeHub(token_replies=[(400, {"error": "invalid_grant"})]))
+    _write_login(access_token="hf_old", expires_at=clock[0] - 5)
+    cli = tmp_path / "hf-home" / "token"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("hf_cli\n")
+
+    assert hf_auth.find_token() == ("hf_cli", "hf-cli")
+    for _ in range(5):
+        hf_auth.find_token()
+        hf_auth.auth_header_for("https://huggingface.co/x")
+    assert [c[0] for c in fake.calls] == ["/oauth/token"]  # asked once, never again
+    st = hf_auth.status(check=False)
+    assert st["source"] == "hf-cli" and st["signin_expired"] is True
+
+
+def test_refresh_network_failure_backs_off(clock, monkeypatch):
+    calls = []
+
+    def down(request):
+        calls.append(request.url.path)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(hf_auth, "_TRANSPORT", httpx.MockTransport(down))
+    _write_login(access_token="hf_old", expires_at=clock[0] + 60)  # near expiry, still valid
+    assert hf_auth.find_token() == ("hf_old", "oauth")
+    assert hf_auth.find_token() == ("hf_old", "oauth")
+    assert len(calls) == 1  # backing off
+    clock[0] += hf_auth.REFRESH_RETRY + 1
+    hf_auth.find_token()
+    assert len(calls) == 2
+    assert not json.loads(hf_auth.LOGIN_PATH.read_text()).get("refresh_refused")  # may still work later
+
+
+def test_cancel_wins_over_a_late_approval(hub, clock, monkeypatch):
+    flow = _start(FakeHub(token_replies=[(200, {"access_token": "hf_new", "refresh_token": "r", "expires_in": 3600})]),
+                  hub, monkeypatch)
+
+    real_finish = hf_auth._finish_device_flow
+
+    def finish(f, data):
+        f.cancel_event.set()  # user pressed Cancel while the approving poll was in flight
+        real_finish(f, data)
+
+    monkeypatch.setattr(hf_auth, "_finish_device_flow", finish)
+    hf_auth.run_device_flow(flow, wait=lambda s: False)
+    assert flow.state == "cancelled" and not hf_auth.LOGIN_PATH.exists()
+
+
+def test_ignored_outside_login_is_labelled_without_reading_it(tmp_path, monkeypatch):
+    cli = tmp_path / "hf-home" / "token"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("hf_cli\n")
+    hf_auth.set_external_ignored(True)
+    monkeypatch.setattr(hf_auth, "_hub_get_token", lambda: pytest.fail("must not fetch or renew the CLI token"))
+    st = hf_auth.status(check=False)
+    assert st["logged_in"] is False and st["ignored_source"] == "hf-cli"
 
 
 def _start(hub_fake, hub, monkeypatch) -> hf_auth.DeviceFlow:

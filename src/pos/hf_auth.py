@@ -167,23 +167,39 @@ def _cli_token() -> str | None:
     return _read(_cli_token_path())
 
 
+EXPIRED_MSG = "Your Hugging Face sign-in expired. Sign in again."
+REFRESH_RETRY = 60  # seconds to wait after a renewal failed for network reasons
+_refresh_retry_at = 0.0
+
+
+class _RefreshRefused(HfAuthError):
+    """Hugging Face refused the refresh token: retrying won't help."""
+
+
+def _login_expired(login: dict[str, Any]) -> bool:
+    exp = login.get("expires_at")
+    return isinstance(exp, (int, float)) and exp <= _now()
+
+
 def _refresh_login(login: dict[str, Any]) -> dict[str, Any]:
     """Exchanges the refresh token for a new access token and saves it."""
     refresh = login.get("refresh_token")
     client_id = login.get("client_id") or oauth_client_id()
     if not refresh or not client_id:
-        raise HfAuthError("Your Hugging Face sign-in expired. Sign in again.")
+        raise _RefreshRefused(EXPIRED_MSG)
     try:
         with _client() as c:
             resp = c.post(
                 OAUTH_TOKEN_URL,
                 data={"grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id},
             )
-        data = resp.json()
+        data = resp.json() if resp.status_code < 500 else None
     except (httpx.HTTPError, ValueError) as exc:
         raise HfAuthError("Could not reach Hugging Face to renew the sign-in.") from exc
+    if data is None:
+        raise HfAuthError(f"Hugging Face answered HTTP {resp.status_code} while renewing the sign-in.")
     if not isinstance(data, dict) or not data.get("access_token"):
-        raise HfAuthError("Your Hugging Face sign-in expired. Sign in again.")
+        raise _RefreshRefused(EXPIRED_MSG)
     new = {
         **login,
         "access_token": data["access_token"],
@@ -195,19 +211,28 @@ def _refresh_login(login: dict[str, Any]) -> dict[str, Any]:
 
 
 def _oauth_token(*, refresh: bool) -> str | None:
+    """pos's sign-in token, renewed when close to expiry. None once it has
+    expired and can't be renewed, so other logins are used instead. A refused
+    renewal is remembered (no retry until the next sign-in); a network failure
+    is retried after REFRESH_RETRY seconds."""
+    global _refresh_retry_at
     login = _load_login()
     if login is None:
         return None
     expires_at = login.get("expires_at")
-    if refresh and isinstance(expires_at, (int, float)) and expires_at - _now() < REFRESH_MARGIN:
+    near = isinstance(expires_at, (int, float)) and expires_at - _now() < REFRESH_MARGIN
+    if refresh and near and not login.get("refresh_refused") and _now() >= _refresh_retry_at:
         with _LOCK:
             login = _load_login() or login  # another thread may have refreshed it
-            if login.get("expires_at", 0) - _now() < REFRESH_MARGIN:
+            if login.get("expires_at", 0) - _now() < REFRESH_MARGIN and not login.get("refresh_refused"):
                 try:
                     login = _refresh_login(login)
+                except _RefreshRefused:
+                    login = {**login, "refresh_refused": True}
+                    _save_login(login)
                 except HfAuthError:
-                    pass  # keep the old token; status() reports the expiry
-    return login["access_token"]
+                    _refresh_retry_at = _now() + REFRESH_RETRY
+    return None if _login_expired(login) else login["access_token"]
 
 
 def find_token(*, refresh: bool = True) -> tuple[str | None, str | None]:
@@ -232,6 +257,21 @@ def _external_token() -> tuple[str | None, str | None]:
     if token:
         return token, "hf-cli"
     return None, None
+
+
+def _expired_signin() -> bool:
+    login = _load_login()
+    return login is not None and _login_expired(login)
+
+
+def _external_source() -> str | None:
+    """Which outside login exists, without reading or renewing its token."""
+    if (os.environ.get("HF_TOKEN") or "").strip():
+        return "env"
+    path = _cli_token_path()
+    if path.is_file() or (path.parent / "stored_tokens").is_file():
+        return "hf-cli"
+    return None
 
 
 # ── checking a token ───────────────────────────────────────────────────────
@@ -273,10 +313,14 @@ def status(*, check: bool = True, transport: httpx.BaseTransport | None = None) 
         "error": None,
         "ignored_source": None,
         "oauth_available": bool(oauth_client_id()),
+        # pos's sign-in expired and couldn't be renewed (another login may be in use).
+        "signin_expired": source != "oauth" and _expired_signin(),
     }
+    if not token and out["signin_expired"]:
+        out["error"] = EXPIRED_MSG
     if not token:
         if external_ignored():
-            out["ignored_source"] = _external_token()[1]
+            out["ignored_source"] = _external_source()
         return out
     if source == "oauth":
         login = _load_login() or {}
@@ -284,9 +328,6 @@ def status(*, check: bool = True, transport: httpx.BaseTransport | None = None) 
         out["can_read_gated"] = True  # granted with the gated-repos scope
         exp = login.get("expires_at")
         out["expires_at"] = exp if isinstance(exp, (int, float)) else None
-        if out["expires_at"] is not None and out["expires_at"] <= _now():
-            out["error"] = "Your Hugging Face sign-in expired. Sign in again."
-            return out
     if check:
         try:
             who = whoami(token, transport=transport)
@@ -465,9 +506,13 @@ def run_device_flow(flow: DeviceFlow, *, wait: Callable[[float], bool] | None = 
 
 
 def _finish_device_flow(flow: DeviceFlow, data: dict[str, Any]) -> None:
+    global _refresh_retry_at
     token = str(data["access_token"])
     who = whoami(token)
     with _LOCK:
+        if flow.cancel_event.is_set():  # cancelled while the last poll was in flight
+            flow.state = "cancelled"
+            return
         _save_login({
             "access_token": token,
             "refresh_token": data.get("refresh_token"),
@@ -477,6 +522,7 @@ def _finish_device_flow(flow: DeviceFlow, data: dict[str, Any]) -> None:
         })
         _unlink(TOKEN_PATH)
         _unlink(EXTERNAL_OFF_PATH)
+        _refresh_retry_at = 0.0
     flow.state = "done"
 
 

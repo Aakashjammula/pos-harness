@@ -16,6 +16,8 @@ export interface HfStatus {
   error: string | null;
   /** An outside token (HF_TOKEN / CLI) pos was told to stop using. */
   ignored_source: "env" | "hf-cli" | null;
+  /** pos's own sign-in expired and couldn't be renewed; another login may be in use. */
+  signin_expired: boolean;
   /** Whether "Sign in with Hugging Face" is set up (POS_HF_OAUTH_CLIENT_ID). */
   oauth_available: boolean;
 }
