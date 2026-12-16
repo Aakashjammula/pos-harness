@@ -53,6 +53,8 @@ services:
       # Chats and checkpoints, kept outside the container so they survive a
       # rebuild.
       - pos-data:/data
+      # Speech models, providers and other settings, kept for the same reason.
+      - pos-config:/home/app/.config/pos
       - /run/desktop/mnt/host/wslg/.X11-unix:/tmp/.X11-unix
     ports:
       # Loopback by default: this app has no authentication, and the agent can
@@ -82,3 +84,4 @@ services:
 
 volumes:
   pos-data:
+  pos-config:
