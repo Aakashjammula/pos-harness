@@ -19,9 +19,12 @@ Security fixes go into the latest release only. Update with `git pull && uv sync
 
 ## How pos protects you
 
-- Shell commands run in a bubblewrap sandbox: only the open folder is
-  writable, no network by default, home folder and secrets hidden.
+- On Linux and in Docker, shell commands run in a bubblewrap sandbox: only the
+  open folder is writable, no network by default, home folder and secrets
+  hidden. Run natively on Windows there is no sandbox, so every shell command
+  asks first.
 - File tools can't reach outside the open folder or read secret files.
 - Risky actions ask first (except in Full auto, which you turn on yourself);
   files that run later outside the sandbox always ask.
+- A folder's own hooks and allow rules are used only once you trust the folder.
 - The local API needs a per-install token and refuses other websites' requests.

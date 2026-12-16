@@ -68,7 +68,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     POS_DATA_DIR=/data \
     POS_ROOT_DIR=/workspace
 
-RUN mkdir -p /data /workspace && chown app:app /data /workspace
+RUN mkdir -p /data /workspace /home/app/.config/pos \
+    && chown -R app:app /data /workspace /home/app/.config
 USER app
 WORKDIR /app
 

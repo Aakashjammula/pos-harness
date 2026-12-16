@@ -37,6 +37,7 @@ import asyncio
 import base64
 import concurrent.futures
 import dataclasses
+import importlib
 import json
 import logging
 import mimetypes
@@ -543,6 +544,22 @@ def _start_mcp() -> None:
         logger.exception("MCP connectors failed to start")
 
 
+def _load_provider_sdks() -> None:
+    """Imports the SDKs of the Claude and Gemini providers that are set up.
+
+    They are left out of the start (see lazy.import_deepagents) because most
+    runs use a local model; loading one takes seconds, which someone who does
+    use it should not wait for on their first message.
+    """
+    try:
+        wanted = {e.protocol for e in providers_mod.load_all() if e.enabled and e.is_configured()}
+        for protocol, package in (("anthropic", "langchain_anthropic"), ("google_genai", "langchain_google_genai")):
+            if protocol in wanted:
+                importlib.import_module(package)
+    except Exception:
+        logger.exception("A provider's SDK could not be loaded")
+
+
 def _restart_mcp() -> None:
     """Restarts the connectors so a changed setting takes effect."""
     try:
@@ -588,6 +605,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Servers start in the background so a slow or hanging one never
         # delays the app; their tools join chats once they are up.
         starting = asyncio.create_task(asyncio.to_thread(_start_mcp))
+        loading = asyncio.create_task(asyncio.to_thread(_load_provider_sdks))
         # The timer for scheduled tasks: needs the checkpointer, so it starts
         # here and stops before the checkpointer closes.
         await schedules.scheduler.start()
@@ -596,6 +614,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         finally:
             await schedules.scheduler.stop()
             await starting
+            await loading
             await asyncio.to_thread(bg_procs.manager.stop_all)
             await asyncio.to_thread(mcp.registry.stop)
     await asyncio.to_thread(_sqlite_shutdown_maintenance)

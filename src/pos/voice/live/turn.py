@@ -7,8 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
-import numpy as np
-
+from pos.lazy import np
 from pos.voice.live import assets, config
 from pos.voice.live.segmenter import Pause, Silence
 

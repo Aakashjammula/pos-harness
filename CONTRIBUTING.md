@@ -63,7 +63,7 @@ See [docs/USAGE.md](docs/USAGE.md) for running pos and configuring a model.
 - **Tests first.** Add a test that fails without your change, then make it
   pass. Run the whole suite before pushing:
   ```bash
-  .venv/bin/python -m pytest -q tests
+  uv run python -m pytest -q tests
   ```
 - **UI changes:** `cd frontend && npx tsc --noEmit && npm run lint`, then
   `npm run build:app` (the built UI in `src/pos/static/` is committed).

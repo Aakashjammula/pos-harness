@@ -9,8 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-import numpy as np
-
+from pos.lazy import np
 from pos.voice import download as voice_download
 from pos.voice import runtime as voice_runtime
 
@@ -269,6 +268,16 @@ def make_adapter(
         sessions: dict[int, Any] = {}
 
         def _open_stream() -> Any:
+            # Held while the stream is open, so a long pause can't unload the
+            # model under it.
+            rt.hold()
+            try:
+                return _start_stream()
+            except BaseException:
+                rt.release()
+                raise
+
+        def _start_stream() -> Any:
             rt.load(model_path, device, need_bytes=need_bytes)
             mod = rt._import() if hasattr(rt, "_import") else None  # type: ignore[attr-defined]
             raw_model = getattr(rt, "_model", None)
@@ -294,9 +303,12 @@ def make_adapter(
                 if hasattr(stream, "reset"):
                     stream.reset()
             finally:
-                sess = sessions.pop(id(stream), None)
-                if sess is not None and hasattr(sess, "__exit__"):
-                    sess.__exit__(None, None, None)
+                try:
+                    sess = sessions.pop(id(stream), None)
+                    if sess is not None and hasattr(sess, "__exit__"):
+                        sess.__exit__(None, None, None)
+                finally:
+                    rt.release()
 
         return StreamStt(_open_stream, on_close_stream=_close_stream)
 

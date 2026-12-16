@@ -15,11 +15,7 @@ request](https://github.com/Aakashjammula/pos-harness/issues/new/choose).
 
 ## Next — more helpful features
 
-- **Lifecycle hooks** — `PreToolUse`, `PostToolUse`, `SessionStart`, and `Stop` hooks (e.g., auto-lint after edits, deterministic guardrails, turn-complete notifications).
-- **Headless CLI (`pos -p`)** — scriptable non-interactive runs, stdin piping (`git diff | pos -p`), `--output-format json`, and `--resume`.
-- **Background shell / dev server runner** — run dev servers and watchers in the background with live log tailing and stop controls.
-- **Granular persistent permission rules** — allow/deny command patterns (e.g., `Allow(Bash(pytest *))`, `Deny(Bash(rm -rf *))`).
-- **Custom slash commands & `/review`** — file-based `.pos/commands/*.md` with `$ARGUMENTS`, plus a built-in `/review` diff workflow and unified `/rewind` timeline.
+- **`/rewind`** — one timeline for going back to an earlier point in a chat and its files.
 - **Evals & insights** — session friction signals and cached local-model facet analysis to spot where the harness can improve.
 - **`/rc` (idea)** — remote control: drive a pos running at home from another device.
 

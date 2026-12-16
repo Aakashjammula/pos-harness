@@ -79,15 +79,18 @@ Click **Open folder**, pick a project and start chatting. The
 - **31 model providers** — built-in llama.cpp, LM Studio, Ollama, OpenAI, and Azure, plus a searchable catalog with native Anthropic (Claude) & Google Gemini and 24 one-click cloud/local presets.
 - **[Plan mode](docs/USAGE.md#plan-mode)** — plans with HLD, LLD and Changes docs (Mermaid diagrams), approve or revise, then build.
 - **[Modes](docs/USAGE.md#modes) & Folder Trust** — Manual, Auto (safe), Full auto and Plan, plus per-folder trust prompts that lock untrusted repos to Manual + Offline and ignore repo `AGENTS.md`.
-- **Slash commands & Search** — `/compact [focus]`, `/init`, `/memory` (in-app `AGENTS.md` editor), `/doctor`, `/projects`, and instant search across all chats.
+- **Slash commands & Search** — `/compact [focus]`, `/init`, `/memory` (in-app `AGENTS.md` editor), `/doctor`, `/projects`, `/review`, [your own commands](docs/USAGE.md#custom-commands), and instant search across all chats.
 - **Explore subagent** — isolated read-only `explore_codebase` tool that keeps main context clean on 32K–64K local models.
 - **[Connectors](docs/USAGE.md#connectors)** — 71 remote MCP presets (OAuth) + 9 local `uvx`/stdio presets (PostgreSQL, SQLite, Docker, Gmail, Obsidian, Blender, Git, Fetch, Time), or any custom server.
-- **[Skills](docs/USAGE.md#skills)** — 23 built in (PDF, Word, Excel, PowerPoint, `uv`, `yt-dlp`, TDD, code review, planning…); switch each on or off, or add your own.
+- **[Skills](docs/USAGE.md#skills)** — 25 built in (PDF, Word, Excel, PowerPoint, `uv`, `yt-dlp`, TDD, code review, planning…); switch each on or off, or add your own.
 - **[Files changed](docs/USAGE.md#files-changed)** — exactly what a turn or a whole feature changed, file by file.
 - **[Trace](docs/USAGE.md#trace) & Usage** — step-by-step trace graph, per-chat persistent usage stats, calendar activity heatmap, model breakdown, and JSON session export.
 - **[Scheduled tasks](docs/USAGE.md#scheduled-tasks)** — run a prompt daily, weekly or every few hours, read-only by default, with spending limits and optional email.
 - **System monitor** — live CPU, RAM, and GPU usage + VRAM process breakdown in the sidebar footer, plus a **Settings → System** hardware tab.
-- **Voice input** — click-to-talk mic button in the composer backed by local private speech-to-text (`transcribe.cpp`, installed by default; Cohere Transcribe 2 Nano or another model from Settings → Voice) or browser speech, with optional local recording archive (blocked from agent tools).
+- **Voice input** — click-to-talk mic button in the composer backed by local private speech-to-text (`transcribe.cpp`, installed by default; Cohere Transcribe 2 Nano or another model from Settings → Voice input) or browser speech, with optional local recording archive (blocked from agent tools).
+- **[Voice mode & read aloud](docs/USAGE.md#voice)** — hands-free conversation in a chat, and replies spoken by a local text-to-speech model.
+- **[Headless runs](docs/USAGE.md#headless-runs)** — `pos -p "…"` for scripts, with piped input and JSON output.
+- **[Hooks](docs/USAGE.md#hooks) & [permission rules](docs/USAGE.md#permission-rules)** — run your own commands on agent events, and always allow or deny command patterns.
 - **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
 
 ## Why use pos?

@@ -8,8 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-import numpy as np
-
+from pos.lazy import np
 from pos.voice.live import commands, config
 from pos.voice.live.segmenter import Pause, Piece, Segmenter, Silence, Speech
 from pos.voice.live.stt import SttAdapter
