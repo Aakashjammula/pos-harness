@@ -28,6 +28,9 @@ minor bump can include breaking changes).
 - **SearXNG in `docker-compose.yml`** — optional self-hosted web search, commented out by default.
 - **Per-thread uploads** — uploaded images and documents saved in `data/uploads/<thread_id>/`, readable read-only by `read_file`/`ls`/`grep`.
 
+### Changed
+- **Less memory when idle** — numpy and the Anthropic and Google SDKs load only when needed (about 50 MB less), and speech models unload after 10 unused minutes (`POS_SPEECH_IDLE_SECONDS`, `0` keeps them loaded).
+
 ### Security & Reliability
 - Hardened `browser_navigate` (blocks `file://` and IPv6/unspecified loopback origins), `web_url_read` & `mcp_auth.discover_auth_server` (redirect/SSRF guards), `GET /diff/file` & `/commands/memory` (symlink & secret checks), `files.py`/`subagent.py` (`DB_DIR` protection), `POST /mcp/servers` stdio arg blocking, `POST /fs/choose` dotfile/`DB_DIR` blocking, `HEAD /` auto-claim guard, and `/login` security header middleware ordering.
 - Auto-closing SQLite connections (`_ClosingConnection`), 8 new DB indexes, `busy_timeout=15000`, `synchronous=NORMAL`, shutdown WAL checkpoint/optimize, fixed `PATCH /providers/{id}` protocol/wire_api preservation, MCP restart task cleanup, thread-safe OAuth callback, and frontend stream/session/upload race & Object URL leak fixes.

@@ -41,6 +41,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+from pos import lazy
+
+lazy.import_deepagents()  # first: see there
+
 from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import EditResult, ExecuteResponse, WriteResult
 from deepagents.backends.utils import perform_string_replacement

@@ -502,6 +502,7 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
 | `POS_TITLE_MODEL` | A cheaper model for chat titles |
+| `POS_SPEECH_IDLE_SECONDS` | Seconds an unused speech model stays in memory (default 600; `0` keeps it loaded) |
 | `POS_SANDBOX` | Sandbox level: `strict`, `local`, `packages`, `network`, `off` |
 | `POS_SANDBOX_PORTS`, `POS_SANDBOX_DOMAINS` | This machine's ports and extra hosts for `local`/`packages` |
 | `POS_SANDBOX_WRITE` | Extra writable folders for shell commands |
