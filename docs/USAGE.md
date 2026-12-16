@@ -227,16 +227,23 @@ Connector tools that change things ask for approval in Manual and Auto (safe).
 
 ### SearXNG (optional)
 
-Free, self-hosted web search. From the pos folder:
+Free, self-hosted web search. It's in `docker-compose.yml`, commented out:
 
-```bash
-openssl rand -hex 32   # a secret
-docker run -d --name searxng --restart unless-stopped \
-  -p 127.0.0.1:8888:8080 -e SEARXNG_SECRET=<that secret> \
-  -v ./searxng/settings.yml:/etc/searxng/settings.yml:ro searxng/searxng
-```
+1. Uncomment the `searxng` service in `docker-compose.yml`.
+2. In `.env`, set a secret (`openssl rand -hex 32` makes one) and the URL:
 
-Then set `SEARXNG_URL=http://localhost:8888` in `.env` and restart pos.
+   ```bash
+   SEARXNG_SECRET=<that secret>
+   SEARXNG_URL=http://searxng:8080     # pos in Docker
+   # SEARXNG_URL=http://localhost:8888 # pos run directly on your machine
+   ```
+
+3. Start it:
+
+   ```bash
+   docker compose up -d            # pos in Docker: starts both
+   docker compose up -d searxng    # pos on your machine: SearXNG only, then restart pos
+   ```
 
 ## Skills
 

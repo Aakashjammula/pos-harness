@@ -8,8 +8,9 @@
 #
 #   WORKSPACE=C:/Users/me/projects docker compose up --build
 #
-# One service: the backend serves the built UI as well as the API, so there
-# is no second server to run and no CORS between them.
+# One service by default: the backend serves the built UI as well as the API,
+# so there is no second server to run and no CORS between them. SearXNG (web
+# search) is optional: uncomment it below (docs/USAGE.md#searxng-optional).
 
 services:
   app:
@@ -65,6 +66,19 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # Optional web search. Uncomment, then set SEARXNG_SECRET and
+  # SEARXNG_URL=http://searxng:8080 in .env (docs/USAGE.md#searxng-optional).
+  # searxng:
+  #   image: searxng/searxng
+  #   restart: unless-stopped
+  #   environment:
+  #     SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env}
+  #   volumes:
+  #     - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+  #   ports:
+  #     # Only for a pos running outside Docker, or to open SearXNG yourself.
+  #     - "127.0.0.1:8888:8080"
 
 volumes:
   pos-data:
