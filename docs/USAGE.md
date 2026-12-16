@@ -12,7 +12,13 @@ it. New here? Do [Install](#install) and [Models](#models), then read
 - [Files changed](#files-changed)
 - [Connectors](#connectors)
 - [Skills](#skills)
+- [Custom commands](#custom-commands)
+- [Voice](#voice)
 - [The sandbox](#the-sandbox)
+- [Permission rules](#permission-rules)
+- [Hooks](#hooks)
+- [Headless runs](#headless-runs)
+- [Scheduled tasks](#scheduled-tasks)
 - [Trace](#trace)
 - [Settings reference](#settings-reference)
 - [Troubleshooting](#troubleshooting)
@@ -62,6 +68,8 @@ allowed to run its script once per session:
 `Set-ExecutionPolicy -Scope Process RemoteSigned; .venv\Scripts\Activate.ps1`.
 
 `uv run pos --port 9000` picks another port; `--no-browser` skips opening one.
+`uv run pos <folder>` opens a project, and `--lmstudio`, `--llama` or
+`--url <address>` picks the local server. `uv run pos --help` lists the rest.
 
 **Updating:** `git pull && uv sync`.
 
@@ -72,7 +80,7 @@ automatically. For another browser, either set a password once with
 
 ## Models
 
-Set up one provider in `.env`. If you fill in several, Azure is used first,
+Set up one provider in `.env`, or add one in **Settings → Providers**. If you fill in several, Azure is used first,
 then OpenAI, then LM Studio. You can switch model per chat from the model
 picker under the message box.
 
@@ -122,6 +130,13 @@ POS_MODEL=your-deployment-name
 `POS_MODELS` lists extra models for the picker; see
 [`.env.example`](../.env.example).
 
+### Other providers
+
+**Settings → Providers** has llama.cpp, LM Studio, Ollama, OpenAI and Azure
+built in, plus a catalog of 26 more: Anthropic, Google Gemini, OpenRouter,
+DeepSeek, Groq, Mistral, vLLM and others. Add one, paste its API key, and its
+models appear in the picker. They're saved in `~/.config/pos/providers.json`.
+
 ## Your first chat
 
 1. Click **Open folder** and choose a project (or an empty folder).
@@ -132,7 +147,7 @@ POS_MODEL=your-deployment-name
 | | |
 |---|---|
 | `@` | Mention a file or folder; small files are attached |
-| `/` | Commands: `/new`, `/files`, `/model`, `/help`, and skills as commands |
+| `/` | Commands: `/compact`, `/init`, `/memory`, `/doctor`, `/review`, `/new`, `/model`, `/help` and more, plus skills and [your own](#custom-commands) |
 | `+` | Attach images (vision models) or files |
 | ■ or `Esc` | Stop the reply; typing while it works queues your next message |
 | **Files** | Folder tree, code view and a sandboxed HTML preview |
@@ -252,7 +267,8 @@ skill's name and description and loads it when a task fits.
 
 - **Built in:** PDF, Word (docx), Excel (xlsx) and PowerPoint (pptx);
   test-driven development, verification, planning, brainstorming, code
-  review, architecture, MCP-server building, web-app testing, skill creation;
+  review, debugging, architecture, frontend design, MCP-server building,
+  web-app testing, skill creation; `uv` and `yt-dlp`;
   data analysis, statistics, charts and SQL; finance (variance analysis,
   reconciliation, financial statements); task management.
 - **On/off:** **Settings → Skills**. Only skills that are on go into the
@@ -260,6 +276,40 @@ skill's name and description and loads it when a task fits.
 - **Your own:** put skill folders (each with a `SKILL.md`) in
   `~/.config/pos/skills/` (or `POS_USER_SKILLS_DIR`). They're never
   committed, and one with the same name as a built-in replaces it.
+
+## Custom commands
+
+A Markdown file becomes a `/` command named after the file. pos looks in
+`~/.config/pos/commands/`, then the project's `.pos/commands/` and
+`.claude/commands/`; on a name clash, the later folder wins.
+
+```markdown
+---
+description: Explain a file
+argument-hint: <path>
+---
+Explain $ARGUMENTS in plain words, with a short example.
+```
+
+Saved as `.pos/commands/explain.md`, this runs as `/explain src/app.py`.
+`$1`, `$2`… are the single arguments. `/review` is built in and reviews your git
+changes; a file named `review.md` replaces it.
+
+## Voice
+
+Speech runs on your machine with local models you download in Settings.
+
+- **Voice input** — click the mic under the message box and speak; the text goes
+  in at the cursor. Set it up in **Settings → Voice input**, or choose browser
+  speech there (your browser may send that audio to its own service).
+- **Voice mode** — a hands-free conversation in a chat: pos listens, notices when
+  you finish speaking, and replies on screen or out loud. It needs the small
+  listening models from **Settings → Voice input**.
+- **Read aloud** — the 🔊 button speaks a reply. Pick a model (Kokoro, Phonon or
+  Supertonic) and a voice in **Settings → Text to speech**.
+
+`uv sync` installs what these need; `--no-group voice` and `--no-group tts` skip
+it.
 
 ## The sandbox
 
@@ -346,6 +396,61 @@ Running natively:
   skills need; output is UTF-8 throughout.
 - A command that times out is stopped with everything it started.
 
+## Permission rules
+
+Rules allow or deny matching actions in every chat. Add them in **Settings →
+Safety**, or in `~/.config/pos/permissions.json` (all folders) or
+`.pos/permissions.json` (one project):
+
+```json
+{
+  "allow": ["Bash(pytest *)"],
+  "deny": ["Bash(rm -rf *)"]
+}
+```
+
+Deny always wins. A project's deny rules always apply; its allow rules apply only
+once you trust the folder.
+
+## Hooks
+
+Hooks run your own shell commands on agent events. Put them in
+`~/.config/pos/hooks.json`, or in a project's `.pos/hooks.json` (used only once you
+trust the folder):
+
+```json
+{
+  "PostToolUse": [
+    { "matcher": "edit_file|write_file", "command": "ruff check --exit-zero .", "timeout": 30 }
+  ]
+}
+```
+
+- **Events:** `PreToolUse` and `PostToolUse` (before and after a tool runs),
+  `SessionStart` and `Stop`. Headless runs use only the two tool events.
+- `matcher` is a tool name, glob or regular expression; leave it out to match
+  every tool. `timeout` is in seconds (default 15, at most 60).
+- The command gets the event as JSON on stdin. In `PreToolUse`, exit code 2 blocks
+  the tool. What a `PostToolUse` hook prints goes back to the agent if the
+  command exits with 0.
+- Hooks run **outside the sandbox**, as you. Only add commands you trust.
+
+## Headless runs
+
+`pos -p` runs one prompt without the UI, for scripts:
+
+```bash
+uv run pos -p "Summarize this project"
+git diff | uv run pos -p "Review this diff" --output-format json
+```
+
+- `--output-format` is `text` (default), `json` or `stream-json`.
+- `--mode` is `manual`, `auto` (default), `full` or `plan`. Nobody is there to
+  approve, so anything that would ask is refused.
+- `--max-turns` limits the run (default 25), `--resume <thread id>` continues an
+  earlier chat, and `--sandbox-level` sets the [sandbox](#the-sandbox) level.
+- The exit code is 0 on success and 1 on failure.
+
 ## Scheduled tasks
 
 Run a prompt on its own: daily, on weekdays, weekly, or every few hours. Open
@@ -387,7 +492,9 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY` | LM Studio server; the key only if its server requires one |
 | `OPENAI_API_KEY` | OpenAI |
 | `AZURE_OPENAI_*`, `OPENAI_API_VERSION` | Azure OpenAI (plus optional prices and context window) |
+| `LLAMACPP_BASE_URL`, `OLLAMA_BASE_URL` | llama.cpp and Ollama servers; setting the Ollama one turns Ollama on |
 | `TAVILY_API_KEY`, `SEARXNG_URL` | Web search connectors |
+| `SEARXNG_SECRET` | Secret for the SearXNG service in `docker-compose.yml` |
 | `PLAYWRIGHT_BROWSER_PATH` | The browser the browser connector uses, if not found on its own |
 | `POS_SMTP_*` | Email for scheduled tasks' results |
 | `POS_SCHEDULE_DAILY_TOKENS` | A daily token cap for all scheduled runs together |
@@ -398,6 +505,7 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `POS_SANDBOX` | Sandbox level: `strict`, `local`, `packages`, `network`, `off` |
 | `POS_SANDBOX_PORTS`, `POS_SANDBOX_DOMAINS` | This machine's ports and extra hosts for `local`/`packages` |
 | `POS_SANDBOX_WRITE` | Extra writable folders for shell commands |
+| `POS_ALLOWED_HOSTS` | Extra host names pos answers to, if you serve it beyond this machine |
 | `POS_REQUIRE_SANDBOX` | Refuse shell commands when they can't be sandboxed |
 | `POS_SHELL` | Windows only: the agent's shell (`bash`, `powershell`, `cmd`, or a path) |
 
