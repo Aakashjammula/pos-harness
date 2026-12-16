@@ -60,3 +60,7 @@ wheels/
 
 # docker compose mounts this when WORKSPACE is unset.
 /workspace/
+
+# Research output the agent writes locally.
+/reports/
+/research_notes/
