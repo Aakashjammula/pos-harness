@@ -53,7 +53,7 @@ export function VoiceSetup({ variant, reason, onClose, onReady }: VoiceSetupProp
   const [liveProgress, setLiveProgress] = useState<DownloadProgress | null>(null);
   const [liveError, setLiveError] = useState<string | null>(null);
 
-  const sysUsage = useSystemUsage(2500);
+  const sysUsage = useSystemUsage(2500, true, true, true);
   const browserSupported = hasBrowserSpeechRecognition();
 
   const reload = useCallback(async () => {

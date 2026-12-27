@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { useSystemUsage } from "@/hooks/useSystemUsage";
+import { setLiveUsage, useLiveUsage, useSystemUsage } from "@/hooks/useSystemUsage";
 import { fetchSystemHardware, formatGiB, shortGpuName, type SystemHardware } from "@/lib/system";
+import { Switch } from "./Switch";
 import { LEVEL_TEXT, UsageBar, usageLevel } from "./UsageBar";
 
 function backendLabel(b: string): string {
@@ -25,6 +26,7 @@ export function SystemSettings() {
   const [loading, setLoading] = useState(true);
   const [rescanning, setRescanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const live = useLiveUsage();
   const usage = useSystemUsage(2000);
 
   const load = useCallback(async (refresh = false) => {
@@ -72,7 +74,9 @@ export function SystemSettings() {
         <div>
           <h2 className="m-0 text-[16px] font-semibold text-text">System</h2>
           <p className="m-0 mt-1 text-[12.5px] text-text-faint">
-            What this computer has, and how busy it is right now. Updates every 2 seconds.
+            {live
+              ? "What this computer has, and how busy it is right now. Updates every 2 seconds."
+              : "What this computer has. Live usage is off."}
           </p>
         </div>
         <button
@@ -83,6 +87,16 @@ export function SystemSettings() {
         >
           {rescanning ? "Scanning…" : "Rescan"}
         </button>
+      </div>
+
+      <div className="mb-6 flex items-center justify-between gap-6 border-y border-border py-3.5">
+        <div className="grid min-w-0 gap-0.5">
+          <span className="text-[13.5px] text-text">Live usage</span>
+          <span className="text-[12px] text-text-faint">
+            Shows CPU, memory and GPU use here and at the bottom of the sidebar. Off stops the regular checks.
+          </span>
+        </div>
+        <Switch on={live} onChange={setLiveUsage} label="Live usage" />
       </div>
 
       {error && (
@@ -101,7 +115,7 @@ export function SystemSettings() {
               detail={hw.cpu.model}
               right={
                 <Meter
-                  value={usage?.cpu_percent != null ? `${Math.round(usage.cpu_percent)}%` : "Not reported"}
+                  value={usage?.cpu_percent != null ? `${Math.round(usage.cpu_percent)}%` : live ? "Not reported" : "—"}
                   sub={hw.cpu.cores != null || hw.cpu.threads != null ? `${hw.cpu.cores ?? "?"} cores · ${hw.cpu.threads ?? "?"} threads` : undefined}
                   ratio={cpuRatio}
                 />
@@ -162,9 +176,15 @@ export function SystemSettings() {
                         />
                       ) : (
                         <span className="shrink-0 text-right text-[12px] text-text-faint">
-                          Shares system memory
-                          <br />
-                          Usage not reported
+                          {live ? (
+                            <>
+                              Shares system memory
+                              <br />
+                              Usage not reported
+                            </>
+                          ) : (
+                            "—"
+                          )}
                         </span>
                       )}
                     </div>

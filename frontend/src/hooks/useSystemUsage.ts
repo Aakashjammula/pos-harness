@@ -1,14 +1,55 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { fetchSystemUsage, type SystemUsage } from "@/lib/system";
+
+// Live usage on or off (Settings -> System). Kept per browser: it only decides
+// what this window asks the server for.
+const LIVE_KEY = "pos.liveUsage";
+const listeners = new Set<() => void>();
+// Used when localStorage is blocked: the choice then lasts until a reload.
+let fallback = true;
+
+function readLive(): boolean {
+  try {
+    return localStorage.getItem(LIVE_KEY) !== "off";
+  } catch {
+    return fallback;
+  }
+}
+
+export function setLiveUsage(on: boolean) {
+  fallback = on;
+  try {
+    localStorage.setItem(LIVE_KEY, on ? "on" : "off");
+  } catch {
+    // blocked storage: see `fallback`
+  }
+  listeners.forEach((l) => l());
+}
+
+function subscribe(l: () => void) {
+  listeners.add(l);
+  window.addEventListener("storage", l); // changed in another tab
+  return () => {
+    listeners.delete(l);
+    window.removeEventListener("storage", l);
+  };
+}
+
+export function useLiveUsage(): boolean {
+  return useSyncExternalStore(subscribe, readLive);
+}
 
 /** Polls /system/usage every `intervalMs` while the tab is visible.
  * `gpu: false` asks the server not to query the GPUs (CPU and RAM only), for
- * always-on views: polling a laptop GPU keeps it from going to sleep. */
-export function useSystemUsage(intervalMs = 2000, enabled = true, gpu = true): SystemUsage | null {
+ * always-on views: polling a laptop GPU keeps it from going to sleep.
+ * With live usage switched off nothing is polled and this is null, except with
+ * `once`: views that need free memory to give advice then read it one time. */
+export function useSystemUsage(intervalMs = 2000, enabled = true, gpu = true, once = false): SystemUsage | null {
+  const live = useLiveUsage();
   const [usage, setUsage] = useState<SystemUsage | null>(null);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || (!live && !once)) return;
     let timer: number | null = null;
     let controller: AbortController | null = null;
     let disposed = false;
@@ -28,7 +69,7 @@ export function useSystemUsage(intervalMs = 2000, enabled = true, gpu = true): S
     const start = () => {
       if (timer !== null) return;
       void poll();
-      timer = window.setInterval(() => void poll(), intervalMs);
+      if (live) timer = window.setInterval(() => void poll(), intervalMs);
     };
 
     const stop = () => {
@@ -53,7 +94,7 @@ export function useSystemUsage(intervalMs = 2000, enabled = true, gpu = true): S
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [intervalMs, enabled, gpu]);
+  }, [intervalMs, enabled, gpu, live, once]);
 
-  return usage;
+  return live || once ? usage : null;
 }

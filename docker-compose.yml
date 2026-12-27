@@ -20,6 +20,9 @@ services:
       args:
         # 1 adds LibreOffice, poppler, pandoc and tesseract for the document skills (~600 MB).
         DOC_TOOLS: ${POS_DOC_TOOLS:-0}
+        # 1 adds Claude Code / Codex, for the Claude and ChatGPT plan providers.
+        CLAUDE_CODE: ${POS_CLAUDE_CODE:-0}
+        CODEX: ${POS_CODEX:-0}
     restart: unless-stopped
     # bubblewrap builds the sandbox out of user namespaces, which Docker's
     # default seccomp profile forbids. Opened for that alone; the container

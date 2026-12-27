@@ -111,6 +111,41 @@ Local models cost $0; pos still shows token counts.
 a server that doesn't report it, set `POS_CONTEXT_WINDOW=<tokens>` -- without
 it pos can't summarize long chats before they overflow the model.
 
+### Your Claude or ChatGPT plan
+
+Use the subscription you already pay for, with no API key. pos runs the
+vendor's own program, which makes the model calls under its own login. pos's
+tools, approvals and sandbox stay in charge, and pos never sees the login.
+
+| | Claude plan | ChatGPT plan |
+|---|---|---|
+| Install | [Claude Code](https://code.claude.com/docs) | [Codex](https://developers.openai.com/codex/cli) |
+| Sign in | `claude auth login` | `codex login` |
+
+Then switch the provider on in **Settings → Providers** and press **Test**.
+Its models appear in the picker.
+
+In Docker, build the program into the image and sign in inside the container.
+The login is kept in the data volume:
+
+```sh
+# in .env: POS_CLAUDE_CODE=1 and/or POS_CODEX=1
+docker compose up -d --build
+docker compose exec app claude auth login
+docker compose exec app codex login --device-auth
+```
+
+- Chats count toward your plan's limits, so pos shows them as $0.
+- An API key in `.env` is not used for these providers, and a program that is
+  signed in with an API account instead of a plan is refused.
+- Each open chat keeps a program running for up to 10 minutes after a reply
+  (an hour while a tool waits for you), at most four at a time.
+- Codex reports token counts only once its tools have run, so pos estimates
+  them for replies that call a tool. The part of Codex pos uses is still
+  marked experimental by OpenAI: an update to it can break this provider.
+- These are your personal plans, under Anthropic's and OpenAI's terms. Don't
+  share a pos that uses them with other people.
+
 ### OpenAI
 
 ```env
@@ -168,6 +203,21 @@ Pick the mode next to the model, under the message box.
 
 In every mode the shell stays in the [sandbox](#the-sandbox), and files that
 run later outside it (git hooks, `.vscode` tasks, `AGENTS.md`) always ask.
+
+### Permission rules
+
+**Settings → Safety → Permission rules** keeps your own answers, for example
+`Allow(Bash(pytest *))` or `Deny(Bash(git push *))`. A deny rule always wins.
+
+- A line can hold several commands. An allow rule must cover each of them:
+  `pytest x && curl …` still asks. So does writing to a file (`> out.txt`).
+- A deny rule counts wherever the command is in the line, `sh -c '…'` and
+  background commands included.
+- Other spellings count too: `git -C . push`, `/usr/bin/git push`,
+  `X=push; git $X`.
+- Rules match the text of a command. They can't see what a script runs, or a
+  command built while running (`git $(echo push)`). The sandbox is the real
+  limit.
 
 ## Plan mode
 

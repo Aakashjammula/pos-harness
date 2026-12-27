@@ -17,6 +17,13 @@ interface ProvidersSettingsProps {
   onProvidersChanged: () => void;
 }
 
+// Run on a subscription through the vendor's own program and login: there is
+// no key or URL to configure here.
+const PLAN_HINTS: Partial<Record<ProviderProtocol, string>> = {
+  claude_plan: "Uses your Claude plan through the Claude Code installed where pos runs. Sign in there with `claude auth login`.",
+  codex_plan: "Uses your ChatGPT plan through the Codex installed where pos runs. Sign in there with `codex login`.",
+};
+
 function StatusBadge({ status, count }: { status: ProviderStatus; count: number }) {
   if (status === "online") {
     return (
@@ -466,8 +473,9 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
                     <span className="font-mono text-[11.5px] text-text-faint">{p.id}</span>
                     <StatusBadge status={p.status} count={p.discovered_models.length} />
                   </div>
-                  <div className="mt-0.5 truncate text-[12px] text-text-faint">
-                    {p.base_url ||
+                  <div className={`mt-0.5 text-[12px] text-text-faint ${PLAN_HINTS[p.protocol] ? "" : "truncate"}`}>
+                    {PLAN_HINTS[p.protocol] ||
+                      p.base_url ||
                       (p.protocol === "openai"
                         ? "https://api.openai.com/v1"
                         : p.protocol === "anthropic"
@@ -488,13 +496,15 @@ export function ProvidersSettings({ onProvidersChanged }: ProvidersSettingsProps
                   >
                     Test
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => (editingId === p.id ? setEditingId(null) : startEdit(p))}
-                    className="rounded-md border border-border px-2 py-1 text-[12px] text-text-muted hover:bg-surface-sunken"
-                  >
-                    {editingId === p.id ? "Close" : "Configure"}
-                  </button>
+                  {!PLAN_HINTS[p.protocol] && (
+                    <button
+                      type="button"
+                      onClick={() => (editingId === p.id ? setEditingId(null) : startEdit(p))}
+                      className="rounded-md border border-border px-2 py-1 text-[12px] text-text-muted hover:bg-surface-sunken"
+                    >
+                      {editingId === p.id ? "Close" : "Configure"}
+                    </button>
+                  )}
                   {!p.builtin && (
                     <button
                       type="button"

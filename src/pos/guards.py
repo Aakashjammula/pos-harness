@@ -42,6 +42,11 @@ SECRET_TAILS = (
     (".cargo", "credentials.toml"),
     (".cargo", "credentials"),
     (".config", "pos", "providers.json"),
+    # Claude Code's and Codex's logins (their folders sit in /data in Docker).
+    (".claude", ".credentials.json"),
+    ("claude", ".credentials.json"),
+    (".codex", "auth.json"),
+    ("codex", "auth.json"),
 )
 
 

@@ -60,7 +60,7 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.stream.run_stream import GraphRunStream
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pos import agent as agent_mod
 from pos import bg_procs
@@ -75,6 +75,7 @@ from pos import http_headers
 from pos import mcp
 from pos import meter as meter_mod
 from pos import models as models_mod
+from pos import plan_bridge
 from pos import pricing
 from pos import projects as projects_mod
 from pos import prompt
@@ -121,12 +122,21 @@ class ResumeBody(BaseModel):
     """The user's answer to an approval request (see `approval` in `done`),
     or to a plan (see `plan` in `done`)."""
 
-    decision: Literal["approve", "reject"] = "approve"
+    # A misspelt field must be an error, never a silent yes.
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approve", "reject"] | None = None
     # Stop asking about this tool for the rest of the chat.
     always: bool = False
     # An answer to the plan card instead: build it (in Auto or Manual), or keep planning.
     plan: Literal["approve_auto", "approve_manual", "revise"] | None = None
     feedback: str = Field(default="", max_length=8000)
+
+    @model_validator(mode="after")
+    def _one_answer(self) -> ResumeBody:
+        if (self.decision is None) == (self.plan is None):
+            raise ValueError("answer with either `decision` or `plan`")
+        return self
 
 
 def _plan_waiting(value: Any) -> dict | None:
@@ -617,6 +627,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await loading
             await asyncio.to_thread(bg_procs.manager.stop_all)
             await asyncio.to_thread(mcp.registry.stop)
+            await asyncio.to_thread(plan_bridge.shutdown)
     await asyncio.to_thread(_sqlite_shutdown_maintenance)
 
 

@@ -18,6 +18,7 @@ import { fetchPresets, listServers, removeServer, startLogin, type LocalPreset, 
 import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { SystemSettings } from "./SystemSettings";
+import { Switch } from "./Switch";
 import { ReadAloudSettings } from "./ReadAloudSettings";
 import { VoiceSetup } from "./VoiceSetup";
 import { ToolGraph, shortName } from "./ToolGraph";
@@ -89,25 +90,6 @@ function Title({ children, sub }: { children: React.ReactNode; sub?: string }) {
       <h2 className="m-0 text-[16px] font-semibold text-text">{children}</h2>
       {sub && <p className="m-0 mt-1 text-[12.5px] text-text-faint">{sub}</p>}
     </div>
-  );
-}
-
-function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        onChange(!on);
-      }}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-40 ${on ? "bg-accent" : "border border-border bg-surface-sunken"}`}
-    >
-      <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
-    </button>
   );
 }
 

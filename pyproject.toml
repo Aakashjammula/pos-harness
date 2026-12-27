@@ -50,6 +50,10 @@ tts = [
     "ptts>=0.8.5",
     "supertonic>=1.3.1",
 ]
+# The Claude plan provider. Its wheel carries a whole Claude Code (~160 MB).
+claude = [
+    "claude-agent-sdk>=0.2.200",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -91,5 +95,13 @@ tts = [
     "supertonic>=1.3.1",
 ]
 
+# The Claude plan provider's SDK, also the `claude` extra for pip installs.
+# Built from source (under 1 MB): pos runs the Claude Code you installed, not
+# the copy inside the wheel. Skip it with `uv sync --no-group claude`.
+claude = [
+    "claude-agent-sdk>=0.2.200",
+]
+
 [tool.uv]
-default-groups = ["dev", "browser", "voice", "tts"]
+no-binary-package = ["claude-agent-sdk"]
+default-groups = ["dev", "browser", "voice", "tts", "claude"]

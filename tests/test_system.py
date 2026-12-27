@@ -88,6 +88,8 @@ def test_hardware_and_usage_with_fake_nvml_and_psutil(monkeypatch, tmp_path: Pat
 
     monkeypatch.setattr(system, "_PROC_CPUINFO", cpuinfo)
     monkeypatch.setattr(system, "_DRM_ROOT", drm)
+    # Not this machine's own card: a laptop's may be asleep, which reads as 0%.
+    monkeypatch.setattr(system, "_PCI_ROOT", tmp_path / "pci")
     monkeypatch.setattr(system.sys, "platform", "linux")
     monkeypatch.setattr(system, "psutil", _fake_psutil(
         processes={4242: ("llama-server", "/home/user/.lmstudio/bin/llama-server", ["--model", "qwen"])}

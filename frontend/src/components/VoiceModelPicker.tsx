@@ -87,7 +87,7 @@ export function VoiceModelPicker({
   const [err, setErr] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("recommended");
   const [hw, setHw] = useState<SystemHardware | null>(null);
-  const usage = useSystemUsage(5000);
+  const usage = useSystemUsage(5000, true, true, true);
   // The size shown in each row's dropdown, before it is used.
   const [quantFor, setQuantFor] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<{ key: string; progress: DownloadProgress | null } | null>(null);
