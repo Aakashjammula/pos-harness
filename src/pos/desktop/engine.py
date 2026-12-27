@@ -85,6 +85,10 @@ def is_password(node: Node) -> bool:
     return "password" in node.role
 
 
+def is_pos_title(title: str) -> bool:
+    return bool(re.fullmatch(r"POS( [-—–] .*)?", clean(title)))
+
+
 class Desktop:
     """The user's desktop, through `bus` (atspi.Atspi, or a fake in tests)."""
 
@@ -143,7 +147,7 @@ class Desktop:
                 return True
         # A page whose address isn't given, or pos under another address.
         return bool(node.role.startswith("document") and clean(node.name) == "POS"
-                    or node.role in ("frame", "window") and re.fullmatch(r"POS( [-—–] .*)?", clean(node.name)))
+                    or node.role in ("frame", "window") and is_pos_title(node.name))
 
     # -- reading ----------------------------------------------------------------
 
@@ -241,6 +245,14 @@ class Desktop:
                 lines.append("(Nothing matches.)" if find else "(This window shows no controls to assistive tools.)")
             blocks.append("\n".join(lines))
         return "\n\n".join(blocks) or f"{app} has no window open that can be read."
+
+    def name_at(self, pid: int, x: float, y: float) -> str:
+        """What the control at a place inside an app's active window is called; "" when the app doesn't say."""
+        app = next((a for a in self.bus.apps() if a.pid == pid), None)
+        node = self.bus.at(app, x, y) if app else None
+        while node is not None and not is_control(node):
+            node = node.parent
+        return label(node) if node is not None else ""
 
     # -- acting -----------------------------------------------------------------
 

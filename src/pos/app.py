@@ -79,6 +79,7 @@ from pos import plan_bridge
 from pos import pricing
 from pos import projects as projects_mod
 from pos import prompt
+from pos import routes_bubble
 from pos import routes_commands
 from pos import routes_files
 from pos import routes_diff
@@ -200,6 +201,8 @@ class ChatBody(BaseModel):
     # General Chat mode (like Claude Chat): no project folder required; runs
     # in an isolated scratch directory under POS_DATA_DIR/chats/<thread_id>.
     chat_mode: bool = False
+    # Desktop mode: a chat that only uses the apps on the screen (with chat_mode).
+    desktop_mode: bool = False
     # Untrusted workspace mode: skip repo AGENTS.md, enforce Manual + Offline.
     restricted: bool = False
     # Optional Chat Mode project id (injects project instructions & knowledge files).
@@ -260,6 +263,7 @@ class _StopHandler(BaseCallbackHandler):
     on_llm_new_token = _check
     on_chat_model_start = _check  # no new round once stopped
     on_tool_start = _check  # nor a tool that hasn't started yet
+    on_wait = _check  # a plan's model is silent while it thinks (plan_bridge)
 
 
 def _caused_by_stop(error: BaseException | None) -> bool:
@@ -622,6 +626,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            await asyncio.to_thread(routes_bubble.shutdown)
             await schedules.scheduler.stop()
             await starting
             await loading
@@ -656,6 +661,7 @@ app.include_router(routes_voice.router)
 app.include_router(routes_voice_session.router)
 app.include_router(routes_hf.router)
 app.include_router(routes_tts.router)
+app.include_router(routes_bubble.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -1085,6 +1091,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
                 allow_desktop=unattended is None,  # never with nobody watching
+                desktop_mode=body.desktop_mode and unattended is None,
                 sandbox_level=chat_level,
                 trusted=not restricted,
                 extra_instructions=voice_extra,

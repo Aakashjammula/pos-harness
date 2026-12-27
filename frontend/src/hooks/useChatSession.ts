@@ -35,6 +35,8 @@ interface SendOptions {
   editOf?: number;
   /** General Chat mode (no project folder required). */
   chatMode?: boolean;
+  /** Desktop mode: chat mode, set up to use the apps on this computer. */
+  desktopMode?: boolean;
   /** Untrusted folder: skip repo AGENTS.md, enforce Manual + Offline. */
   restricted?: boolean;
   /** Optional Chat Mode project id. */
@@ -203,6 +205,7 @@ export function useChatSession() {
           ...(options.resume ? { resume: options.resume } : {}),
           ...(options.editOf != null ? { edit_of: options.editOf } : {}),
           ...(options.chatMode ? { chat_mode: true } : {}),
+          ...(options.desktopMode ? { desktop_mode: true } : {}),
           ...(options.restricted ? { restricted: true } : {}),
           ...(options.projectId ? { project_id: options.projectId } : {}),
           ...(options.voice ? { voice: true } : {}),

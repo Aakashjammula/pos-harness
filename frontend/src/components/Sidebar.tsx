@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { searchSessions, type SessionSearchResult, type SessionSummary } from "@/lib/sessions";
-import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, DesktopIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
 import { SystemStatus } from "./SystemStatus";
 
-export type AppMode = "chat" | "code";
+export type AppMode = "chat" | "code" | "desktop";
 
 interface SidebarProps {
   appMode: AppMode;
@@ -250,6 +250,18 @@ export function Sidebar({
           >
             <CodeIcon className="h-3.5 w-3.5" />
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appMode === "desktop"}
+            title="Desktop (use the apps on this computer)"
+            onClick={() => onAppModeChange("desktop")}
+            className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
+              appMode === "desktop" ? "bg-bg text-text shadow-xs" : "text-text-faint hover:text-text"
+            }`}
+          >
+            <DesktopIcon className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
@@ -310,7 +322,7 @@ export function Sidebar({
         </button>
       )}
 
-      {appMode === "chat" && onOpenProjects && (
+      {appMode !== "code" && onOpenProjects && (
         <button
           type="button"
           onClick={close(onOpenProjects)}
@@ -393,7 +405,7 @@ export function Sidebar({
           </>
         ) : sessions === null ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">Loading…</div>
-        ) : appMode === "chat" ? (
+        ) : appMode !== "code" ? (
           chatSessions.length === 0 ? (
             <div className="px-2 py-1 text-[12.5px] text-text-faint">No chats yet. Start typing to begin.</div>
           ) : (

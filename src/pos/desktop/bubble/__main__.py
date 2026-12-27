@@ -1,0 +1,118 @@
+"""The bubble's helper process: `python -m pos.desktop.bubble`, started by pos.
+
+pos writes JSON lines to its stdin: first the address, login token and
+settings, later requests to open up again. When stdin closes, pos has gone,
+so the bubble goes too. The token comes this way so that it never shows in a
+process list. It prints one line back: `ready`, or `error: <why>`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+from pos.desktop.bubble import views
+from pos.desktop.bubble.mic import Mic
+from pos.desktop.bubble.talk import Pos, Talk
+
+
+def actions(talk: Talk, mic: Mic, quit_: threading.Event, rect: Path):
+    """What the window may ask for. `rect` is the file saying where it is."""
+
+    def act(body: dict[str, Any]) -> None:
+        name = body.get("do")
+        if name == "send":
+            talk.send(str(body.get("text") or ""))
+        elif name == "stop":
+            mic.stop()
+            talk.stop()
+        elif name == "answer" and type(body.get("id")) is int:
+            talk.answer(body["id"], str(body.get("decision")))
+        elif name == "new":
+            mic.stop()
+            talk.new_chat()
+        elif name == "listen":
+            state = talk.state()
+            if not state["busy"] and not state["approval"]:
+                mic.start()
+        elif name == "unlisten":
+            mic.stop()
+        elif name == "move" and type(body.get("right")) is int and type(body.get("bottom")) is int:
+            talk.move(body["right"], body["bottom"])
+        elif name == "where":
+            _write_rect(rect, body)
+        elif name == "quit":
+            quit_.set()
+
+    return act
+
+
+def _write_rect(path: Path, body: dict[str, Any]) -> None:
+    """The window's place on the screen, for the desktop connector: a window
+    list doesn't have it (on Wayland an overlay isn't in one)."""
+    try:
+        place = {k: round(body[k]) for k in ("x", "y", "width", "height")}
+        new = path.with_suffix(".tmp")
+        new.write_text(json.dumps({**place, "screen": str(body.get("screen") or ""), "pid": os.getpid()}), encoding="utf-8")
+        new.replace(path)  # never half-written
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+
+
+def _follow(talk: Talk, quit_: threading.Event) -> None:
+    """Later lines from pos, until it goes away."""
+    for line in sys.stdin:
+        try:
+            body = json.loads(line)
+        except ValueError:
+            continue
+        talk.model = body.get("model") or talk.model
+        talk.permission_mode = body.get("permission_mode") or talk.permission_mode
+        talk.update(open=talk.state()["open"] + 1, notice=body.get("notice") or "")
+    quit_.set()
+
+
+def main() -> int:
+    config = json.loads(sys.stdin.readline() or "{}")
+    if not config.get("token"):
+        print("error: start the bubble with `pos bubble`", flush=True)
+        return 2
+    quit_ = threading.Event()
+    talk = Talk(
+        Pos(config["url"], config["token"]),
+        store=Path(config["store"]),
+        model=config.get("model"),
+        permission_mode=config.get("permission_mode") or "auto",
+        notice=config.get("notice") or "",
+    )
+    mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send)
+    talk.update(mic=mic.available)
+    rect = Path(config["store"]).with_name("bubble-rect.json")
+    server = views.ViewServer(talk.state, actions(talk, mic, quit_, rect))
+    window = views.Window(server, views.candidates(os.environ))
+    try:
+        if why := window.open():
+            print(f"error: {why}", flush=True)
+            return 1
+        print("ready", flush=True)
+        threading.Thread(target=talk.restore, daemon=True).start()
+        threading.Thread(target=_follow, args=(talk, quit_), daemon=True).start()
+        while not quit_.wait(0.5) and window.process and window.process.poll() is None:
+            pass
+        return 0
+    finally:
+        mic.stop()
+        talk.close()
+        window.close()
+        server.close()
+        rect.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.stdout.flush()
+    os._exit(code)  # the stdin reader may still be blocked

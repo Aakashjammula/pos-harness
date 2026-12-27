@@ -60,7 +60,15 @@ class DesktopOrderMiddleware(AgentMiddleware):
         if self._stop is not None and self._stop.is_set():
             call = request.tool_call
             return ToolMessage("Stopped by the user.", tool_call_id=call["id"], name=call["name"], status="error")
+        if request.tool_call["name"].endswith("_screen") and before and self._name(request, before[-1]).endswith("_do"):
+            call = request.tool_call
+            return ToolMessage("The picture desktop_do just returned is the newest one.", tool_call_id=call["id"], name=call["name"])
         return None
+
+    @staticmethod
+    def _name(request: Any, call_id: str) -> str:
+        reply = next(m for m in reversed(request.state["messages"]) if isinstance(m, AIMessage))
+        return next(c["name"] for c in reply.tool_calls if c["id"] == call_id)
 
     def _finish(self, call_id: str, result: Any) -> None:
         if result is None or _went_wrong(result):

@@ -39,6 +39,7 @@ import { PlanPanel } from "@/components/PlanPanel";
 import type { ImageAttachment, SandboxLevel } from "@/lib/chatStream";
 import type { TurnAttachment } from "@/lib/types";
 import type { PermissionMode } from "@/components/PermissionPicker";
+import { DesktopBar } from "@/components/DesktopBar";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
@@ -83,13 +84,14 @@ export default function Home() {
   useEffect(() => {
     const saved = localStorage.getItem("pos.appMode");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
-    if (saved === "chat" || saved === "code") setAppModeState(saved);
+    if (saved === "chat" || saved === "code" || saved === "desktop") setAppModeState(saved);
   }, []);
   const setAppMode = useCallback((next: AppMode) => {
     setAppModeState(next);
     localStorage.setItem("pos.appMode", next);
   }, []);
-  const isChatMode = appMode === "chat";
+  const isDesktopMode = appMode === "desktop";
+  const isChatMode = appMode !== "code"; // Desktop is chat mode too: no folder
   const [folderTrust, setFolderTrustState] = useState<{ folder: string; trusted: boolean; risks: string[] } | null>(null);
   const [trustDismissedFor, setTrustDismissedFor] = useState<string | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
@@ -432,6 +434,7 @@ export default function Home() {
             session.sendText(expanded ?? text, {
               folder: activeFolder,
               chatMode: isChatMode,
+              desktopMode: isDesktopMode,
               reasoningEffort: modelOverride ? "" : effectiveLevel,
               model: modelOverride ?? model,
               threadIdOverride,
@@ -445,6 +448,7 @@ export default function Home() {
             session.sendText(text, {
               folder: activeFolder,
               chatMode: isChatMode,
+              desktopMode: isDesktopMode,
               reasoningEffort: modelOverride ? "" : effectiveLevel,
               model: modelOverride ?? model,
               threadIdOverride,
@@ -459,6 +463,7 @@ export default function Home() {
       return session.sendText(text, {
         folder: isChatMode ? null : workspace.folderPath,
         chatMode: isChatMode,
+        desktopMode: isDesktopMode,
         reasoningEffort: modelOverride ? "" : effectiveLevel,
         model: modelOverride ?? model,
         images,
@@ -472,7 +477,7 @@ export default function Home() {
         voiceTiming,
       });
     },
-    [session, handleNewChat, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+    [session, handleNewChat, handleSlashCommand, isChatMode, isDesktopMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // Edit and Retry: the same message settings, as a new version of that message.
@@ -481,6 +486,7 @@ export default function Home() {
       session.sendText(text, {
         folder: isChatMode ? null : workspace.folderPath,
         chatMode: isChatMode,
+        desktopMode: isDesktopMode,
         reasoningEffort: effectiveLevel,
         model,
         permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
@@ -489,7 +495,7 @@ export default function Home() {
         projectId: isChatMode ? activeProject?.id ?? null : null,
         editOf: turnId,
       }),
-    [session, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+    [session, isChatMode, isDesktopMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // The ◀ n/N ▶ arrows: the chat (and the folder) as that version left it.
@@ -517,7 +523,7 @@ export default function Home() {
       try {
         const { turns, pending_approval, pending_plan, sandbox_level } = await fetchSession(summary.id);
         if (selectSeqRef.current !== seq) return;
-        setAppMode(summary.folder ? "code" : "chat");
+        setAppMode(summary.folder ? "code" : isDesktopMode ? "desktop" : "chat");
         workspace.setFolder(summary.folder);
         setChatSandbox(sandbox_level ?? null);
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
@@ -537,7 +543,7 @@ export default function Home() {
         // leave the current transcript alone if the reload fails
       }
     },
-    [session, workspace, refreshSessions, setAppMode]
+    [session, workspace, refreshSessions, setAppMode, isDesktopMode]
   );
 
   // "Open chat" in a task's history: the run's chat, wherever it is.
@@ -605,7 +611,7 @@ export default function Home() {
       setShowScheduled(false);
       setShowProjectsModal(false);
       setShowTrace(false);
-      if (next === "chat") {
+      if (next !== "code") {
         setShowFiles(false);
         setShowFeatures(false);
       }
@@ -738,6 +744,7 @@ export default function Home() {
           folderName={isChatMode ? null : workspace.folderName}
           folderPath={isChatMode ? null : workspace.folderPath}
           chatMode={isChatMode}
+          banner={isDesktopMode ? <DesktopBar model={model} permissionMode={permissionMode} onSettingsChanged={() => setSettingsVersion((v) => v + 1)} /> : null}
           onNewChat={handleNewChat}
           folderReady={workspace.ready}
           onOpenFolder={workspace.openFolder}
@@ -769,6 +776,7 @@ export default function Home() {
             session.sendText("", {
               folder: isChatMode ? null : workspace.folderPath,
               chatMode: isChatMode,
+              desktopMode: isDesktopMode,
               reasoningEffort: effectiveLevel,
               permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
               sandboxLevel: isRestricted ? "strict" : chatSandbox,
@@ -796,6 +804,7 @@ export default function Home() {
                   session.sendText("", {
                     folder: isChatMode ? null : workspace.folderPath,
                     chatMode: isChatMode,
+                    desktopMode: isDesktopMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode: mode,
                     sandboxLevel: isRestricted ? "strict" : chatSandbox,
@@ -812,6 +821,7 @@ export default function Home() {
                   session.sendText("", {
                     folder: isChatMode ? null : workspace.folderPath,
                     chatMode: isChatMode,
+                    desktopMode: isDesktopMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
                     sandboxLevel: isRestricted ? "strict" : chatSandbox,

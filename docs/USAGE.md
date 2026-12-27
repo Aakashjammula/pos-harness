@@ -308,6 +308,36 @@ Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work ou
 
 With pip, install the extra: `pip install pos-harness[desktop]`.
 
+#### Desktop mode and the bubble
+
+**Desktop** is the third button beside Chat and Code. It works like Chat (no folder) and is set up for using your apps. If
+desktop control is off, it offers to switch it on.
+
+**Open bubble** there, or `uv run pos bubble` in a terminal, opens a small window that floats over your other apps. pos
+must be running. Close it with its ×, or `uv run pos bubble --stop`; it also closes when pos stops.
+
+- **Use it** — click the pill to open it, type, and press Enter. It shows what pos is doing, with a **Stop** button. Esc
+  stops too, once you have clicked the text field. **+** starts a new chat. Drag it anywhere; it remembers its place.
+- **Your keyboard stays in your app** — the bubble takes it only when you click its text field, and gives it back when you
+  send.
+- **Approvals** — they open in the bubble, and only a click on **Approve** or **Reject** answers them. Saying or typing
+  "yes" doesn't.
+- **Speaking** — the microphone button uses pos's voice mode (Settings → Voice input) for one message at a time. It needs
+  `parec` (PulseAudio tools) or `arecord` (ALSA tools).
+- **Model and permission mode** — the ones picked on the page when you open it from there. From a terminal: the last chat's
+  model, and Auto. Full auto never carries over.
+- **A keyboard shortcut** — add one in your desktop's own shortcut settings for `uv run pos bubble`. pos doesn't set one.
+
+| Desktop | How it floats |
+| --- | --- |
+| KDE Plasma (Wayland) | An overlay above everything, full-screen apps included. |
+| Hyprland, Sway and other wlroots desktops | The same overlay, if KDE's `layer-shell-qt` is installed. Not tested. |
+| X11, and GNOME with XWayland | A window that asks to stay on top. Not tested on those desktops. |
+| No Qt `qml` program | A plain GTK 4 window. It can't stay on top or remember its place. |
+
+It needs Qt 6's `qml` program (`qt6-declarative`) or GTK 4 for Python (`python3-gi`, `gir1.2-gtk-4.0`). Not available in
+Docker: a container can't open a window on your desktop.
+
 ### SearXNG (optional)
 
 Free, self-hosted web search. It's in `docker-compose.yml`, commented out:

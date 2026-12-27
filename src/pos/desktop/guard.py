@@ -37,6 +37,10 @@ _RISKY = re.compile(
     r"don.?t\s+save|move\s+to)\b",
     re.I,
 )
+# In desktop_do's steps: text to type, and keys that close, delete or leave the app.
+_TYPED = re.compile(r"(?:^|[:;])\s*type\s+(.+)$", re.I | re.M)
+_RISKY_KEYS = re.compile(
+    r"(?:^|[:;])\s*(press|hold)\s+\S*(alt\+f4|ctrl\+(shift\+)?[wq]\b|control\+(shift\+)?[wq]\b|delete|super|meta|ctrl\+alt)", re.I | re.M)
 _SECRET = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
 
 _TERMINALS = frozenset(
@@ -61,18 +65,28 @@ def is_blocked(*names: str) -> bool:
     return any(b in n.lower() for n in names for b in _BLOCKED)
 
 
+def is_costly(name: str) -> bool:
+    """Whether a control of this name must go through an approval by name."""
+    return bool(_FLOOR.search(name) or _RISKY.search(name))
+
+
 def needs_yes(tool: str, args: dict) -> bool:
     """Asks in every mode, whatever was allowed before."""
-    if not tool.startswith(PREFIX) or tool.endswith(("_windows", "_snapshot")):
+    if not tool.startswith(PREFIX) or tool.endswith(("_windows", "_snapshot", "_screen")):
         return False
     if is_terminal(str(args.get("app") or "")):
         return True
-    return bool(_FLOOR.search(str(args.get("element") or "")) or _SECRET.search(str(args.get("text") or "")))
+    typed = [str(args.get("text") or ""), *_TYPED.findall(str(args.get("steps") or ""))]
+    return bool(_FLOOR.search(str(args.get("element") or "")) or any(_SECRET.search(t.strip().strip('"')) for t in typed))
 
 
 def is_risky(tool: str, args: dict) -> bool:
     """Auto mode's rule: the action could lose, send or change something that matters."""
     if needs_yes(tool, args) or args.get("replace_all"):
         return True
+    if tool.endswith("_do"):
+        return bool(_RISKY_KEYS.search(str(args.get("steps") or "")))
+    if tool.endswith("_open"):
+        return False
     element = str(args.get("element") or "")
     return not element.strip() or UNNAMED in element.lower() or CUT in element or bool(_RISKY.search(element))

@@ -148,13 +148,50 @@ def _autostart() -> None:
     autostart.main(sys.argv[2:])
 
 
+def _bubble() -> None:
+    """`pos bubble`: opens the small window that floats over other apps (`--stop` closes it)."""
+    import json
+    import sys
+
+    from pos import http_headers
+
+    parser = argparse.ArgumentParser(prog="pos bubble", description="Open pos's floating window. pos must be running.")
+    parser.add_argument("--port", type=int, default=8000, help="the port pos runs on (default: 8000)")
+    parser.add_argument("--stop", action="store_true", help="close it")
+    args = parser.parse_args(sys.argv[2:])
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{args.port}/bubble/{'stop' if args.stop else 'start'}",
+        data=b"{}",
+        headers={"Content-Type": "application/json", "Cookie": f"{http_headers.COOKIE}={http_headers.api_token()}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:  # noqa: S310 -- this computer's own pos
+            answer = json.load(resp)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.load(e).get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        sys.exit(str(detail or f"pos refused (HTTP {e.code})."))
+    except (OSError, ValueError):
+        sys.exit(f"pos isn't running on port {args.port}. Start it with `pos`, then try again.")
+    if args.stop:
+        print("Bubble closed." if answer.get("stopped") else "The bubble wasn't open.")
+        return
+    print("The bubble is open. It closes when pos stops, or with `pos bubble --stop`.")
+    if not answer.get("desktop_control"):
+        print("Desktop control is off: switch it on in Settings → Plugins → desktop to let pos use your apps.")
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pos",
         description="Run the pos agent locally.",
         epilog=(
             "Also: `pos password` sets a sign-in password for other browsers; `pos link` prints the sign-in link; "
-            "`pos autostart [--off|--print]` starts pos when you sign in, so scheduled tasks run."
+            "`pos autostart [--off|--print]` starts pos when you sign in, so scheduled tasks run; "
+            "`pos bubble [--stop]` opens a small window that floats over your other apps."
         ),
     )
     parser.add_argument(
@@ -227,7 +264,7 @@ def main() -> None:
     """Starts the server and opens a browser at it."""
     import sys
 
-    commands = {"password": _password, "link": _link, "autostart": _autostart}
+    commands = {"password": _password, "link": _link, "autostart": _autostart, "bubble": _bubble}
     if len(sys.argv) > 1 and sys.argv[1] in commands:
         commands[sys.argv[1]]()
         return

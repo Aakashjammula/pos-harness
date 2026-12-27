@@ -240,6 +240,20 @@ class Atspi:
         self._describe([now])
         return now if now.role else None
 
+    def at(self, app: App, x: float, y: float) -> Node | None:
+        """The deepest part at a place inside the app's front window."""
+        node = next(iter(self.windows(app)), None)
+        for _ in range(12):
+            if node is None or "Component" not in node.interfaces:
+                break
+            reply = self._call(node, "Component", "GetAccessibleAtPoint", "iiu", (int(x), int(y), 1), timeout=0.3)
+            if not reply or reply[0][1].endswith("/null") or reply[0] == node.key:
+                break
+            inner = Node(*reply[0], parent=node)
+            self._describe([inner])
+            node = inner
+        return node
+
     def menu_items(self, node: Node) -> list[Node]:
         """What a menu holds, open or not; empty for anything else.
 

@@ -78,6 +78,8 @@ interface ChatPanelProps {
   onOpenFeatures?: () => void;
   /** General Chat mode (no project folder required). */
   chatMode?: boolean;
+  /** Shown above the composer all the time (Desktop mode's switches). */
+  banner?: ReactNode;
   /** The chat's folder is gone: show the transcript, refuse new messages. */
   readOnly: boolean;
   /** Shown above the composer, e.g. the missing-folder notice. */
@@ -222,6 +224,7 @@ export function ChatPanel({
   onToggleFiles,
   onOpenFeatures,
   chatMode = false,
+  banner = null,
   readOnly,
   notice,
   restoreDraft,
@@ -1040,6 +1043,7 @@ export function ChatPanel({
         {/* which folder this chat runs in -- required before you can chat at all.
             Clicking this opens the real native OS folder dialog (backend-driven,
             via POST /fs/pick) -- not a browser picker, which can't give a real path. */}
+        {banner && <div className="mx-auto max-w-[720px]">{banner}</div>}
         {notice && <div className="mx-auto max-w-[720px]">{notice}</div>}
         {(!chatMode || configError) && (
           <div className="mx-auto mb-2 flex max-w-[720px] flex-wrap items-center gap-x-2 gap-y-1">

@@ -52,6 +52,9 @@ const KINDS: Record<string, Kind> = {
   mcp__desktop__desktop_windows: { kind: "desktop", verb: "Looked at open apps", ask: "look at open apps" },
   mcp__desktop__desktop_snapshot: { kind: "desktop", verb: "Looked at", ask: "look at" },
   mcp__desktop__desktop_click: { kind: "desktop", verb: "Pressed", ask: "press" },
+  mcp__desktop__desktop_open: { kind: "desktop", verb: "Opened", ask: "open" },
+  mcp__desktop__desktop_screen: { kind: "desktop", verb: "Looked at the screen", ask: "look at the screen" },
+  mcp__desktop__desktop_do: { kind: "desktop", verb: "Used", ask: "use the mouse and keyboard in" },
   mcp__desktop__desktop_type: { kind: "desktop", verb: "Typed in", ask: "type in" },
   skill: { kind: "skill", verb: "Used skill", ask: "use skill" },
 };

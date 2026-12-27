@@ -11,6 +11,8 @@ const VERBS: Record<string, string> = {
   schedule_task: "schedule a task",
   mcp__desktop__desktop_click: "press something on your desktop",
   mcp__desktop__desktop_type: "type on your desktop",
+  mcp__desktop__desktop_open: "open an app",
+  mcp__desktop__desktop_do: "use your mouse and keyboard",
 };
 
 function verbOf(tool: string): string {
@@ -35,6 +37,8 @@ function detailOf(args: Record<string, unknown>): string {
       String(args.prompt),
     ].join("\n");
   }
+  if (typeof args.app === "string" && typeof args.steps === "string") return `In ${args.app}:\n${args.steps}`;
+  if (typeof args.app === "string") return args.url ? `${String(args.url)} in ${args.app}` : args.app;
   return String(args.command ?? args.path ?? args.file_path ?? JSON.stringify(args));
 }
 

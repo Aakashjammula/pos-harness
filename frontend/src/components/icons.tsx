@@ -162,6 +162,16 @@ export function ClockIcon({ className }: { className?: string }) {
   );
 }
 
+export function DesktopIcon({ className }: { className?: string }) {
+  return (
+    <svg {...stroke} className={className} aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <path d="M8 21h8" />
+      <path d="M12 17v4" />
+    </svg>
+  );
+}
+
 export function MicIcon({ className }: { className?: string }) {
   return (
     <svg {...stroke} className={className} aria-hidden="true">

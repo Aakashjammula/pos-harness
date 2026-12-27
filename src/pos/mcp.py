@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 START_TIMEOUT = 10.0  # seconds, per server
 CALL_TIMEOUT = 120.0  # seconds, per tool call
+# Watching a game may take ten minutes (desktop/hands.py); Stop still ends it at once.
+LONG_CALLS = {"mcp__desktop__desktop_do": 660.0}
 # Waits before a failed start is tried again: in Docker a helper container
 # may still be booting when pos starts (`depends_on` is not readiness).
 RETRY_DELAYS = (2.0, 5.0)
@@ -85,8 +87,9 @@ BUILTINS = (
         name="desktop",
         command=sys.executable,
         args=("-m", "pos.servers.desktop"),
-        tools=("desktop_windows", "desktop_snapshot", "desktop_click", "desktop_type"),
-        read_only_tools=("desktop_windows", "desktop_snapshot"),
+        tools=("desktop_windows", "desktop_snapshot", "desktop_click", "desktop_type", "desktop_open", "desktop_screen",
+               "desktop_do"),
+        read_only_tools=("desktop_windows", "desktop_snapshot", "desktop_screen"),
         builtin=True,
     ),
     # Search connectors: offered, but each switches on only once configured
@@ -234,7 +237,8 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
             return replace(b, enabled=False)
         desktop_stop_file().parent.mkdir(parents=True, exist_ok=True)
         session = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
-        return replace(b, env={**b.env, **session, "POS_DESKTOP_STOP": str(desktop_stop_file())})
+        return replace(b, env={**b.env, **session, "XDG_SESSION_TYPE": os.environ.get("XDG_SESSION_TYPE", ""),
+                             "POS_DESKTOP_STOP": str(desktop_stop_file())})
     if b.name == "playwright":
         if not browser_installed():
             return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)
@@ -701,7 +705,7 @@ class Registry:
 
         def func(**kwargs: Any) -> Any:
             try:
-                return self._call(tool.coroutine(**kwargs))
+                return self._call(tool.coroutine(**kwargs), LONG_CALLS.get(name, CALL_TIMEOUT))
             except Exception as e:  # never abort the chat turn
                 return self._failed_call(server, name, e)
 
@@ -711,7 +715,7 @@ class Registry:
                 return self._failed_call(server, name, RuntimeError("MCP is not running"))
             fut = asyncio.run_coroutine_threadsafe(tool.coroutine(**kwargs), self._loop)
             try:
-                return await asyncio.wait_for(asyncio.wrap_future(fut), CALL_TIMEOUT)
+                return await asyncio.wait_for(asyncio.wrap_future(fut), LONG_CALLS.get(name, CALL_TIMEOUT))
             except Exception as e:
                 fut.cancel()
                 return self._failed_call(server, name, e)
@@ -727,13 +731,13 @@ class Registry:
             handle_tool_error=tool.handle_tool_error,
         )
 
-    def _call(self, coro: Any) -> Any:
+    def _call(self, coro: Any, timeout: float = CALL_TIMEOUT) -> Any:
         if self._loop is None:
             coro.close()
             raise RuntimeError("MCP is not running")
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
-            return fut.result(timeout=CALL_TIMEOUT)
+            return fut.result(timeout=timeout)
         except BaseException:
             fut.cancel()  # a timed-out call must not keep running on the session
             raise
@@ -748,7 +752,7 @@ class Registry:
             # The server answered, with an error (bad arguments, a failing tool): it is alive.
             return f"Error: {e}"[:2000], None
         if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
-            msg = f"Error: {tool} timed out after {CALL_TIMEOUT:g}s."
+            msg = f"Error: {tool} timed out after {LONG_CALLS.get(tool, CALL_TIMEOUT):g}s."
         else:
             msg = f"Error: {tool} failed ({_reason(e)}). The {server} connector is unavailable."
             with self._lock:

@@ -338,3 +338,19 @@ def test_connector_tools_get_a_name_codex_accepts():
     asyncio.run(main())
     assert session.events.get_nowait() == ("tool", "a", name, {})
     assert codex_plan._codex_name("read_file") == codex_plan._pos_name("read_file") == "read_file"
+
+
+def test_stop_ends_a_model_that_is_silently_thinking():
+    import queue
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from pos.app import _Stopped, _StopHandler
+
+    stop = threading.Event()
+    threading.Timer(0.1, stop.set).start()
+    started = time.monotonic()
+    with pytest.raises(_Stopped):
+        plan_bridge._next_event(SimpleNamespace(events=queue.Queue()), SimpleNamespace(handlers=[_StopHandler(stop)]))
+    assert time.monotonic() - started < 2

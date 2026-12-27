@@ -75,6 +75,8 @@ export interface ChatRequest {
   edit_of?: number;
   /** General Chat mode (no project folder required). */
   chat_mode?: boolean;
+  /** Desktop mode: chat mode, set up to use the apps on this computer. */
+  desktop_mode?: boolean;
   /** Untrusted folder: skip repo AGENTS.md, enforce Manual + Offline. */
   restricted?: boolean;
   /** Optional Chat Mode project id. */
