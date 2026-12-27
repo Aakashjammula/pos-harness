@@ -8,6 +8,7 @@ here.
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import json
@@ -545,6 +546,99 @@ class NoImagesMiddleware(AgentMiddleware):
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
         return self._strip(request, await handler(request))
+
+
+def takes_pdf(model: Any) -> bool:
+    """Whether the model's API accepts a PDF as a file block in a tool result.
+
+    Only the native Anthropic and Gemini clients, and OpenAI's own endpoints,
+    do. A local or OpenAI-compatible server (llama.cpp, LM Studio, Ollama...)
+    refuses the whole request ("unsupported content[].type"), and the plan
+    bridges pass on text and images only.
+    """
+    name = type(model).__name__
+    if name in ("ChatAnthropic", "ChatGoogleGenerativeAI", "AzureChatOpenAI"):
+        return True
+    if name == "ChatOpenAI":
+        base = str(getattr(model, "openai_api_base", None) or "")
+        return not base or "api.openai.com" in base
+    return False
+
+
+def _document_text(data: bytes, mime: str, path: str) -> str:
+    """A document's text (PDF, Word, Excel, PowerPoint...), or "" if it has none."""
+    import io
+
+    from markitdown import MarkItDown, StreamInfo
+
+    try:
+        result = MarkItDown(enable_plugins=False).convert_stream(
+            io.BytesIO(data), stream_info=StreamInfo(extension=Path(path).suffix.lower() or None, mimetype=mime or None))
+    except Exception:  # noqa: BLE001 -- any converter failure means "no text"
+        import logging
+
+        logging.getLogger(__name__).debug("no text from %s", path, exc_info=True)
+        return ""
+    return (result.text_content or "").strip()
+
+
+class DocumentTextMiddleware(AgentMiddleware):
+    """read_file's PDFs and other documents reach the model as text unless it takes the file itself.
+
+    read_file returns a binary document as a base64 `file` block. A model whose
+    API doesn't accept one gets the request refused and the turn ends; the
+    plan bridges silently drop it. Here the block becomes the document's text,
+    inside the tool result itself (small models misread an extra message), cut
+    at `max_chars`. PDFs stay files for models that take them, which also see
+    the pages' layout and pictures.
+    """
+
+    def __init__(self, pdf_ok: bool, max_chars: int) -> None:
+        super().__init__()
+        self.pdf_ok = pdf_ok
+        self.max_chars = max_chars
+
+    def _convert(self, request: Any, result: Any) -> Any:
+        if not isinstance(result, ToolMessage) or not isinstance(result.content, list):
+            return result
+        path = (request.tool_call.get("args") or {}).get("file_path", "this file")
+        out, changed = [], False
+        for block in result.content:
+            if not (isinstance(block, dict) and block.get("type") == "file" and block.get("base64")):
+                out.append(block)
+                continue
+            mime = block.get("mime_type") or ""
+            if mime == "application/pdf" and self.pdf_ok:
+                out.append(block)
+                continue
+            changed = True
+            try:
+                data = base64.b64decode(block["base64"])
+            except (ValueError, TypeError):
+                data = b""
+            text = _document_text(data, mime, path) if data else ""
+            if not text:
+                out.append({"type": "text", "text": (
+                    f"{path} ({mime or 'binary'}) has no text that could be extracted, so it isn't shown. "
+                    "If it is a scanned document or an image, use the relevant skill's commands (for example OCR).")})
+                continue
+            note = ""
+            if len(text) > self.max_chars:
+                note = (f"\n\n[pos] Cut at {self.max_chars:,} of {len(text):,} characters. For the rest, convert the "
+                        "file to text in the shell (see the pdf/docx/xlsx skills) and read the output in parts.")
+                text = text[: self.max_chars]
+            out.append({"type": "text", "text": f"Text of {path}:\n\n{text}{note}"})
+        if not changed:
+            return result
+        texts = [b.get("text", "") if isinstance(b, dict) else str(b) for b in out]
+        content: Any = "\n\n".join(texts) if all(isinstance(b, str) or b.get("type") == "text" for b in out) else out
+        return result.model_copy(update={"content": content})
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._convert(request, handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._convert(request, await handler(request))
 
 
 class NetworkHintMiddleware(AgentMiddleware):
@@ -1478,6 +1572,8 @@ def build_agent(
         PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
+        # Likewise a PDF or Word file for a model whose API doesn't take files: it gets the text.
+        DocumentTextMiddleware(takes_pdf(model), max_chars=_result_token_limit(window) * 4),
         # A plan's session holds the whole chat itself; changing what it saw would restart it.
         *([] if isinstance(model, PlanChatModel) else [OldPicturesMiddleware()]),
         _FilesystemMiddleware(
