@@ -58,6 +58,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     fi \
     && rm -rf /var/lib/apt/lists/*
 
+# Codex, for the ChatGPT plan provider (POS_CODEX=1 in .env). Pinned: pos uses
+# a part of it that OpenAI still calls experimental.
+ARG CODEX=0
+ARG CODEX_VERSION=0.180.0
+RUN if [ "$CODEX" = "1" ]; then \
+        python -c "import platform, tarfile, urllib.request as u; \
+url = 'https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/codex-package-%s-unknown-linux-musl.tar.gz' % platform.machine(); \
+tarfile.open(fileobj=u.urlopen(url), mode='r|gz').extractall('/opt/codex', filter='data')" \
+        && ln -s /opt/codex/bin/codex /usr/local/bin/codex && codex --version; \
+    fi
+
+# Claude Code, for the Claude plan provider (POS_CLAUDE_CODE=1 in .env). Its
+# installer, run further down as the app user, needs curl.
+ARG CLAUDE_CODE=0
+RUN if [ "$CLAUDE_CODE" = "1" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends curl \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # uid 1000 matches a typical host user, so files the agent writes into the
 # mounted workspace belong to you rather than to root.
 RUN useradd --create-home --uid 1000 app
@@ -70,7 +89,20 @@ ENV PATH="/app/.venv/bin:$PATH" \
 
 RUN mkdir -p /data /workspace && chown app:app /data /workspace
 USER app
+
+# From Anthropic's own installer. You sign in inside the container; the logins
+# sit in the data volume, so they survive a rebuild.
+RUN if [ "$CLAUDE_CODE" = "1" ]; then \
+        curl -fsSL https://claude.ai/install.sh -o /tmp/install.sh \
+        && bash /tmp/install.sh && rm /tmp/install.sh && "$HOME/.local/bin/claude" --version; \
+    fi
+ENV PATH="/home/app/.local/bin:$PATH" \
+    CLAUDE_CONFIG_DIR=/data/claude \
+    CODEX_HOME=/data/codex
+RUN mkdir -p /data/claude /data/codex
 WORKDIR /app
 
 EXPOSE 8000
-CMD ["uvicorn", "pos.app:app", "--host", "0.0.0.0", "--port", "8000"]
+# The folders again: a data volume from before they existed has neither, and
+# Codex refuses to start (or sign in) without its own.
+CMD ["sh", "-c", "mkdir -p /data/claude /data/codex && exec uvicorn pos.app:app --host 0.0.0.0 --port 8000"]

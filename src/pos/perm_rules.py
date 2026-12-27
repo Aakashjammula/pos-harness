@@ -8,6 +8,9 @@ Security model:
 - Project `deny` rules are ALWAYS loaded, even for untrusted folders.
 - Project `allow` rules are ONLY loaded when `trusted=True`.
 - `deny` ALWAYS overrides `allow` regardless of scope or rule order.
+- A shell line can hold several commands (`a && b`, `$(a)`). Allow rules must
+  cover every one; a deny rule for any one of them denies the line
+  (shell_split.py). Rules match text: the sandbox is the real limit.
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+
+from pos import shell_split
 
 Action = Literal["allow", "deny"]
 Decision = Literal["allow", "deny", "ask"]
@@ -42,6 +47,10 @@ FILE_TOOLS: frozenset[str] = frozenset({
     "glob",
     "grep",
 })
+
+# Tools that run a shell command line. Deny rules for `execute` cover both;
+# allow rules don't carry over, as a background command keeps running.
+SHELL_TOOLS: frozenset[str] = frozenset({"execute", "start_background_command"})
 
 _LOCK = threading.RLock()
 
@@ -349,7 +358,7 @@ def _extract_target(tool_name: str, args: dict[str, Any] | None) -> str:
     """Extract the match target string from tool arguments."""
     if not args:
         return ""
-    if tool_name == "execute":
+    if tool_name in SHELL_TOOLS:
         return str(args.get("command") or "")
     if tool_name in FILE_TOOLS:
         raw = str(args.get("file_path") or args.get("path") or "")
@@ -366,6 +375,40 @@ def _rule_matches(rule: PermissionRule, tool_name: str, target: str) -> bool:
     if tool_name in FILE_TOOLS and pattern.startswith("/"):
         pattern = _normalize_file_target(pattern)
     return fnmatch.fnmatchcase(target, pattern)
+
+
+def _command_matches(command: str, pattern: str) -> bool:
+    if fnmatch.fnmatchcase(command, pattern):
+        return True
+    # As in Claude Code, `pytest *` covers a bare `pytest` as well.
+    return pattern.endswith(" *") and pattern.count("*") == 1 and command == pattern[:-2]
+
+
+def _evaluate_shell(tool: str, line: str, rules: list[PermissionRule]) -> Decision:
+    """evaluate() for a shell command line."""
+    spellings: set[str] | None = None
+    for rule in rules:
+        if rule.action != "deny" or rule.tool not in (tool, "execute", "*"):
+            continue
+        if not rule.pattern:
+            return "deny"
+        if spellings is None:
+            spellings = shell_split.spellings(line)
+        if any(_command_matches(s, rule.pattern) for s in spellings):
+            return "deny"
+
+    allows = [r for r in rules if r.action == "allow" and r.tool in (tool, "*")]
+    # A rule for everything, or for exactly this line.
+    if any(not r.pattern or not r.pattern.strip("*") or r.pattern == line.strip() for r in allows):
+        return "allow"
+    if not allows:
+        return "ask"
+    parsed = shell_split.split(line)
+    if parsed.plain and parsed.commands and all(
+        any(_command_matches(command, r.pattern or "") for r in allows) for command in parsed.commands
+    ):
+        return "allow"
+    return "ask"
 
 
 def evaluate(
@@ -385,6 +428,8 @@ def evaluate(
     normalized_tool = normalize_tool(tool_name)
     target = _extract_target(normalized_tool, args)
     rules = list_rules(folder=folder, trusted=trusted)
+    if normalized_tool in SHELL_TOOLS:
+        return _evaluate_shell(normalized_tool, target, rules)
 
     allowed = False
     for rule in rules:

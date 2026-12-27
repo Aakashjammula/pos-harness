@@ -339,6 +339,8 @@ def model_error(spec: str) -> str | None:
                 "google_genai": " or GEMINI_API_KEY",
             }[entry.protocol]
             return f"{entry.name} needs an API key (Settings → Providers{env_hint})."
+        if entry.protocol in providers.PLAN_PROTOCOLS:
+            return providers.plan_module(entry.protocol).setup_error()
         if entry.protocol == "azure_openai":
             return f"{entry.name} needs an endpoint and API key (Settings → Providers)."
         return f"{entry.name} needs a Base URL (Settings → Providers)."
@@ -485,6 +487,8 @@ def build_model(spec: str, **kwargs: Any) -> Any:
             use_responses_api=False,
             **kwargs,
         )
+    if entry is not None and entry.protocol in providers.PLAN_PROTOCOLS:
+        return providers.plan_module(entry.protocol).chat_model(name, **kwargs)
     if entry is not None and entry.protocol == "openai":
         api_key = entry.resolved_api_key()
         if api_key:

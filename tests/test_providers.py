@@ -26,7 +26,7 @@ def isolated_providers(tmp_path, monkeypatch):
 def test_builtin_defaults_include_llamacpp_and_lmstudio(isolated_providers):
     items = providers.load_all()
     ids = [p.id for p in items]
-    assert ids == ["llamacpp", "lmstudio", "ollama", "openai", "azure_openai"]
+    assert ids == ["llamacpp", "lmstudio", "ollama", "openai", "azure_openai", "claude_plan", "chatgpt_plan"]
     by_id = {p.id: p for p in items}
     assert by_id["llamacpp"].enabled is True
     assert by_id["lmstudio"].enabled is True
@@ -140,7 +140,7 @@ def test_providers_rest_api_crud(isolated_providers, monkeypatch):
     client = TestClient(app_mod.app)
     res = client.get("/providers?check=false")
     assert res.status_code == 200
-    assert len(res.json()["providers"]) == 5
+    assert len(res.json()["providers"]) == 7
 
     res = client.post("/providers", json={
         "id": "groq",

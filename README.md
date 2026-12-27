@@ -76,7 +76,7 @@ Click **Open folder**, pick a project and start chatting. The
 
 - **Chat & Code modes + Projects** — switch between general Chat (with Claude-style Projects for shared instructions & reference files) and Code mode (folder-scoped agent).
 - **Live Artifacts** — sandboxed in-app preview for HTML, SVG, and Mermaid diagrams with Code/Preview toggle, Copy, and Download.
-- **31 model providers** — built-in llama.cpp, LM Studio, Ollama, OpenAI, and Azure, plus a searchable catalog with native Anthropic (Claude) & Google Gemini and 24 one-click cloud/local presets.
+- **33 model providers** — built-in llama.cpp, LM Studio, Ollama, OpenAI, and Azure, your own Claude or ChatGPT plan (through Claude Code or Codex), plus a searchable catalog with native Anthropic (Claude) & Google Gemini and 24 one-click cloud/local presets.
 - **[Plan mode](docs/USAGE.md#plan-mode)** — plans with HLD, LLD and Changes docs (Mermaid diagrams), approve or revise, then build.
 - **[Modes](docs/USAGE.md#modes) & Folder Trust** — Manual, Auto (safe), Full auto and Plan, plus per-folder trust prompts that lock untrusted repos to Manual + Offline and ignore repo `AGENTS.md`.
 - **Slash commands & Search** — `/compact [focus]`, `/init`, `/memory` (in-app `AGENTS.md` editor), `/doctor`, `/projects`, and instant search across all chats.
@@ -86,7 +86,7 @@ Click **Open folder**, pick a project and start chatting. The
 - **[Files changed](docs/USAGE.md#files-changed)** — exactly what a turn or a whole feature changed, file by file.
 - **[Trace](docs/USAGE.md#trace) & Usage** — step-by-step trace graph, per-chat persistent usage stats, calendar activity heatmap, model breakdown, and JSON session export.
 - **[Scheduled tasks](docs/USAGE.md#scheduled-tasks)** — run a prompt daily, weekly or every few hours, read-only by default, with spending limits and optional email.
-- **System monitor** — live CPU, RAM, and GPU usage + VRAM process breakdown in the sidebar footer, plus a **Settings → System** hardware tab.
+- **System monitor** — live CPU, RAM, and GPU usage + VRAM process breakdown in the sidebar footer, plus a **Settings → System** hardware tab. **Live usage** there turns it off.
 - **Voice input** — click-to-talk mic button in the composer backed by local private speech-to-text (`transcribe.cpp`, installed by default; Cohere Transcribe 2 Nano or another model from Settings → Voice) or browser speech, with optional local recording archive (blocked from agent tools).
 - **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
 

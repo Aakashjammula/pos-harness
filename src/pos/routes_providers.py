@@ -96,7 +96,7 @@ def test_provider(provider_id: str):
     entry = providers.get(provider_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"Provider '{provider_id}' not found.")
-    ids, err, status = models_mod.provider_models(entry, timeout=3.0)
+    ids, err, status = models_mod.provider_models(entry, timeout=3.0, refresh=True)
     return {
         "id": provider_id,
         "status": status,

@@ -1,6 +1,6 @@
 import { API_URL } from "./config";
 
-export type ProviderProtocol = "openai_compatible" | "openai" | "azure_openai" | "anthropic" | "google_genai";
+export type ProviderProtocol = "openai_compatible" | "openai" | "azure_openai" | "anthropic" | "google_genai" | "claude_plan" | "codex_plan";
 export type ProviderWireApi = "responses" | "chat_completions";
 export type ProviderStatus = "online" | "loading" | "offline" | "unconfigured" | "disabled" | "configured" | "error";
 

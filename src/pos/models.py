@@ -513,6 +513,9 @@ def lookup(provider: str, name: str) -> ModelInfo:
     if prov is not None and prov.protocol == "openai_compatible" and prov.local:
         return local_openai_info(prov, name)
 
+    if prov is not None and prov.protocol in providers.PLAN_PROTOCOLS:
+        return _plan_info(prov.protocol, name)
+
     data = catalogue()
     key = _PROVIDER_ALIASES.get(provider, provider)
     models = (data.get(key) or {}).get("models") or {}
@@ -552,6 +555,34 @@ def lookup(provider: str, name: str) -> ModelInfo:
         thinking=levels,
         thinking_default=level_default,
         vision="image" in ((entry.get("modalities") or {}).get("input") or []),
+    )
+
+
+# For a model the catalogue doesn't list yet.
+_PLAN_WINDOW = 200_000
+
+
+def _plan_info(protocol: str, name: str) -> ModelInfo:
+    """A model on a subscription: its size from the catalogue, under the
+    vendor's own API, and its thinking levels from the program that runs it."""
+    module = providers.plan_module(protocol)
+    if protocol == "claude_plan":
+        known = module.resolved(name)
+        base, default = lookup("anthropic", known["resolved"]), "high"
+        vision = True
+    else:
+        known = module.known(name)
+        base, default = lookup("openai", name), known["default_effort"]
+        vision = known["vision"]
+    levels = tuple(known["efforts"])
+    return ModelInfo(
+        name=name,
+        context_window=base.context_window or _PLAN_WINDOW,
+        max_output=base.max_output,
+        reasoning=True,
+        thinking=levels,
+        thinking_default=default if default in levels else (levels[0] if levels else None),
+        vision=vision,
     )
 
 
@@ -839,12 +870,21 @@ def _auth_headers(api_key: str) -> dict[str, str]:
     return headers
 
 
-def provider_models(entry: providers.ProviderConfig, timeout: float | None = None) -> tuple[list[str], str | None, str]:
+def provider_models(
+    entry: providers.ProviderConfig, timeout: float | None = None, refresh: bool = False
+) -> tuple[list[str], str | None, str]:
     """Lists models for one provider.
+
+    `refresh` skips what was remembered (a plan's login, just changed).
 
     Returns `(model_ids, error_message, status)` where `status` is one of:
     `"online"`, `"loading"`, `"offline"`, `"unconfigured"`, `"error"`.
     """
+    if entry.protocol in providers.PLAN_PROTOCOLS:
+        module = providers.plan_module(entry.protocol)
+        found, err = module.models(refresh=refresh)
+        return [m["id"] for m in found], err, "online" if found else "unconfigured"
+
     if not entry.is_configured():
         return [], None, "unconfigured"
 

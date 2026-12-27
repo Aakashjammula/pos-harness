@@ -90,6 +90,10 @@ def plan_for(spec: str, reported: str | None = None) -> Plan:
         # its name, or an override meant for a cloud provider (the overrides
         # once did: see _OVERRIDDEN_PROVIDER). Known, so not "unpriced".
         return dataclasses.replace(_plan(spec, reported), short=_FREE, long=_FREE, known=True)
+    if prov is not None and prov.protocol in providers.PLAN_PROTOCOLS:
+        # Covered by the subscription. Not cached: the context window is
+        # known better once the program has listed its models.
+        return dataclasses.replace(_plan(spec, reported), short=_FREE, long=_FREE, known=True)
     return _catalogue_plan(spec, reported)
 
 

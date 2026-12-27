@@ -32,6 +32,8 @@ _REASONING_EFFORT_PROVIDERS = frozenset({
     "llamacpp",
     "anthropic",
     "google_genai",
+    "claude_plan",
+    "chatgpt_plan",
 })
 
 # Phrases from the instructions above. A small model sometimes answers with

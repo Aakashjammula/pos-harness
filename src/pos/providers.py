@@ -24,7 +24,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-PROTOCOLS = ("openai_compatible", "openai", "azure_openai", "anthropic", "google_genai")
+PROTOCOLS = ("openai_compatible", "openai", "azure_openai", "anthropic", "google_genai", "claude_plan", "codex_plan")
+# Run on a subscription through the vendor's own program, which has its own
+# login: no key or URL here (claude_plan.py, codex_plan.py).
+PLAN_PROTOCOLS = ("claude_plan", "codex_plan")
 WIRE_APIS = ("responses", "chat_completions")
 
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -68,6 +71,8 @@ class ProviderConfig:
         """Whether this provider has the minimum fields required to call it."""
         if self.protocol in ("openai", "anthropic", "google_genai"):
             return bool(self.resolved_api_key())
+        if self.protocol in PLAN_PROTOCOLS:
+            return plan_module(self.protocol).setup_error() is None
         if self.protocol == "azure_openai":
             return bool(self.resolved_base_url() and self.resolved_api_key())
         return bool(self.resolved_base_url())
@@ -111,6 +116,15 @@ class ProviderConfig:
             "builtin": self.builtin,
             "configured": self.is_configured(),
         }
+
+
+def plan_module(protocol: str) -> Any:
+    """The module behind a PLAN_PROTOCOLS entry. Imported on use."""
+    if protocol == "claude_plan":
+        from pos import claude_plan as module
+    else:
+        from pos import codex_plan as module
+    return module
 
 
 _ALLOWED_ENV_PREFIXES = (
@@ -195,7 +209,7 @@ def _validate_url_literal(url: str) -> None:
 def validate_base_url(base_url: str, *, protocol: str, allow_empty: bool = False) -> None:
     val = (base_url or "").strip()
     if not val:
-        if protocol in ("openai", "anthropic", "google_genai") or allow_empty:
+        if protocol in ("openai", "anthropic", "google_genai", *PLAN_PROTOCOLS) or allow_empty:
             return
         raise ValueError("base_url is required.")
     if val.startswith("$"):
@@ -318,6 +332,23 @@ def _builtin_defaults() -> list[ProviderConfig]:
             wire_api="responses",
             enabled=bool(env_azure_endpoint and env_azure_key),
             local=False,
+            builtin=True,
+        ),
+        # Off until switched on in Settings: they start another program.
+        ProviderConfig(
+            id="claude_plan",
+            name="Claude plan (runs Claude Code)",
+            protocol="claude_plan",
+            wire_api="chat_completions",
+            enabled=False,
+            builtin=True,
+        ),
+        ProviderConfig(
+            id="chatgpt_plan",
+            name="ChatGPT plan (runs Codex)",
+            protocol="codex_plan",
+            wire_api="chat_completions",
+            enabled=False,
             builtin=True,
         ),
     ]

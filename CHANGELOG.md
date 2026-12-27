@@ -8,6 +8,7 @@ minor bump can include breaking changes).
 ## [Unreleased]
 
 ### Added
+- **Claude and ChatGPT plan providers** — chat on your own Claude or ChatGPT subscription through the Claude Code or Codex you installed and signed in to. pos's own tools, approvals and sandbox stay in charge, and pos never sees the login. Off until switched on in Settings → Providers; optional in the Docker image (`POS_CLAUDE_CODE=1`, `POS_CODEX=1`).
 - **Multi-provider registry & catalog** — 5 built-ins (`llamacpp`, `lmstudio`, `ollama`, `openai`, `azure_openai`) plus a searchable 26-provider catalog including native **Anthropic** (Claude) and **Google Gemini**, OpenRouter, DeepSeek, Groq, xAI, Mistral, Together, Fireworks, Cerebras, Perplexity, vLLM, MLX, and more; parallel model discovery and Ollama `/api/show` probing.
 - **Native thinking levels** — sends thinking/reasoning settings to Claude, Gemini, OpenAI, llama.cpp, and LM Studio (`gpt-oss` effort levels & toggles) in each provider's native format, with model capability icons (Think, Tools, Vision) in the composer.
 - **Chat & Code modes + Projects** — top-left Chat | Code toggle, Claude-style full-page **Projects** in the left sidebar with custom instructions and uploaded reference files, and sandboxed **Live Artifact** previews for HTML, SVG, and Mermaid.
@@ -17,10 +18,12 @@ minor bump can include breaking changes).
 - **Usage accuracy & Export** — persistent per-chat `session_stats` that outlive deletion (no chat text), local-timezone days & peak hour, labeled Sun–Sat calendar heatmap, structured Tools & Activity cards, and streaming `Export all chats` JSON download (`GET /usage/export`).
 - **Local MCP presets & skills** — 9 one-click local `uvx`/stdio connectors (PostgreSQL, SQLite, Docker, Gmail, Obsidian, Blender, Git, Fetch, Time), plus `uv` and `yt-dlp` skills.
 - **System monitor** — live CPU, RAM, and per-GPU utilization/VRAM status line in the sidebar bottom (with click-to-open popover showing GPU-memory processes like LM Studio's `llama-server`) and a **Settings → System** hardware tab with Rescan (`GET /system/hardware`, `GET /system/usage`).
+- **Live usage switch** — Settings → System → **Live usage** turns off the sidebar's CPU/RAM/GPU line and its regular checks (remembered per browser).
 - **Voice input** — mic button in the composer (click to start/stop, Esc to cancel, inserts text at cursor, keeps failed clips for retry/attach), first-click setup and **Settings → Voice** tab supporting local private transcription (`transcribe.cpp` optional `voice` extra + resumable SHA-256-verified Cohere Transcribe 2 Nano Q8 download) or browser speech, GPU memory warnings powered by the system monitor, and opt-in **Keep my recordings** (`~/.config/pos/voice-recordings/`, blocked from agent file tools and the shell sandbox).
 - **Per-thread uploads** — uploaded images and documents saved in `data/uploads/<thread_id>/`, readable read-only by `read_file`/`ls`/`grep`.
 
 ### Security & Reliability
+- **Permission rules see every command in a line** — `Allow(Bash(pytest *))` no longer allows `pytest x && curl …`, and `Deny(Bash(git push *))` now stops `cd a && git push`, `sh -c 'git push'` and background commands. An unclear answer to an approval is refused instead of counting as a yes.
 - Hardened `browser_navigate` (blocks `file://` and IPv6/unspecified loopback origins), `web_url_read` & `mcp_auth.discover_auth_server` (redirect/SSRF guards), `GET /diff/file` & `/commands/memory` (symlink & secret checks), `files.py`/`subagent.py` (`DB_DIR` protection), `POST /mcp/servers` stdio arg blocking, `POST /fs/choose` dotfile/`DB_DIR` blocking, `HEAD /` auto-claim guard, and `/login` security header middleware ordering.
 - Auto-closing SQLite connections (`_ClosingConnection`), 8 new DB indexes, `busy_timeout=15000`, `synchronous=NORMAL`, shutdown WAL checkpoint/optimize, fixed `PATCH /providers/{id}` protocol/wire_api preservation, MCP restart task cleanup, thread-safe OAuth callback, and frontend stream/session/upload race & Object URL leak fixes.
 
