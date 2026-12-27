@@ -8,6 +8,7 @@ minor bump can include breaking changes).
 ## [Unreleased]
 
 ### Added
+- **Desktop control (Linux)** — a built-in `desktop` connector that reads and uses the apps open on your desktop: it lists an app's controls by number, then presses and types by name, without screenshots or moving your mouse. Off until switched on in Settings → Plugins. Payments, credentials and terminals ask in every mode; password managers, permission dialogs and pos itself are off limits.
 - **Claude and ChatGPT plan providers** — chat on your own Claude or ChatGPT subscription through the Claude Code or Codex you installed and signed in to. pos's own tools, approvals and sandbox stay in charge, and pos never sees the login. Off until switched on in Settings → Providers; optional in the Docker image (`POS_CLAUDE_CODE=1`, `POS_CODEX=1`).
 - **Multi-provider registry & catalog** — 5 built-ins (`llamacpp`, `lmstudio`, `ollama`, `openai`, `azure_openai`) plus a searchable 26-provider catalog including native **Anthropic** (Claude) and **Google Gemini**, OpenRouter, DeepSeek, Groq, xAI, Mistral, Together, Fireworks, Cerebras, Perplexity, vLLM, MLX, and more; parallel model discovery and Ollama `/api/show` probing.
 - **Native thinking levels** — sends thinking/reasoning settings to Claude, Gemini, OpenAI, llama.cpp, and LM Studio (`gpt-oss` effort levels & toggles) in each provider's native format, with model capability icons (Think, Tools, Vision) in the composer.

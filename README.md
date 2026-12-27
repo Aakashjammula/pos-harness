@@ -92,6 +92,7 @@ Click **Open folder**, pick a project and start chatting. The
 - **[Headless runs](docs/USAGE.md#headless-runs)** — `pos -p "…"` for scripts, with piped input and JSON output.
 - **[Hooks](docs/USAGE.md#hooks) & [permission rules](docs/USAGE.md#permission-rules)** — run your own commands on agent events, and always allow or deny command patterns.
 - **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
+- **[Desktop control](docs/USAGE.md#desktop-control-linux)** — the agent reads and uses the apps open on your Linux desktop, with your approval. Off by default.
 
 ## Why use pos?
 

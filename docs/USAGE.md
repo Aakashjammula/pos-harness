@@ -290,6 +290,24 @@ run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
 
 Connector tools that change things ask for approval in Manual and Auto (safe).
 
+### Desktop control (Linux)
+
+The built-in **desktop** connector lets the agent use the apps open on your computer. Switch it on in
+Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work out 12 x 7".
+
+- **How it works** — it reads an app through the accessibility service that screen readers use, so it needs no
+  screenshots or vision model, and your mouse doesn't move. That service is switched on while the connector is on, and
+  put back afterwards.
+- **What it asks** — Manual asks before each action. Auto asks before risky ones, such as delete, send or install.
+  Payments, credentials and terminals ask in every mode, Full included.
+- **What it never touches** — password managers, permission dialogs, and pos itself.
+- **Privacy** — what it reads goes to the model you chat with. With a cloud model, that leaves your computer.
+- **Limits** — it can't open apps, press shortcuts, scroll or use the mouse yet. An app that shows no controls may need a
+  restart, or may not support accessibility. The risky-word list is English. Tested on KDE Plasma (Wayland) only; it uses
+  the same service on GNOME, X11 and Hyprland, but hasn't been run there. Not available in Docker, or to scheduled tasks.
+
+With pip, install the extra: `pip install pos-harness[desktop]`.
+
 ### SearXNG (optional)
 
 Free, self-hosted web search. It's in `docker-compose.yml`, commented out:

@@ -56,7 +56,7 @@ def data_dir(tmp_path, monkeypatch):
 
 
 def test_builtins_load_without_a_file(data_dir):
-    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng", "tavily"}
+    assert {c.name for c in mcp.load_configs()} == {"playwright", "desktop", "searxng", "tavily"}
 
 
 def test_user_file_does_not_expand_parent_env(data_dir, monkeypatch):
@@ -174,7 +174,7 @@ def test_no_tavily_tool_and_old_chats_still_load(data_dir, monkeypatch):
 
 def test_broken_json_means_builtins_only(data_dir):
     (data_dir / "mcp.json").write_text("{nope")
-    assert {c.name for c in mcp.load_configs()} == {"playwright", "searxng", "tavily"}
+    assert {c.name for c in mcp.load_configs()} == {"playwright", "desktop", "searxng", "tavily"}
 
 
 def text(out: Any) -> str:

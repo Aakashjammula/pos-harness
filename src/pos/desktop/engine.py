@@ -1,0 +1,321 @@
+"""Reading an app as a short numbered list, and acting on one entry of it.
+
+    Window: note.txt - KWrite   App: kwrite
+    [e1 menu item "File"]
+    [e2 text "note.txt" value="Dear team"]
+    [e3 button "Save"] (disabled)
+
+A control keeps its number for as long as it exists. Before acting, the
+control is read again: it must still be there, still have the label the
+list showed, and the caller's words for it must contain that whole label
+(see guard.py for why).
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import time
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urlsplit
+
+from pos.desktop import guard
+from pos.desktop.atspi import App, DesktopError, Node
+
+MAX_CONTROLS = 150
+MAX_CHARS = 6_000  # about 1,500 tokens
+CHANGE_CHARS = 2_000
+NAME_CHARS = 60
+VALUE_CHARS = 60
+LONG_VALUE_CHARS = 300  # a document or a multi-line box
+MAX_REFS = 5_000
+SETTLE = (0.15, 0.25, 0.4, 0.6)  # seconds between looks for a change
+
+_CONTROLS = {
+    "button", "push button", "toggle button", "check box", "radio button", "menu item", "check menu item",
+    "radio menu item", "menu", "entry", "password text", "combo box", "list item", "link", "page tab", "tree item",
+    "table cell", "slider", "spin button", "switch", "icon", "push button menu", "toggle switch", "terminal",
+    "column header", "table column header",
+}
+_READABLE = {
+    "label", "text", "static", "text leaf", "paragraph", "heading", "status bar", "notification", "tool tip",
+    "caption", "document text", "block quote", "description value",
+}
+_SHORT = {"push button": "button", "push button menu": "button", "password text": "password", "check menu item": "menu item",
+          "radio menu item": "menu item", "document text": "text", "toggle switch": "switch"}
+_BROWSERS = ("firefox", "chrom", "brave", "edge", "opera", "vivaldi", "librewolf", "zen", "epiphany", "falkon")
+
+
+def clean(text: str, limit: int = 0) -> str:
+    """One line of plain text: labels can carry markup and object marks."""
+    text = html.unescape(re.sub(r"</?[a-zA-Z][^<>]{0,60}>", "", text)).replace("\ufffc", " ").replace('"', "'")
+    text = "".join(c if c.isprintable() else " " for c in text)
+    text = " ".join(text.split())
+    return text[:limit].rstrip() + guard.CUT if limit and len(text) > limit else text
+
+
+def _value(node: Node) -> str:
+    """What a field holds. Line breaks show as \\n: with the lines joined, a
+    model thought its text had gone wrong and typed everything again."""
+    if "multi_line" not in node.states:
+        return clean(node.text, VALUE_CHARS)
+    return clean(node.text.strip("\n").replace("\n", " \\n "), LONG_VALUE_CHARS).replace(" \\n ", "\\n")
+
+
+def _words(text: str) -> str:
+    return " ".join(clean(text).lower().split())
+
+
+def label(node: Node) -> str:
+    """The control's name as the list shows it; every rule judges this text."""
+    name = clean(node.name, NAME_CHARS)
+    if node.role == "terminal":  # an app with a built-in terminal, like Kate
+        return f"terminal {name}".strip()
+    if "password" in node.role:
+        return f"password {name}".strip()
+    return name or guard.UNNAMED
+
+
+def is_control(node: Node) -> bool:
+    return node.role in _CONTROLS or "editable" in node.states and "EditableText" in node.interfaces
+
+
+def is_password(node: Node) -> bool:
+    return "password" in node.role
+
+
+class Desktop:
+    """The user's desktop, through `bus` (atspi.Atspi, or a fake in tests)."""
+
+    def __init__(self, bus: Any, blocked: set[tuple[str, int]] | None = None,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self.bus = bus
+        self.blocked = blocked or set()
+        self._sleep = sleep
+        self._refs: dict[tuple[str, str], str] = {}
+        self._shown: dict[str, tuple[Node, App, str]] = {}  # ref -> the control, its app, the label shown
+        self._count = 0
+
+    # -- finding apps -------------------------------------------------------
+
+    def _apps(self) -> list[App]:
+        return [a for a in self.bus.apps() if not guard.is_blocked(a.name, a.process)]
+
+    @staticmethod
+    def _id(app: App) -> str:
+        return clean(app.name) or app.process or "app"
+
+    def windows(self) -> str:
+        lines = []
+        for app in self._apps():
+            for window in self.bus.windows(app):
+                if self._is_pos(window):
+                    continue
+                active = " (active)" if "active" in window.states else ""
+                lines.append(f'{self._id(app)}: "{clean(window.name, 100)}"{active}')
+        if not lines:
+            return "No open windows can be read. An app may need a restart to become readable."
+        return "Open windows, as app: title\n" + "\n".join(lines)
+
+    def _find(self, name: str) -> list[App]:
+        wanted = _words(name)
+        apps = self._apps()
+        exact = [a for a in apps if wanted in (_words(a.name), a.process.lower())]
+        found = exact or [a for a in apps if wanted and (wanted in _words(a.name) or wanted in a.process.lower())]
+        if not found:
+            if guard.is_blocked(name):
+                raise DesktopError(f"{name} is off limits: pos never uses password managers or permission dialogs.")
+            raise DesktopError(f"No app called {name!r} is open and readable. See desktop_windows.")
+        return found
+
+    # -- pos itself -----------------------------------------------------------
+
+    def _is_pos(self, node: Node) -> bool:
+        """pos's own page: an agent that could use it could approve itself."""
+        if node.url:
+            parts = urlsplit(node.url)
+            try:
+                port = parts.port or (443 if parts.scheme == "https" else 80)
+            except ValueError:
+                return True
+            if ((parts.hostname or "").rstrip(".").lower(), port) in self.blocked:
+                return True
+        # A page whose address isn't given, or pos under another address.
+        return bool(node.role.startswith("document") and clean(node.name) == "POS"
+                    or node.role in ("frame", "window") and re.fullmatch(r"POS( [-—–] .*)?", clean(node.name)))
+
+    # -- reading ----------------------------------------------------------------
+
+    def _read(self, app: App) -> tuple[list[tuple[Node, list[Node]]], bool]:
+        """Each window with its visible parts in reading order."""
+        out, complete = [], True
+        for window in self.bus.windows(app):
+            if self._is_pos(window):
+                continue
+            complete = self.bus.fill(window, self._is_pos) and complete
+            parts: list[Node] = []
+            stack = list(reversed(window.children))
+            while stack:
+                node = stack.pop()
+                parts.append(node)
+                stack.extend(reversed(node.children))
+            out.append((window, parts))
+        return out, complete
+
+    def _ref(self, node: Node, app: App) -> str:
+        ref = self._refs.get(node.key)
+        if ref is None:
+            self._count += 1
+            ref = self._refs[node.key] = f"e{self._count}"
+        self._shown.pop(ref, None)
+        self._shown[ref] = (node, app, label(node))
+        while len(self._shown) > MAX_REFS:
+            old = next(iter(self._shown))
+            self._refs.pop(self._shown.pop(old)[0].key, None)
+        return ref
+
+    def _lines(self, node: Node, app: App) -> str | None:
+        """How the list shows one part, or None to leave it out."""
+        if not is_control(node):
+            if node.role not in _READABLE:
+                return None
+            parent = node.parent
+            if parent is not None and is_control(parent) and clean(node.name or node.text) in clean(parent.name):
+                return None  # the text of a button already listed
+            return clean(node.text or node.name, LONG_VALUE_CHARS) or None
+        if label(node) == guard.UNNAMED and "Action" not in node.interfaces and "EditableText" not in node.interfaces:
+            return None
+        role = _SHORT.get(node.role, node.role)
+        if "multi_line" in node.states and "EditableText" in node.interfaces:
+            role = "document"  # named after its file, a plain "text" passed for a title
+        line = f'[{self._ref(node, app)} {role} "{label(node)}"'
+        value = _value(node)
+        if value and not is_password(node) and value != label(node):
+            line += f' value="{value}"'
+        notes = [s for s in ("checked", "pressed", "selected", "expanded") if s in node.states]
+        if "focused" in node.states and "EditableText" in node.interfaces:  # Qt marks whole groups as focused
+            notes.append("focused")
+        if not node.states & {"enabled", "sensitive"}:
+            notes.append("disabled")
+        return line + "]" + (f" ({', '.join(notes)})" if notes else "")
+
+    def _listing(self, app: App, find: str = "") -> tuple[list[str], int, bool]:
+        """The app as lines, how many controls were left out, and whether all was read."""
+        windows, complete = self._read(app)
+        out: list[str] = []
+        size = controls = left_out = 0
+        wanted = _words(find)
+        for window, parts in windows:
+            head = f'Window: {clean(window.name, 100)}   App: {self._id(app)}'
+            out.append(head)
+            size += len(head)
+            last = ""
+            for node in parts:
+                if wanted and wanted not in _words(f"{node.role} {label(node)} {node.text}"):
+                    continue
+                control = is_control(node)
+                if size > MAX_CHARS or controls >= MAX_CONTROLS:
+                    left_out += control
+                    continue
+                line = self._lines(node, app)
+                if line is None or line == last:
+                    continue
+                last = line
+                out.append(line)
+                size += len(line) + 1
+                controls += control
+        return out, left_out, complete
+
+    def snapshot(self, app: str, find: str = "") -> str:
+        blocks = []
+        for found in self._find(app)[:3]:
+            lines, left_out, complete = self._listing(found, find)
+            if not lines:
+                continue
+            if left_out:
+                lines.append(f'({left_out} more controls: narrow with find="...")')
+            if not complete:
+                lines.append("(A very large window: only part of it was read.)")
+            if len(lines) == 1:
+                lines.append("(Nothing matches.)" if find else "(This window shows no controls to assistive tools.)")
+            blocks.append("\n".join(lines))
+        return "\n\n".join(blocks) or f"{app} has no window open that can be read."
+
+    # -- acting -----------------------------------------------------------------
+
+    def _control(self, app: str, element: str, ref: str) -> tuple[Node, App]:
+        """The control `ref` names, read again and checked against the caller's words."""
+        ref = ref.strip().strip("[]").split(" ")[0]
+        if ref not in self._shown:
+            raise DesktopError(f"No control {ref}. Take a desktop_snapshot and use a number from it.")
+        shown, owner, was = self._shown[ref]
+        if _words(app) not in (_words(owner.name), owner.process.lower()):
+            raise DesktopError(f"{ref} belongs to {self._id(owner)}, not {app}. Pass app=\"{self._id(owner)}\".")
+        now = self.bus.refresh(shown)
+        in_menu = "menu item" in shown.role and shown.parent is not None and "menu" in shown.parent.role
+        if now is None or "showing" not in now.states and not in_menu:
+            raise DesktopError(f"{ref} is no longer on screen. Take a new desktop_snapshot.")
+        if label(now) != was or now.role != shown.role:
+            raise DesktopError(f"{ref} has changed since the snapshot. Take a new desktop_snapshot.")
+        if _words(was) not in _words(element):
+            raise DesktopError(f'{ref} is "{was}", not "{clean(element, NAME_CHARS)}". Pass element="{was}" if that is the one.')
+        if not now.states & {"enabled", "sensitive"}:
+            raise DesktopError(f'"{was}" is disabled right now.')
+        return now, owner
+
+    def _changes(self, app: App, before: list[str]) -> str:
+        """Waits for the app to react; says what is new."""
+        old = set(before)
+        after = before
+        for wait in SETTLE:
+            self._sleep(wait)
+            self.bus.check()
+            now = self._listing(app)[0]
+            if now != before and now == after:
+                break  # changed, and settled
+            after = now
+        if after == before:
+            return "No visible change. Don't repeat this; take a desktop_snapshot to see where things are."
+        new = [line for line in after if line not in old]
+        gone = len(old - set(after))
+        out, size = [], 0
+        for line in new:
+            size += len(line) + 1
+            if size > CHANGE_CHARS:
+                out.append("(More changed: take a desktop_snapshot.)")
+                break
+            out.append(line)
+        head = "Now on screen:" if new else "Some things went away."
+        return "\n".join([head, *out, *([f"({gone - len(new)} earlier lines are gone.)"] if new and gone > len(new) else [])])
+
+    def click(self, app: str, element: str, ref: str) -> str:
+        node, owner = self._control(app, element, ref)
+        if items := self.bus.menu_items(node):
+            lines = [line for item in items if (line := self._lines(item, owner))]
+            return "\n".join([f'The "{label(node)}" menu holds (press one by its ref):', *lines[:MAX_CONTROLS]])
+        before = self._listing(owner)[0]
+        if not self.bus.press(node):
+            raise DesktopError(f'"{label(node)}" can\'t be pressed by name. Try a control inside or next to it.')
+        return f'Pressed "{label(node)}".\n{self._changes(owner, before)}'
+
+    def type(self, app: str, element: str, ref: str, text: str, replace_all: bool = False) -> str:
+        node, owner = self._control(app, element, ref)
+        if is_password(node):
+            raise DesktopError("pos doesn't fill in passwords. Ask the user to type it.")
+        if "EditableText" not in node.interfaces or node.role == "terminal":
+            raise DesktopError(f'"{label(node)}" can\'t be typed into.')
+        # A one-line field is replaced, as in a browser. A document is added
+        # to: replacing one by mistake would lose the user's writing.
+        length = self.bus.length(node)
+        add = "multi_line" in node.states and length > 0 and not replace_all
+        done = self.bus.insert_text(node, length, text) if add else self.bus.set_text(node, text)
+        self._sleep(SETTLE[0])
+        now = self.bus.refresh(node)
+        # The app's own answer isn't trusted: some say yes and do nothing.
+        arrived = now is not None and (self.bus.length(now) == length + len(text) if add
+                                       else _words(text)[:200] in _words(now.text))
+        if not arrived:
+            why = "The app refused the text." if not done else "The app took the text, but it doesn't show as typed."
+            return f'{why} Take a desktop_snapshot before trying anything else.'
+        return f'{"Added to the end of" if add else "Typed into"} "{label(node)}". It now reads: "{_value(now)}"'

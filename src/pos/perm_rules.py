@@ -363,6 +363,8 @@ def _extract_target(tool_name: str, args: dict[str, Any] | None) -> str:
     if tool_name in FILE_TOOLS:
         raw = str(args.get("file_path") or args.get("path") or "")
         return _normalize_file_target(raw)
+    if tool_name.startswith("mcp__desktop__"):  # rules per app: mcp__desktop__desktop_click(kcalc)
+        return str(args.get("app") or "").strip().lower()
     return ""
 
 

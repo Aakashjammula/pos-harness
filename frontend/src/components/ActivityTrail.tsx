@@ -49,6 +49,10 @@ const KINDS: Record<string, Kind> = {
   mcp__playwright__browser_take_screenshot: { kind: "browse", verb: "Took a screenshot", ask: "take a screenshot" },
   mcp__playwright__browser_tabs: { kind: "browse", verb: "Managed tabs", ask: "manage tabs" },
   mcp__playwright__browser_close: { kind: "browse", verb: "Closed the browser", ask: "close the browser" },
+  mcp__desktop__desktop_windows: { kind: "desktop", verb: "Looked at open apps", ask: "look at open apps" },
+  mcp__desktop__desktop_snapshot: { kind: "desktop", verb: "Looked at", ask: "look at" },
+  mcp__desktop__desktop_click: { kind: "desktop", verb: "Pressed", ask: "press" },
+  mcp__desktop__desktop_type: { kind: "desktop", verb: "Typed in", ask: "type in" },
   skill: { kind: "skill", verb: "Used skill", ask: "use skill" },
 };
 
@@ -92,7 +96,7 @@ function subject(call: ToolCall, root?: string | null): string {
   }
   if (call.name.startsWith("mcp__")) {
     // Connector tools: show the url, query, or what was clicked, not raw JSON.
-    const shown = args.url ?? args.query ?? args.element ?? args.text ?? args.key ?? args.action;
+    const shown = args.url ?? args.query ?? args.element ?? args.text ?? args.key ?? args.action ?? args.app;
     return typeof shown === "string" ? shown : "";
   }
   const value = args.file_path ?? args.command ?? args.path ?? args.query ?? args.pattern;
@@ -151,6 +155,7 @@ function summarise(g: Group): string {
   // Several calls are counted, since a row of paths would not fit and the
   // expansion lists them anyway. (One call names its subject beside this.)
   if (g.calls.length === 1) return g.verb;
+  if (g.kind === "desktop") return `Used your desktop ${g.calls.length} times`;
   if (g.kind === "browse") return `Used the browser ${g.calls.length} times`;
   const noun = g.kind.startsWith("run")
     ? "commands"

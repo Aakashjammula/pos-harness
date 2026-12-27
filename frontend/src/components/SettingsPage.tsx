@@ -563,14 +563,16 @@ interface PluginProps {
 }
 
 function EnabledSwitch({ name, status, settings, onUpdate }: { name: string; status: string } & Omit<PluginProps, "data">) {
-  const off = settings?.disabled.includes(name) ?? false;
+  // Desktop control starts off, so it has a setting of its own.
+  const desktop = name === "desktop";
+  const off = desktop ? !settings?.desktop_control : (settings?.disabled.includes(name) ?? false);
   return (
     <Switch
       label={`Enable ${name}`}
       on={!off}
       disabled={!settings || status.startsWith("not configured")}
       onChange={(on) =>
-        settings && onUpdate({ disabled: on ? settings.disabled.filter((d) => d !== name) : [...settings.disabled, name] })
+        settings && onUpdate(desktop ? { desktop_control: on } : { disabled: on ? settings.disabled.filter((d) => d !== name) : [...settings.disabled, name] })
       }
     />
   );
@@ -992,6 +994,13 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
       <Row label="Enabled" hint={c.status.startsWith("not configured") ? c.status : "Off removes its tools from the agent."}>
         <EnabledSwitch name={c.name} status={c.status} settings={settings} onUpdate={onUpdate} />
       </Row>
+      {c.name === "desktop" && (
+        <p className="m-0 border-b border-border py-3 text-[12.5px] text-text-faint">
+          Lets the agent read and use the apps open on this computer. What it reads goes to the model you chat with. It asks
+          before each action in Manual mode, and always for payments, credentials and terminals. While on, your desktop&apos;s
+          accessibility service is switched on.
+        </p>
+      )}
       {c.name === "playwright" && (
         <Row label="Show the browser window" hint="Watch the agent browse. Off runs it hidden.">
           <Switch

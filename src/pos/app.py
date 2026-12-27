@@ -1084,6 +1084,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                     else None
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
+                allow_desktop=unattended is None,  # never with nobody watching
                 sandbox_level=chat_level,
                 trusted=not restricted,
                 extra_instructions=voice_extra,
@@ -1457,6 +1458,7 @@ async def chat_stop(body: StopBody):
     if run is None or run.worker.done():
         return {"stopped": False}
     run.stop.set()
+    mcp.stop_desktop()  # a connector call in progress doesn't see run.stop
     return {"stopped": True}
 
 
@@ -2019,6 +2021,7 @@ def clear_deleted_usage():
 class SettingsBody(BaseModel):
     browser_visible: bool | None = None
     browser_keep_logins: bool | None = None  # the browser keeps cookies across restarts
+    desktop_control: bool | None = None  # the agent may use the apps on this desktop
     disabled: list[str] | None = None  # connectors switched off
     vision_model: str | None = None  # offered when a model that can't see gets an image
     skills: dict[str, bool] | None = None  # skills switched on/off, by name
@@ -2044,7 +2047,7 @@ async def put_settings(body: SettingsBody):
     """Saves settings; connectors restart in the background to pick them up."""
     changes = body.model_dump(exclude_none=True)
     saved = mcp.save_settings(changes)
-    if changes.keys() & {"browser_visible", "browser_keep_logins", "disabled"}:  # only these change the connectors
+    if changes.keys() & {"browser_visible", "browser_keep_logins", "desktop_control", "disabled"}:  # only these change the connectors
         task = asyncio.create_task(asyncio.to_thread(_restart_mcp))
         _BACKGROUND.add(task)
         task.add_done_callback(_BACKGROUND.discard)

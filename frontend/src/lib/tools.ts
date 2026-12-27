@@ -55,6 +55,8 @@ export interface UiSettings {
   browser_visible: boolean;
   /** The browser keeps sign-ins (cookies) across restarts. */
   browser_keep_logins: boolean;
+  /** The agent may use the apps on this desktop (Linux); off by default. */
+  desktop_control: boolean;
   /** Connectors switched off. */
   disabled: string[];
   /** The model offered when an image goes to one that can't see. */

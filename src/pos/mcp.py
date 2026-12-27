@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
@@ -78,6 +79,16 @@ BUILTINS = (
         read_only_tools=("browser_snapshot", "browser_wait_for"),
         builtin=True,
     ),
+    # The apps on the user's desktop (Linux). Off until switched on in
+    # Settings → Plugins: see desktop_unavailable.
+    ServerConfig(
+        name="desktop",
+        command=sys.executable,
+        args=("-m", "pos.servers.desktop"),
+        tools=("desktop_windows", "desktop_snapshot", "desktop_click", "desktop_type"),
+        read_only_tools=("desktop_windows", "desktop_snapshot"),
+        builtin=True,
+    ),
     # Search connectors: offered, but each switches on only once configured
     # (SearXNG: your own instance's URL; Tavily: an API key).
     ServerConfig(
@@ -129,7 +140,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "desktop_control": False, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -168,6 +179,39 @@ def browser_installed() -> bool:
     return importlib.util.find_spec("playwright") is not None
 
 
+def desktop_unavailable() -> str | None:
+    """Why desktop control can't run here, or None when it can."""
+    import importlib
+    import importlib.util
+
+    if sys.platform != "linux":
+        return "desktop control works on Linux only"
+    if Path("/.dockerenv").exists():
+        return "not possible in Docker: a container can't reach your desktop"
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not (runtime and Path(runtime, "bus").exists()):
+        return "no desktop session found; start pos from your desktop"
+    importlib.invalidate_caches()
+    if importlib.util.find_spec("jeepney") is None:
+        return "install it with `uv sync` (pip: `pip install pos-harness[desktop]`)"
+    return None
+
+
+def desktop_stop_file() -> Path:
+    return db.DB_DIR / "desktop" / "stop"
+
+
+def stop_desktop() -> None:
+    """Ends a desktop action that is running now (the chat's Stop button)."""
+    path = desktop_stop_file()
+    try:
+        if path.parent.is_dir():  # made when desktop control is on
+            path.touch()
+            os.utime(path)
+    except OSError as e:
+        logger.warning("Could not stop desktop control: %s", e)
+
+
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
     missing = [v for v in b.needs if not os.environ.get(v, "").strip()]
     if missing:
@@ -183,6 +227,14 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
             "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port};http://[::1]:{port};http://0.0.0.0:{port}",
         },
     )
+    if b.name == "desktop":
+        if reason := desktop_unavailable():
+            return replace(b, enabled=False, unavailable=reason)
+        if not load_settings()["desktop_control"]:
+            return replace(b, enabled=False)
+        desktop_stop_file().parent.mkdir(parents=True, exist_ok=True)
+        session = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
+        return replace(b, env={**b.env, **session, "POS_DESKTOP_STOP": str(desktop_stop_file())})
     if b.name == "playwright":
         if not browser_installed():
             return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)

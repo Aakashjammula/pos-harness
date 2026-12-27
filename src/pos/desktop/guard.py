@@ -1,0 +1,78 @@
+"""Which desktop actions stop for a yes, and which apps are off limits.
+
+The model names the control it is about to use (`element`) and the app; pos
+judges the call by those words before the connector runs it. That is only
+safe because the connector refuses a name that doesn't contain the real
+control's whole label (engine.py): a model can add words, which can only
+add a question, but can't call a Delete button "Close".
+
+The word lists are English. A label in another language is not recognised,
+so Auto mode suits an English desktop; Manual asks for everything anyway.
+"""
+
+from __future__ import annotations
+
+import re
+
+SERVER = "desktop"
+PREFIX = f"mcp__{SERVER}__"
+
+# Shown in place of a name the control doesn't have. Counts as risky.
+UNNAMED = "unnamed"
+CUT = " [cut]"  # after a name too long to show whole
+
+# Asks in every mode, Full included: money, credentials, and terminals
+# (typing in one runs commands outside pos's sandbox).
+_FLOOR = re.compile(
+    r"\b(pay|payment|purchase|buy|checkout|place\s+(your\s+)?order|order\s+now|subscribe|donate|transfer|"
+    r"password|passcode|passphrase|passkey|credentials?|secret|token|api\s*key|otp|pin|cvv|card\s+number|"
+    r"terminal|console|shell|command\s+line)\b",
+    re.I,
+)
+# Asks in Auto mode, and even after "Always allow".
+_RISKY = re.compile(
+    r"\b(delete|remove|erase|trash|discard|clear|reset|format|wipe|overwrite|replace|send|submit|post|publish|share|"
+    r"reply|forward|install|uninstall|update|upgrade|quit|exit|close|log\s*out|sign\s*out|shut\s*down|restart|"
+    r"reboot|suspend|run|execute|allow|accept|agree|grant|approve|authori[sz]e|unlock|disable|"
+    r"don.?t\s+save|move\s+to)\b",
+    re.I,
+)
+_SECRET = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
+
+_TERMINALS = frozenset(
+    "konsole yakuake kitty alacritty foot ghostty wezterm terminator tilix guake xterm urxvt st rio ptyxis kgx "
+    "terminology cool-retro-term warp hyper tabby".split()
+)
+# Password managers, sign-in and permission dialogs, lock screens.
+_BLOCKED = (
+    "polkit", "kwallet", "ksecret", "secretservice", "keepass", "bitwarden", "1password", "seahorse", "enpass",
+    "proton-pass", "protonpass", "pinentry", "askpass", "kscreenlocker", "swaylock", "hyprlock", "gdm", "sddm",
+    "xdg-desktop-portal", "gcr-prompter", "gnome-keyring", "kdesu", "gksu", "lastpass", "dashlane",
+)
+
+
+def is_terminal(app: str) -> bool:
+    name = app.strip().lower().rsplit(".", 1)[-1].removesuffix("-server")
+    return name in _TERMINALS or "terminal" in name or "konsole" in name
+
+
+def is_blocked(*names: str) -> bool:
+    """Whether any of an app's names marks it as one pos never reads or uses."""
+    return any(b in n.lower() for n in names for b in _BLOCKED)
+
+
+def needs_yes(tool: str, args: dict) -> bool:
+    """Asks in every mode, whatever was allowed before."""
+    if not tool.startswith(PREFIX) or tool.endswith(("_windows", "_snapshot")):
+        return False
+    if is_terminal(str(args.get("app") or "")):
+        return True
+    return bool(_FLOOR.search(str(args.get("element") or "")) or _SECRET.search(str(args.get("text") or "")))
+
+
+def is_risky(tool: str, args: dict) -> bool:
+    """Auto mode's rule: the action could lose, send or change something that matters."""
+    if needs_yes(tool, args) or args.get("replace_all"):
+        return True
+    element = str(args.get("element") or "")
+    return not element.strip() or UNNAMED in element.lower() or CUT in element or bool(_RISKY.search(element))
