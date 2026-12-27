@@ -8,7 +8,7 @@ search:
     - json
 
 server:
-  # Overridden by the SEARXNG_SECRET environment variable (see README).
+  # Overridden by the SEARXNG_SECRET environment variable (see docs/USAGE.md).
   secret_key: "change-me"
   # Only pos on this machine talks to it (published on 127.0.0.1); no rate limiting.
   limiter: false

@@ -18,6 +18,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from pos import lazy
+
+lazy.import_deepagents()  # first: see there
+
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from deepagents.backends.protocol import DeleteResult, EditResult, WriteResult
 from deepagents.middleware import FilesystemMiddleware, MemoryMiddleware

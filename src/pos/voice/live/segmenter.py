@@ -6,8 +6,7 @@ from collections import deque
 from dataclasses import dataclass
 import time
 
-import numpy as np
-
+from pos.lazy import np
 from pos.voice.live import config
 from pos.voice.live.vad import Vad
 

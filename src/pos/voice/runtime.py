@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import os
 import threading
 import time
 import wave
@@ -11,13 +12,22 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-import numpy as np
+from pos.lazy import IdleUnload, np
 
 SAMPLE_RATE = 16000
 MAX_DURATION_SECONDS = 125.0  # ~2 min cap
 MAX_WAV_BYTES = 10 * 1024 * 1024  # 10 MB cap (~5 min @ 16kHz 16-bit mono)
 # Cohere Transcribe 2 Nano handles up to ~35 s comfortably in a single window;
 # longer clips are split near quiet points around ~30 s.
+
+
+def idle_seconds() -> float:
+    """How long an unused speech model stays in memory, for listening and
+    reading aloud. POS_SPEECH_IDLE_SECONDS changes it; 0 keeps models loaded."""
+    try:
+        return float(os.environ.get("POS_SPEECH_IDLE_SECONDS", "").strip() or 600)
+    except ValueError:
+        return 600.0
 
 
 class RuntimeUnavailableError(RuntimeError):
@@ -158,6 +168,12 @@ class Runtime(ABC):
         text = self.transcribe(pcm16k, language=language, mode=mode)
         return text, resolved, time.perf_counter() - t0
 
+    def hold(self) -> None:
+        """Keeps the model loaded until `release`, while a stream uses it."""
+
+    def release(self) -> None:
+        """Ends a `hold`."""
+
     def unload_if(self, model_path: Path) -> bool:
         """Unloads only when `model_path` is the loaded model."""
         self.unload()
@@ -207,6 +223,7 @@ class TranscribeCppRuntime(Runtime):
         # When auto last failed to load on a GPU (monotonic time), so it
         # doesn't retry the GPU on every clip.
         self._auto_gpu_failed_at: float | None = None
+        self._idle = IdleUnload(self._lock, self.unload, idle_seconds)
 
     def _import(self) -> Any | None:
         try:
@@ -401,7 +418,17 @@ class TranscribeCppRuntime(Runtime):
         need_bytes: int | None = None,
     ) -> tuple[str, str, float]:
         with self._lock:
-            return super().run(model_path, device, pcm16k, language, mode, need_bytes)
+            try:
+                return super().run(model_path, device, pcm16k, language, mode, need_bytes)
+            finally:
+                if self._model is not None:
+                    self._idle.used()
+
+    def hold(self) -> None:
+        self._idle.hold()
+
+    def release(self) -> None:
+        self._idle.release()
 
     def unload_if(self, model_path: Path) -> bool:
         with self._lock:

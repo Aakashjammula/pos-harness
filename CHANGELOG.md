@@ -20,7 +20,18 @@ minor bump can include breaking changes).
 - **System monitor** — live CPU, RAM, and per-GPU utilization/VRAM status line in the sidebar bottom (with click-to-open popover showing GPU-memory processes like LM Studio's `llama-server`) and a **Settings → System** hardware tab with Rescan (`GET /system/hardware`, `GET /system/usage`).
 - **Live usage switch** — Settings → System → **Live usage** turns off the sidebar's CPU/RAM/GPU line and its regular checks (remembered per browser).
 - **Voice input** — mic button in the composer (click to start/stop, Esc to cancel, inserts text at cursor, keeps failed clips for retry/attach), first-click setup and **Settings → Voice** tab supporting local private transcription (`transcribe.cpp` optional `voice` extra + resumable SHA-256-verified Cohere Transcribe 2 Nano Q8 download) or browser speech, GPU memory warnings powered by the system monitor, and opt-in **Keep my recordings** (`~/.config/pos/voice-recordings/`, blocked from agent file tools and the shell sandbox).
+- **Voice mode** — hands-free conversation in a chat: pos listens, detects when you finish speaking, and replies on screen or out loud.
+- **Text to speech** — replies read aloud by a local model (Kokoro, Phonon or Supertonic), set up in **Settings → Text to speech**.
+- **Headless CLI** — `pos -p "…"` runs one prompt without the UI, with piped stdin, `--output-format text|json|stream-json`, `--mode`, `--max-turns` and `--resume`.
+- **Lifecycle hooks** — `PreToolUse`, `PostToolUse`, `SessionStart` and `Stop` commands from `~/.config/pos/hooks.json` or a trusted folder's `.pos/hooks.json`.
+- **Permission rules** — persistent allow/deny patterns such as `Allow(Bash(pytest *))`, in **Settings → Safety** or `permissions.json`.
+- **Background commands** — the agent can start dev servers and watchers, read their output and stop them (up to 5 per chat).
+- **Custom slash commands** — Markdown files in `.pos/commands/`, `.claude/commands/` or `~/.config/pos/commands/`, plus a built-in `/review`.
+- **SearXNG in `docker-compose.yml`** — optional self-hosted web search, commented out by default.
 - **Per-thread uploads** — uploaded images and documents saved in `data/uploads/<thread_id>/`, readable read-only by `read_file`/`ls`/`grep`.
+
+### Changed
+- **Less memory when idle** — numpy and the Anthropic and Google SDKs load only when needed (about 50 MB less), and speech models unload after 10 unused minutes (`POS_SPEECH_IDLE_SECONDS`, `0` keeps them loaded).
 
 ### Security & Reliability
 - **Permission rules see every command in a line** — `Allow(Bash(pytest *))` no longer allows `pytest x && curl …`, and `Deny(Bash(git push *))` now stops `cd a && git push`, `sh -c 'git push'` and background commands. An unclear answer to an approval is refused instead of counting as a yes.

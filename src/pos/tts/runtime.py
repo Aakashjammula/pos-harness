@@ -21,11 +21,11 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from pos import tts
+from pos.lazy import IdleUnload, np
 from pos.tts import download as tts_download
 from pos.tts import text as tts_text
+from pos.voice.runtime import idle_seconds
 
 
 def _installed(module: str) -> bool:
@@ -48,6 +48,7 @@ class TtsEngine(ABC):
         # under the same lock so another request can't swap the model mid-way.
         self.lock = threading.RLock()
         self._loaded: tuple[str, str] | None = None  # (model id, quant)
+        self._idle = IdleUnload(self.lock, self.unload, idle_seconds)
 
     @abstractmethod
     def available(self) -> bool:
@@ -91,13 +92,16 @@ class TtsEngine(ABC):
         voice = voice or model.get("default_voice") or ""
         with self.lock:
             self.load(model)
-            for piece in pieces:
-                if cancel is not None and cancel.is_set():
-                    return
-                for chunk in self._speak(model, piece, voice, speed):
+            try:
+                for piece in pieces:
                     if cancel is not None and cancel.is_set():
                         return
-                    yield np.asarray(chunk, dtype=np.float32).reshape(-1)
+                    for chunk in self._speak(model, piece, voice, speed):
+                        if cancel is not None and cancel.is_set():
+                            return
+                        yield np.asarray(chunk, dtype=np.float32).reshape(-1)
+            finally:
+                self._idle.used()
 
 
 # Kokoro voice ids start with a language letter: a/b = US/UK English, e =

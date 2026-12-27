@@ -5,8 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Protocol
 
-import numpy as np
-
+from pos.lazy import np
 from pos.voice.live import assets, config
 
 

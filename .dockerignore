@@ -20,3 +20,6 @@ data/
 docs/
 *.png
 *.jpg
+
+# Claude Code's local files, including its copies of this repo.
+.claude/
