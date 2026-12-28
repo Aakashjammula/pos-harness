@@ -111,7 +111,10 @@ class Talk:
     """What the bubble shows, and what its buttons do."""
 
     def __init__(self, pos: Pos, store: Path | None = None, model: str | None = None,
-                 permission_mode: str = "auto", notice: str = "") -> None:
+                 permission_mode: str = "auto", notice: str = "", say: Callable[[str], Any] | None = None,
+                 hush: Callable[[], Any] | None = None) -> None:
+        self.stop_keys = ""  # the keyboard shortcut that stops pos, where there is one
+        self._say, self._hush = say or (lambda _text: None), hush or (lambda: None)
         self.pos = pos
         self.model = model
         self.permission_mode = permission_mode
@@ -189,6 +192,10 @@ class Talk:
         """Sends a message; False when one can't be sent now. While pos is
         working, it changes the task: pos stops what it does, then reads it."""
         text = text.strip()
+        self._hush()
+        if quick.is_stop(text) and not self._state["approval"]:
+            self.stop()
+            return True
         with self._changed:
             if not text or self._state["approval"]:
                 return False
@@ -205,7 +212,7 @@ class Talk:
                 return False
             run = self._begin(asked=labels.one_line(text, 200))
         try:
-            if (said := self.kept.answer(text)) is not None:
+            if (said := self._help() if quick.is_help(text) else self.kept.answer(text)) is not None:
                 self.update(busy=False, line="", notice=said)
                 return True
             parts = self.kept.routine(text)
@@ -222,6 +229,9 @@ class Talk:
         else:
             self._start(run, {"message": text})
         return True
+
+    def _help(self) -> str:
+        return f"{self.stop_keys} stops pos from anywhere. {quick.HELP}" if self.stop_keys else quick.HELP
 
     def _needs_no_model(self, command: str) -> bool:
         found = quick.match(command)
@@ -272,7 +282,24 @@ class Talk:
     def stop(self) -> None:
         with self._changed:
             self._next = ""  # Stop means stop
+        self._hush()
         self._halt("Stopping…")
+
+    def stop_all(self) -> None:
+        """The keyboard shortcut: whatever pos is doing, in the bubble or on its page."""
+        self.stop()
+        try:
+            self.pos.call("POST", "/chat/stop-all", {})
+        except PosError as e:
+            self.update(error=str(e))
+
+    def _read_out(self, text: str) -> None:
+        try:
+            on = (self.pos.call("GET", "/settings").get("desktop") or {}).get("speak")
+        except (PosError, AttributeError):
+            return
+        if on:
+            self._say(text)
 
     def _halt(self, line: str) -> None:
         with self._changed:
@@ -426,6 +453,8 @@ class Talk:
             notice = "A plan is waiting for you in pos."
         text = labels.plain(str(data.get("text") or "")) or self._state["reply"]
         self.update(reply=text, notice=notice, approval=self._approval(data.get("approval")))
+        if text and not notice and not data.get("approval"):
+            threading.Thread(target=self._read_out, args=(text,), daemon=True).start()
 
     def _approval(self, asked: dict | None) -> dict | None:
         if not asked:

@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pos.desktop import guard
+from pos.desktop.options import Options
 from pos.desktop.atspi import App, DesktopError, Node
 
 MAX_CONTROLS = 150
@@ -100,11 +101,14 @@ class Desktop:
         self._refs: dict[tuple[str, str], str] = {}
         self._shown: dict[str, tuple[Node, App, str]] = {}  # ref -> the control, its app, the label shown
         self._count = 0
+        self.options = Options()
 
     # -- finding apps -------------------------------------------------------
 
     def _apps(self) -> list[App]:
-        return [a for a in self.bus.apps() if not guard.is_blocked(a.name, a.process)]
+        only = self.options.only_app.lower()
+        return [a for a in self.bus.apps() if not guard.is_blocked(a.name, a.process)
+                and (not only or only in a.name.lower() or only in a.process.lower())]
 
     @staticmethod
     def _id(app: App) -> str:
@@ -129,7 +133,9 @@ class Desktop:
         found = exact or [a for a in apps if wanted and (wanted in _words(a.name) or wanted in a.process.lower())]
         if not found:
             if guard.is_blocked(name):
-                raise DesktopError(f"{name} is off limits: pos never uses password managers or permission dialogs.")
+                raise DesktopError(f"{name} is off limits: a password manager, a permission dialog, or an app the user keeps private.")
+            if self.options.only_app:
+                raise DesktopError(f"The user shares only {self.options.only_app} with pos, and nothing else by that name is open.")
             raise DesktopError(f"No app called {name!r} is open and readable. See desktop_windows. A browser that was open before pos "
                                "must be opened again to be readable; until then use it by sight.")
         return found
@@ -137,7 +143,9 @@ class Desktop:
     # -- pos itself -----------------------------------------------------------
 
     def _is_pos(self, node: Node) -> bool:
-        """pos's own page: an agent that could use it could approve itself."""
+        """pos's own page: an agent that could use it could approve itself. Also a page the user keeps private."""
+        if node.role in ("frame", "window", "dialog") and guard.is_private(node.name) or node.role.startswith("document") and guard.is_private(node.name):
+            return True
         if node.url:
             parts = urlsplit(node.url)
             try:

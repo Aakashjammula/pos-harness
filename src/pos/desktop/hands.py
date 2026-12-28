@@ -40,6 +40,7 @@ from pos.desktop.atspi import DesktopError
 from pos.desktop.engine import Desktop, clean, is_pos_title, label
 from pos.desktop.games import Games
 from pos.desktop.kwin import KWin, Window
+from pos.desktop.options import AREAS, MOUSE, Options
 from pos.desktop.wording import tidy
 
 MAX_STEPS = 60
@@ -77,6 +78,8 @@ KEYS = {
     "enter": 0xFF0D, "return": 0xFF0D, "tab": 0xFF09, "esc": 0xFF1B, "escape": 0xFF1B, "space": 0x20,
     "backspace": 0xFF08, "delete": 0xFFFF, "insert": 0xFF63, "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55,
     "pagedown": 0xFF56, "left": 0xFF51, "up": 0xFF52, "right": 0xFF53, "down": 0xFF54, "menu": 0xFF67,
+    "volumeup": 0x1008FF13, "volumedown": 0x1008FF11, "volumemute": 0x1008FF12, "mediaplaypause": 0x1008FF14,
+    "mediatracknext": 0x1008FF17, "mediatrackprevious": 0x1008FF16,
     "shift": 0xFFE1, "ctrl": 0xFFE3, "control": 0xFFE3, "alt": 0xFFE9, "super": 0xFFEB, "meta": 0xFFEB,
     **{f"f{n}": 0xFFBD + n for n in range(1, 13)},
 }
@@ -288,6 +291,8 @@ class Hands:
         self._hand_off = 0.0
         self.front: Window | None = None  # at the last look
         self._lasted = 0.0  # seconds the last watch had something to watch
+        self.options = Options()
+        self._watching = False
         self._told_at = float("-inf")  # when the model last saw a game's best rules
         self.games = Games(token_file.with_name("games.json") if token_file else None)
         self.film: bytes | None = None  # how the last watch ended, for a model that saw none of it
@@ -327,6 +332,7 @@ class Hands:
         part = _part(area)
         self.check()
         screen = self._open()
+        self._can_hide()
         if self._kwin is not None:
             self._windows()
         opened = getattr(self._kwin, "stack", [])
@@ -354,25 +360,45 @@ class Hands:
             where += (f"\nSaved by pos (your own rules from an earlier game here, not from the screen; they lasted {best[1]:.0f} seconds). "
                       f"Start with these: press what starts the game, then watch with them. Move the places if the window is somewhere "
                       f"else now:\n{best[0]}")
-        if any(hidden):
+        if self.options.only_app or self.options.area != "all":
+            what = " and ".join(filter(None, [self.options.only_app, self.options.area != "all" and f"the {self.options.area} half of the screen"]))
+            where += f" The user shares only {what}: the rest is black, and off limits."
+        elif any(hidden):
             where += " A private window is blacked out."
         return out.getvalue(), where
 
     def _hide(self, picture: Any, stack: list[tuple[str, str, tuple[float, ...], bool]]) -> bool:
-        """Blacks out password managers and permission dialogs, where nothing covers them."""
-        if not any(guard.is_blocked(app, title) for title, app, _, _ in stack):
+        """Blacks out what isn't shared, where nothing covers it: password managers, permission dialogs, and
+        what the user chose."""
+        only, area = self.options.only_app, AREAS[self.options.area]
+        if not only and self.options.area == "all" and not any(guard.is_blocked(app, title) for title, app, _, _ in stack):
             return False
         from PIL import Image, ImageDraw
 
-        mask = Image.new("L", picture.size)
+        mask = Image.new("L", picture.size, 255 if only else 0)
         draw, scale, (ox, oy) = ImageDraw.Draw(mask), picture.width / self._screen.size[0], self._screen.origin
         for title, app, (x, y, w, h), solid in stack:  # from the back to the front
-            private = guard.is_blocked(app, title)
+            private = guard.is_blocked(app, title) or bool(only) and not self._belongs(Window(title, app), only)
             if private or solid:
                 left, top = (x - ox) * scale, (y - oy) * scale
                 draw.rectangle((left, top, left + w * scale, top + h * scale), fill=255 if private else 0)
+        if self.options.area != "all":
+            w, h = picture.size
+            shared = Image.new("L", picture.size, 255)
+            box = (area[0] * w // 1000, area[1] * h // 1000, area[2] * w // 1000, area[3] * h // 1000)
+            shared.paste(mask.crop(box), box[:2])
+            mask = shared
         picture.paste((0, 0, 0), (0, 0), mask)
         return mask.getbbox() is not None
+
+    def _can_hide(self) -> None:
+        """Without KWin nobody says where windows are, so what must not be seen can't be blacked out."""
+        if self._kwin is not None:
+            return
+        if self.options.only_app:
+            raise DesktopError("Sharing only one app works by sight on KDE only. Use the app by name, or ask the user to change it in Settings.")
+        if any(guard.is_private(a.name, a.process, *(w.name for w in self.desktop.bus.windows(a))) for a in self.desktop.bus.apps()):
+            raise DesktopError("An app the user keeps private is open, and this desktop can't black it out. Ask them to close it first.")
 
     def _settle(self, screen: Any, before: Any = None, patient: bool = False) -> None:
         """Waits until the screen has answered the steps. `patient`: something may be loading."""
@@ -413,13 +439,19 @@ class Hands:
         if is_pos_title(window.title):
             raise DesktopError("That is pos's own window, which is off limits.")
         if guard.is_blocked(window.app, window.title):
-            raise DesktopError("That window is off limits: pos never uses password managers or permission dialogs.")
+            raise DesktopError("That window is off limits: a password manager, a permission dialog, or an app the user keeps private.")
+        if self.options.only_app and not self._belongs(window, self.options.only_app):
+            raise DesktopError(f"The user shares only {self.options.only_app} with pos.")
         # Judged by the real window: the call may have named it by its title.
         if guard.is_terminal(window.app) and not guard.is_terminal(app):
             raise DesktopError(f'That is a terminal. Pass app="{window.app}", so the user is asked.')
 
     def _receiver(self, app: str, point: tuple[float, float] | None) -> Window:
         """The window the step would reach. Refuses unless that is `app`."""
+        if point:
+            x1, y1, x2, y2 = AREAS[self.options.area]
+            if not (x1 <= point[0] * 1000 <= x2 and y1 <= point[1] * 1000 <= y2):
+                raise DesktopError(f"The user shares only the {self.options.area} half of the screen.")
         front, under = self._windows([point] if point else [])
         target = under[0] if point and self._kwin is not None else front
         if target is None:
@@ -508,6 +540,7 @@ class Hands:
             raise DesktopError("No window is in front. Click the app first.")
         if guard.is_terminal(front.app) or is_pos_title(front.title) or guard.is_blocked(front.app, front.title):
             raise DesktopError("Numbers don't work in that window.")
+        self._refuse(front, front.app)
         (wx, wy), (ox, oy), (w, h) = front.origin if self._kwin is not None else (0, 0), screen.origin, screen.size
         out = []
         for app, name, ref, (x, y, _w, _h) in self.desktop.pressable(front.pid, self._kwin is not None):
@@ -518,9 +551,22 @@ class Hands:
 
     # -- doing ------------------------------------------------------------------------
 
-    def quick(self, steps: str) -> str:
+    def quick(self, steps: str, anywhere: bool = False) -> str:
         """A command from pos's own fixed list, in whichever app is in front."""
         screen = self._open()
+        if anywhere:  # keys the desktop itself takes, such as the volume: no window gets them
+            self.check()
+            try:
+                for step in parse(steps):
+                    for _ in range(step.count):
+                        for key in step.keys:
+                            self._down(screen, "key", key)
+                        self._sleep(KEY_DOWN)
+                        self._release(screen)
+                        self._sleep(KEY_GAP)
+            finally:
+                self._release(screen)
+            return "Done."
         self._sleep(0.15)  # the bubble is just giving the keyboard back
         front, _ = self._windows()
         if front is None:
@@ -608,7 +654,7 @@ class Hands:
             raise DesktopError("That is a password field, which pos doesn't fill in. Ask the user to type it.")
         self._users_mouse(app)
         if at:
-            self._move(screen, *at)
+            self._glide(screen, *at)
         if step.verb in ("click", "right", "middle", "double"):
             button = step.verb if step.verb in ("right", "middle") else "left"
             for _ in range(2 if step.verb == "double" else 1):
@@ -655,9 +701,11 @@ class Hands:
         rested = [0.0] * len(step.rules)
         film: deque[Any] = deque(maxlen=FILM)
         game, self._lasted = self._windows()[0], 0.0
+        self._watching = True
         try:
             self._follow(screen, app, step, rested, film)
         finally:  # after a Stop too: those rules were still playing
+            self._watching = False
             if film:
                 self.film = _strip(list(film))
             if game and any(self._fired):
@@ -726,6 +774,20 @@ class Hands:
             self.check()
             self._sleep(min(seconds, 0.05))
             seconds -= 0.05
+
+    def _glide(self, screen: Any, x: float, y: float) -> None:
+        """Moves the mouse there, at the speed the user chose. A watched game can't wait for that."""
+        seconds = 0.0 if self._watching else MOUSE[self.options.mouse]
+        start = self._cursor or getattr(self._kwin, "cursor", None)
+        if seconds and start:
+            sx, sy = ((s - o) / max(1, n - 1) for s, o, n in zip(start, screen.origin, screen.size, strict=True))
+            for i in range(1, count := round(seconds / 0.015)):
+                self.check()
+                share = i / count
+                share *= share * (3 - 2 * share)  # sets off and arrives gently
+                self._move(screen, min(1, max(0, sx + (x - sx) * share)), min(1, max(0, sy + (y - sy) * share)))
+                self._sleep(0.015)
+        self._move(screen, x, y)
 
     def _move(self, screen: Any, x: float, y: float) -> None:
         self._hand_off = 0.0  # from now on pos knows where it put the mouse

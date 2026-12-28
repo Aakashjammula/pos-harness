@@ -28,6 +28,7 @@ from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED
 
 from pos import db
+from pos.desktop import options as desktop_options
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "desktop_control": False, "disabled": [], "vision_model": "", "image_reader": "off", "ocr_model": "", "skills": {}, "private_design_folders": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "desktop_control": False, "desktop": {}, "disabled": [], "vision_model": "", "image_reader": "off", "ocr_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -160,9 +161,13 @@ def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
     changes = {k: v for k, v in changes.items() if k in SETTINGS_DEFAULTS}
     if isinstance(changes.get("skills"), dict):  # per-skill switches merge, so quick toggles all stick
         changes["skills"] = {**current["skills"], **changes["skills"]}
+    if isinstance(changes.get("desktop"), dict):
+        changes["desktop"] = desktop_options.merge(current["desktop"], changes["desktop"])
     settings = {**current, **changes}
     db.DB_DIR.mkdir(parents=True, exist_ok=True)
-    (db.DB_DIR / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    new = db.DB_DIR / "settings.json.tmp"  # the desktop connector reads it at any moment: never half-written
+    new.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    new.replace(db.DB_DIR / "settings.json")
     return settings
 
 
@@ -238,7 +243,7 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
         desktop_stop_file().parent.mkdir(parents=True, exist_ok=True)
         session = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
         return replace(b, env={**b.env, **session, "XDG_SESSION_TYPE": os.environ.get("XDG_SESSION_TYPE", ""),
-                             "POS_DESKTOP_STOP": str(desktop_stop_file())})
+                             "POS_DESKTOP_STOP": str(desktop_stop_file()), "POS_DESKTOP_OPTIONS": str(db.DB_DIR / "settings.json")})
     if b.name == "playwright":
         if not browser_installed():
             return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)

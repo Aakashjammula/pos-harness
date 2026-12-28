@@ -2061,6 +2061,7 @@ class SettingsBody(BaseModel):
     browser_visible: bool | None = None
     browser_keep_logins: bool | None = None  # the browser keeps cookies across restarts
     desktop_control: bool | None = None  # the agent may use the apps on this desktop
+    desktop: dict[str, Any] | None = None  # how it may: desktop/options.py
     disabled: list[str] | None = None  # connectors switched off
     vision_model: str | None = None  # offered when a model that can't see gets an image
     image_reader: Literal["off", "ocr", "vision"] | None = None  # what a model that can't see gets for an image

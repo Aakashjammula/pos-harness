@@ -54,6 +54,16 @@ export async function fetchSystemPrompt(): Promise<string> {
   return data?.prompt ?? "";
 }
 
+/** How desktop control may work (src/pos/desktop/options.py). */
+export interface DesktopOptions {
+  guide_only?: boolean;
+  private_apps?: string[];
+  only_app?: string;
+  area?: "all" | "left" | "right" | "top" | "bottom";
+  mouse?: "instant" | "visible" | "slow";
+  speak?: boolean;
+}
+
 export interface UiSettings {
   /** Show the agent's browser window instead of running it headless. */
   browser_visible: boolean;
@@ -61,6 +71,7 @@ export interface UiSettings {
   browser_keep_logins: boolean;
   /** The agent may use the apps on this desktop (Linux); off by default. */
   desktop_control: boolean;
+  desktop: DesktopOptions;
   /** Connectors switched off. */
   disabled: string[];
   /** The model offered when an image goes to one that can't see. */

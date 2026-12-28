@@ -317,7 +317,9 @@ Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work ou
 - **Showing you** — ask "where do I click to…?" and it circles the place on your screen instead of clicking.
 - **Taking over** — move your mouse and it waits; once the mouse rests, it looks again and carries on (KDE only). Switch
   windows, or keep moving for ten seconds, and it stops. Stop always works.
-  `uv run pos stop` stops everything; put it on a key in your desktop's shortcut settings.
+  `uv run pos stop` stops everything. On KDE, while the bubble is open, **Meta+Shift+Backspace** does too (or
+  Meta+Backspace, where KDE doesn't use that; typing "help" in the bubble tells which). On other desktops, put `pos stop`
+  on a key yourself.
 - **What it asks** — Manual asks before each action. Auto asks before risky ones, such as delete, send or install,
   before it presses Enter in a chat or mail app (it goes by the app's name and window title),
   and before it first uses the mouse and keyboard in a chat (**Always allow** or **Allow in this chat** settles that).
@@ -327,6 +329,12 @@ Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work ou
   the app marks as such.
 - **Privacy** — what it reads goes to the model you chat with. With a cloud model, that leaves your computer. A picture
   shows your whole screen, so close what is private first. On KDE, password managers and permission dialogs are blacked out.
+- **Your own limits** — in Settings → Plugins → **desktop**. They count at once, and pos holds to them whatever a model asks:
+  - **Guide only** — it looks and points, and never clicks, types or opens anything.
+  - **Keep private** — words from app names or window titles. Those windows are never read or used, and are black in
+    pictures. Where windows can't be blacked out (not KDE), pos takes no picture while one is open.
+  - **Share only one app**, or **part of the screen** — the rest is black and off limits. One app by sight needs KDE.
+  - **Mouse speed** — slower, to follow what it does.
 - **Small models** — with a context window under 64,000 tokens, pos sends fewer and smaller pictures.
 - **Limits** — an app that shows no controls may need a
   restart, or may not support accessibility. The risky-word list is English. Tested on KDE Plasma (Wayland) only; it uses
@@ -345,7 +353,8 @@ must be running. Close it with its ×, or `uv run pos bubble --stop`; it also cl
 - **Use it** — click the pill to open it, type, and press Enter. It shows what pos is doing, with a **Stop** button. Esc
   stops too, once you have clicked the text field. **+** starts a new chat. Drag it anywhere; it remembers its place.
 - **Instant commands** — "scroll down", "new tab", "go back", "zoom in", "open Firefox" and the like run at once, without a
-  model or tokens, in the app in front. "Again" repeats the last one. English only.
+  model or tokens, in the app in front. Also the volume, "pause the music", "copy", "save" and "switch window". "Again"
+  repeats the last one, "stop" stops, and "help" lists them all. English only.
 - **Numbers** — "show numbers" puts a number on each button of the app in front; "click 7" presses one. Risky buttons are
   left to you. KDE and X11 only, for apps that say where their buttons are.
 - **Notes for an app** — "note for Thunderbird: sign as Aki" is told to the model whenever it reads or looks at that app.
@@ -359,6 +368,8 @@ must be running. Close it with its ×, or `uv run pos bubble --stop`; it also cl
   "yes" doesn't.
 - **Speaking** — the microphone button uses pos's voice mode (Settings → Voice input) for one message at a time. It needs
   `parec` (PulseAudio tools) or `arecord` (ALSA tools).
+- **Reading replies out loud** — switch it on in Settings → Plugins → **desktop**. It uses the voice from Settings → Voice,
+  reads the start of long replies, and stops when you send something, speak or press Stop.
 - **Model and permission mode** — the ones picked on the page when you open it from there. From a terminal: the last chat's
   model, and Auto. Bypass never carries over: it becomes Auto.
 - **A keyboard shortcut** — add one in your desktop's own shortcut settings for `uv run pos bubble`. pos doesn't set one.

@@ -55,7 +55,7 @@ from pos.desktop.order import DesktopOrderMiddleware
 from pos.desktop.pictures import OldPicturesMiddleware
 from pos.guards import GuardMiddleware, is_autorun_path
 from pos.plan_bridge import PlanChatModel
-from pos.prompt import DESKTOP_PROMPT, system_prompt
+from pos.prompt import DESKTOP_PROMPT, GUIDE_PROMPT, system_prompt
 from pos import sandbox
 from pos import skills as skills_mod
 from pos import subagent
@@ -2230,6 +2230,9 @@ def build_agent(
     if desktop_mode:
         # Only what the desktop needs: a short prompt answers sooner.
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) == DESKTOP_SERVER]
+    guide_only = bool(mcp.load_settings()["desktop"].get("guide_only"))
+    if guide_only:  # the connector refuses the others too
+        mcp_tools = [t for t in mcp_tools if not t.name.startswith(desktop_guard.PREFIX) or t.name in mcp_read_only]
     if not vision:
         mcp_tools = [t for t in mcp_tools if t.name not in (desktop_guard.PREFIX + "desktop_screen", desktop_guard.PREFIX + "desktop_point")]
     extra_tools = list(extra_tools or [])
@@ -2371,7 +2374,7 @@ def build_agent(
         # The folder's real path, for the shell and for recognising pasted
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
-        system_prompt=DESKTOP_PROMPT if desktop_mode else system_prompt(
+        system_prompt=(GUIDE_PROMPT if guide_only else DESKTOP_PROMPT) if desktop_mode else system_prompt(
             shell=permission_mode != "plan", network=shell_has_network(sandbox_cfg), sandboxed=sandbox_cfg.enabled,
             limited=sandbox.prompt_note(sandbox_cfg),
             # The connectors this chat is offered (plan mode: read-only ones).

@@ -17,10 +17,12 @@ from typing import Any
 
 from pos.desktop.bubble import views
 from pos.desktop.bubble.mic import Mic
+from pos.desktop.bubble.shortcut import StopShortcut
+from pos.desktop.bubble.speaker import Speaker
 from pos.desktop.bubble.talk import Pos, Talk
 
 
-def actions(talk: Talk, mic: Mic, quit_: threading.Event, rect: Path):
+def actions(talk: Talk, mic: Mic, quit_: threading.Event, rect: Path, speaker_off: Any = lambda: None):
     """What the window may ask for. `rect` is the file saying where it is."""
 
     def act(body: dict[str, Any]) -> None:
@@ -36,6 +38,7 @@ def actions(talk: Talk, mic: Mic, quit_: threading.Event, rect: Path):
             mic.stop()
             talk.new_chat()
         elif name == "listen":
+            speaker_off()
             if not talk.state()["approval"]:  # while pos works too: what is said then changes the task
                 mic.start()
         elif name == "unlisten":
@@ -81,23 +84,30 @@ def main() -> int:
         print("error: start the bubble with `pos bubble`", flush=True)
         return 2
     quit_ = threading.Event()
+    pos = Pos(config["url"], config["token"])
+    speaker = Speaker(pos.url, pos.headers, lambda why: talk.update(notice=why))
     talk = Talk(
-        Pos(config["url"], config["token"]),
+        pos,
         store=Path(config["store"]),
         model=config.get("model"),
         permission_mode=config.get("permission_mode") or "auto",
         notice=config.get("notice") or "",
+        say=speaker.say,
+        hush=speaker.stop,
     )
     mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send)
     talk.update(mic=mic.available)
     rect = Path(config["store"]).with_name("bubble-rect.json")
-    server = views.ViewServer(talk.state, actions(talk, mic, quit_, rect))
+    server = views.ViewServer(talk.state, actions(talk, mic, quit_, rect, speaker.stop))
+    shortcut = StopShortcut(lambda: threading.Thread(target=talk.stop_all, daemon=True).start())
     window = views.Window(server, views.candidates(os.environ))
     try:
         if why := window.open():
             print(f"error: {why}", flush=True)
             return 1
         print("ready", flush=True)
+        if shortcut.open():
+            talk.stop_keys = shortcut.keys
         threading.Thread(target=talk.restore, daemon=True).start()
         threading.Thread(target=_follow, args=(talk, quit_), daemon=True).start()
         while not quit_.wait(0.5) and window.process and window.process.poll() is None:
@@ -105,6 +115,8 @@ def main() -> int:
         return 0
     finally:
         mic.stop()
+        speaker.stop()
+        shortcut.close()
         talk.close()
         window.close()
         server.close()

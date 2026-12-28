@@ -17,9 +17,21 @@ STEPS = {
     "new tab": "press ctrl+t", "next tab": "press ctrl+Tab", "previous tab": "press ctrl+shift+Tab", "reload": "press ctrl+r",
     "back": "press alt+Left", "forward": "press alt+Right", "find": "press ctrl+f",
     "zoom in": "press ctrl+plus {n}", "zoom out": "press ctrl+minus {n}", "zoom reset": "press ctrl+0",
-    "undo": "press ctrl+z {n}", "full screen": "press F11",
+    "undo": "press ctrl+z {n}", "redo": "press ctrl+shift+z {n}", "full screen": "press F11", "copy": "press ctrl+c",
+    "select all": "press ctrl+a", "save": "press ctrl+s", "bookmark": "press ctrl+d", "reopen tab": "press ctrl+shift+t",
+    "volume up": "press VolumeUp {n}", "volume down": "press VolumeDown {n}", "mute": "press VolumeMute",
+    "play": "press MediaPlayPause", "next song": "press MediaTrackNext", "previous song": "press MediaTrackPrevious",
+    "switch window": "press alt+Tab",
 }
-_TIMES = {"scroll": 5}
+# For the desktop, not for the window in front.
+ANYWHERE = frozenset({"volume up", "volume down", "mute", "play", "next song", "previous song", "switch window"})
+HELP = ("Without a model: scroll down · page up · top · bottom · new tab · next tab · previous tab · reopen tab · reload · go back · "
+        "go forward · zoom in · zoom out · reset zoom · find on page · full screen · undo · redo · copy · select all · save · "
+        "bookmark this · volume up · volume down · mute · play · pause · next song · previous song · switch window · "
+        "show numbers, then click 4 · open an app · again · stop. Add a number to repeat: scroll down 3.")
+_HELP = re.compile(r"(?:help|commands|what can i say|what can you do(?: at once| instantly)?)")
+_STOP = re.compile(r"(?:stop|stop it|stop that|stop now|cancel|cancel that|halt)")
+_TIMES = {"scroll": 5, "volume": 3}
 _WORDS = {"once": 1, "twice": 2, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
 _PHRASES = [(re.compile(p), name) for p, name in (
     (r"scroll (down|up|left|right)", ""), (r"(?:scroll )?(down|up) a page", "page"), (r"page (down|up)", "page"),
@@ -28,7 +40,13 @@ _PHRASES = [(re.compile(p), name) for p, name in (
     (r"(?:go to )?(?:the )?(?:previous|last) tab", "previous tab"), (r"(?:reload|refresh)(?: the page| this page)?", "reload"),
     (r"go back(?: a page)?|back", "back"), (r"go forward", "forward"), (r"find on (?:the |this )?page|open find", "find"),
     (r"zoom (in|out)", "zoom"), (r"(?:reset zoom|zoom reset|normal size)", "zoom reset"), (r"undo", "undo"),
-    (r"(?:go |make it )?full ?screen", "full screen"),
+    (r"(?:go |make it )?full ?screen", "full screen"), (r"redo", "redo"), (r"copy(?: that| this)?", "copy"),
+    (r"select (?:all|everything)", "select all"), (r"save(?: it| this| the file)?", "save"),
+    (r"bookmark(?: this| it)?(?: page)?", "bookmark"), (r"(?:reopen|bring back)(?: the| that)?(?: last| closed)? tab", "reopen tab"),
+    (r"(?:turn )?(?:the )?volume (up|down)", "volume"), (r"turn (?:it|the volume) (up|down)", "volume"), (r"louder", "volume up"),
+    (r"quieter", "volume down"), (r"(?:un)?mute", "mute"), (r"(?:play|pause|resume)(?: (?:the )?(?:music|song|video))?", "play"),
+    (r"(?:next|skip)(?: this| the)? (?:song|track)", "next song"), (r"(?:previous|last) (?:song|track)", "previous song"),
+    (r"(?:switch|next|other|last) (?:window|app)|switch windows", "switch window"),
 )]
 _OPEN = re.compile(r"(?:open|start|launch) (?:the )?([\w][\w .+&'-]{0,40}?)(?: app)?", re.I)
 # Words that make "open ..." a task: a file, a page, or more than one thing.
@@ -41,6 +59,14 @@ AGAIN = re.compile(r"(?:again|more|a (?:little|bit) more|once more|keep going)",
 def plain(text: str) -> str:
     text = " ".join(text.lower().split()).strip(" .!?")
     return re.sub(r"^(?:please|can you|could you|hey pos|ok pos|pos)[, ]+|[, ]+please$", "", text)
+
+
+def is_help(text: str) -> bool:
+    return bool(_HELP.fullmatch(plain(text)))
+
+
+def is_stop(text: str) -> bool:
+    return bool(_STOP.fullmatch(plain(text)))
 
 
 def match(text: str) -> dict[str, str | int] | None:
@@ -67,4 +93,4 @@ def match(text: str) -> dict[str, str | int] | None:
 def steps(action: str, count: int = 0) -> str:
     """The steps of a known command; KeyError for any other."""
     usual = _TIMES.get(action.split()[0], 1)
-    return STEPS[action].format(n=min(30, max(1, count * (usual if action.startswith("scroll") else 1) or usual)))
+    return STEPS[action].format(n=min(30, max(1, count * (usual if action.startswith(("scroll", "volume")) else 1) or usual)))

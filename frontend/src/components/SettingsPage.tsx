@@ -19,6 +19,7 @@ import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { SystemSettings } from "./SystemSettings";
 import { Switch } from "./Switch";
+import { DesktopOptions } from "./DesktopOptions";
 import { ReadAloudSettings } from "./ReadAloudSettings";
 import { VoiceSetup } from "./VoiceSetup";
 import { ToolGraph, shortName } from "./ToolGraph";
@@ -1070,6 +1071,7 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
           accessibility service is switched on.
         </p>
       )}
+      {c.name === "desktop" && <DesktopOptions settings={settings} onUpdate={onUpdate} />}
       {c.name === "playwright" && (
         <Row label="Show the browser window" hint="Watch the agent browse. Off runs it hidden.">
           <Switch

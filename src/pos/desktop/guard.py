@@ -67,9 +67,22 @@ def is_terminal(app: str) -> bool:
     return name in _TERMINALS or "terminal" in name or "konsole" in name
 
 
+# Apps the user keeps to themselves (options.py). Set by the connector before each call.
+_private: tuple[str, ...] = ()
+
+
+def set_private(names: tuple[str, ...]) -> None:
+    global _private
+    _private = tuple(n.lower() for n in names)
+
+
+def is_private(*names: str) -> bool:
+    return any(p in n.lower() for n in names for p in _private)
+
+
 def is_blocked(*names: str) -> bool:
     """Whether any of an app's names marks it as one pos never reads or uses."""
-    return any(b in n.lower() for n in names for b in _BLOCKED)
+    return any(b in n.lower() for n in names for b in _BLOCKED) or is_private(*names)
 
 
 def messenger(*names: str) -> str:

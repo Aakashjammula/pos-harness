@@ -39,8 +39,10 @@ from pos.desktop import quick
 from pos.desktop.kept import Notes
 from pos.desktop.lock import Locked, ScreenLock
 from pos.desktop.marks import Marks
+from pos.desktop.options import Options, Reader
 
-STOP_ENV = "POS_DESKTOP_STOP"
+STOP_ENV, OPTIONS_ENV = "POS_DESKTOP_STOP", "POS_DESKTOP_OPTIONS"
+_GUIDE_ONLY = DesktopError("The user switched on guide only: look, and show them where to click with desktop_point. They do it themselves.")
 # Screen sharing ends by itself after this long without use.
 IDLE_SECONDS = 600
 MAX_NUMBERS, NUMBERS_SECONDS = 60, 30
@@ -49,7 +51,9 @@ MAX_NUMBERS, NUMBERS_SECONDS = 60, 30
 class Session:
     """The connection to the desktop: opened on the first call, one call at a time."""
 
-    def __init__(self, stop_file: Path | None, blocked: set[tuple[str, int]], locked: Callable[[], bool] | None = None) -> None:
+    def __init__(self, stop_file: Path | None, blocked: set[tuple[str, int]], locked: Callable[[], bool] | None = None,
+                 options: Callable[[], Options] = Options) -> None:
+        self.options = options
         self.stop_file = stop_file
         self.locked = locked or ScreenLock()
         # Left behind while pos has accessibility switched on, so a crash
@@ -72,6 +76,7 @@ class Session:
         assert self._desktop is not None
         if self._hands is None:
             self._hands = Hands(self._desktop, self.stop_file.with_name("portal-token") if self.stop_file else None)
+            self._hands.options = self._desktop.options
         return self._hands
 
     def _rest_later(self) -> None:
@@ -129,6 +134,10 @@ class Session:
                 stopped()
                 desktop = self._open()
                 desktop.bus.check = check
+                desktop.options = chosen = self.options()
+                guard.set_private(chosen.private_apps)
+                if self._hands is not None:
+                    self._hands.options = chosen
                 if work is None:
                     return None
                 check()
@@ -181,6 +190,14 @@ def desktop_server(session: Session) -> FastMCP:
         # In a thread: pos pings the server while a slow app is being read.
         return await asyncio.to_thread(session.run, work)
 
+    async def act(work: Callable[[Desktop], Any]) -> Any:
+        """For what changes something: not when pos may only guide."""
+        def allowed(d: Desktop) -> Any:
+            if session.options().guide_only:
+                raise _GUIDE_ONLY
+            return work(d)
+        return await run(allowed)
+
     @server.tool()
     async def desktop_windows() -> str:
         """List the open apps and their window titles."""
@@ -200,23 +217,23 @@ def desktop_server(session: Session) -> FastMCP:
     async def desktop_click(app: str, element: str, ref: str) -> str:
         """Press a control in an app. element: its name exactly as the snapshot shows it; ref: its ref.
         Returns what changed."""
-        return await run(lambda d: d.click(app, element, ref))
+        return await act(lambda d: d.click(app, element, ref))
 
     @server.tool()
     async def desktop_type(app: str, element: str, ref: str, text: str, replace_all: bool = False) -> str:
         """Put text into a field in an app. element: its name exactly as the snapshot shows it; ref: its ref.
         A one-line field is replaced; a document gets the text at its end, unless replace_all is true."""
-        return await run(lambda d: d.type(app, element, ref, text, replace_all))
+        return await act(lambda d: d.type(app, element, ref, text, replace_all))
 
     @server.tool()
     async def desktop_open(app: str, url: str = "") -> str:
         """Open an installed app by name. url: a web page to open in it instead, when app is a browser."""
         def work(d: Desktop) -> str:
-            command, name = _opening(app, url, session.blocked)
+            command, name = _opening(app, url, session.blocked, session.options().only_app)
             _launch(command)
             time.sleep(1.5)
             return f"Opening {name}. Look before going on: it may need a moment."
-        return await run(work)
+        return await act(work)
 
     @server.tool()
     async def desktop_screen(area: str = "") -> Any:
@@ -254,7 +271,7 @@ def desktop_server(session: Session) -> FastMCP:
                          "right then down. Work out from them where things were when the rules should have acted:",
                          Image(data=hands.film, format="jpeg")]
             return seen
-        return await run(work)
+        return await act(work)
 
     @server.tool()
     async def desktop_quick(action: str, count: int = 0, app: str = "") -> str:
@@ -266,6 +283,8 @@ def desktop_server(session: Session) -> FastMCP:
                 return "Hidden."
             if action == "show numbers":
                 return _show_numbers(session)
+            if session.options().guide_only:
+                raise DesktopError("Guide only is on in Settings → Plugins → desktop, so pos doesn't do this.")
             if action == "number":
                 if count not in numbers or time.monotonic() > session.numbers_until:
                     raise DesktopError('That number isn\'t on the screen. Say "show numbers" first.')
@@ -275,12 +294,12 @@ def desktop_server(session: Session) -> FastMCP:
                 d.click(owner, name, ref)
                 return f'Pressed "{name}".'
             if action == "open":
-                command, name = _opening(app, "", session.blocked)
+                command, name = _opening(app, "", session.blocked, session.options().only_app)
                 _launch(command)
                 return f"Opening {name}."
             if action not in quick.STEPS:
                 raise DesktopError("Unknown quick command.")
-            return session.hands().quick(quick.steps(action, count))
+            return session.hands().quick(quick.steps(action, count), action in quick.ANYWHERE)
         return await run(work)
 
     return server
@@ -301,13 +320,15 @@ def _seen(result: tuple[bytes | None, str]) -> list[Any]:
     return [words, Image(data=picture, format="jpeg")] if picture else [words]
 
 
-def _opening(app: str, url: str, blocked: set[tuple[str, int]]) -> tuple[list[str], str]:
+def _opening(app: str, url: str, blocked: set[tuple[str, int]], only: str = "") -> tuple[list[str], str]:
     """The command that opens an app, and what it opens."""
     if guard.is_blocked(app):
         raise DesktopError(f"{app} is off limits.")
     entry, name = find_app(app)
     if guard.is_blocked(entry, name):
         raise DesktopError(f"{name} is off limits.")
+    if only and only.lower() not in f"{entry} {name}".lower():
+        raise DesktopError(f"The user shares only {only} with pos.")
     if guard.is_terminal(entry) and not guard.is_terminal(app):
         raise DesktopError(f'{name} is a terminal. Pass app="{entry}", so the user is asked.')
     if not url:
@@ -334,7 +355,8 @@ def _launch(command: list[str]) -> None:
 
 def main() -> None:
     path = os.environ.get(STOP_ENV, "").strip()
-    session = Session(Path(path) if path else None, _blocked_origins())
+    chosen = os.environ.get(OPTIONS_ENV, "").strip()
+    session = Session(Path(path) if path else None, _blocked_origins(), options=Reader(Path(chosen) if chosen else None))
     # Now, not at the first call: a browser looks only once, when it opens, whether anything wants to read it.
     threading.Thread(target=session.prepare, daemon=True).start()
     try:
