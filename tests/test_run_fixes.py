@@ -196,3 +196,98 @@ def test_headless_rejection_says_why_and_what_to_do():
     assert "rm -r/-f" in msg and "delete tool" in msg and "Keep working" in msg
     assert "file tools" in agent.headless_reject_message({"name": "execute", "args": {"command": "ls"}})
     assert "folder" in agent.headless_reject_message({"name": "delete", "args": {"path": "/build"}})
+
+
+def test_browser_tools_join_after_the_first_page_and_duplicates_drop():
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from pos import agent
+
+    names = ["read_file", "mcp__playwright__browser_navigate", "mcp__playwright__browser_click",
+             "mcp__playwright__browser_type", "mcp__searxng__web_url_read", "mcp__tavily__tavily_extract",
+             "mcp__tavily__tavily_search"]
+    tools = [{"name": n} for n in names]
+
+    class Req(SimpleNamespace):
+        def override(self, **kw):
+            return Req(**{**self.__dict__, **kw})
+
+    mw = agent.LeanToolsMiddleware()
+    sent = []
+    mw.wrap_model_call(Req(tools=tools, messages=[HumanMessage("hi")]), lambda r: sent.append([t["name"] for t in r.tools]))
+    assert sent[-1] == ["read_file", "mcp__playwright__browser_navigate", "mcp__searxng__web_url_read",
+                        "mcp__tavily__tavily_search"]
+    opened = [HumanMessage("hi"), AIMessage("", tool_calls=[{"name": "mcp__playwright__browser_navigate",
+                                                              "args": {"url": "https://x.io"}, "id": "1"}])]
+    mw.wrap_model_call(Req(tools=tools, messages=opened), lambda r: sent.append([t["name"] for t in r.tools]))
+    assert "mcp__playwright__browser_click" in sent[-1] and "mcp__tavily__tavily_extract" not in sent[-1]
+
+
+def test_headless_finish_check_nudges_a_question_once():
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from pos import agent
+
+    class Req(SimpleNamespace):
+        def override(self, **kw):
+            return Req(**{**self.__dict__, **kw})
+
+    replies = [AIMessage("Done the parser. Should I also update the tests?"), AIMessage("Updated the tests too. Done.")]
+    calls = []
+
+    def handler(r):
+        calls.append(r.messages)
+        return SimpleNamespace(result=[replies[len(calls) - 1]])
+
+    out = agent.FinishCheckMiddleware().wrap_model_call(Req(messages=[HumanMessage("fix it")]), handler)
+    assert len(calls) == 2 and "No one can answer" in calls[1][-1].content
+    assert out.result[-1].content.endswith("Done.")
+    # A plain final answer, or a rhetorical question that asks nothing of the user, isn't nudged.
+    for text in ("All 12 tests pass.", "Why did it fail? The index was off by one; fixed."):
+        calls.clear()
+        replies[0] = AIMessage(text)
+        agent.FinishCheckMiddleware().wrap_model_call(Req(messages=[]), handler)
+        assert len(calls) == 1
+
+
+def test_headless_runs_get_the_finish_check(monkeypatch):
+    from pos import headless
+
+    seen = {}
+    monkeypatch.setattr(headless.agent_mod, "build_agent", lambda *a, **k: seen.update(k) or (_ for _ in ()).throw(RuntimeError("stop")))
+    headless.run_headless("hi", folder="/tmp", model="lmstudio:x", output_format="json", connectors=False)
+    assert seen["headless"] is True and "non-interactive" in seen["extra_instructions"]
+
+
+def test_local_models_keep_and_send_back_their_reasoning(monkeypatch):
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from pos.local_reasoning import ReasoningChatOpenAI
+
+    m = ReasoningChatOpenAI(model="q", base_url="http://127.0.0.1:1/v1", api_key="x")
+    result = m._create_chat_result({"choices": [{"message": {"role": "assistant", "content": "hi",
+                                                             "reasoning_content": "think A"}, "finish_reason": "stop"}],
+                                    "model": "q"})
+    assert result.generations[0].message.additional_kwargs["reasoning_content"] == "think A"
+    from langchain_core.messages import AIMessageChunk
+
+    chunk = m._convert_chunk_to_generation_chunk(
+        {"choices": [{"delta": {"reasoning_content": "th"}, "index": 0}]}, AIMessageChunk, None)
+    assert chunk.message.additional_kwargs["reasoning_content"] == "th"
+    history = [
+        HumanMessage("old question"),
+        AIMessage("old", additional_kwargs={"reasoning_content": "old thinking"}),
+        HumanMessage("new task"),
+        AIMessage("", additional_kwargs={"reasoning_content": "step 1 thinking"},
+                  tool_calls=[{"name": "ls", "args": {}, "id": "t1"}]),
+        ToolMessage("a.txt", tool_call_id="t1"),
+    ]
+    sent = m._get_request_payload(history)["messages"]
+    assert "reasoning_content" not in sent[1]  # before the last user message: dropped, as Qwen's template does
+    assert sent[3]["reasoning_content"] == "step 1 thinking"
+    monkeypatch.setenv("POS_SEND_REASONING", "0")
+    assert "reasoning_content" not in m._get_request_payload(history)["messages"][3]

@@ -790,6 +790,54 @@ class EmptyReplyMiddleware(AgentMiddleware):
         return await handler(self._nudged(request)) if _is_empty(response) else response
 
 
+# A headless run has no one to answer a question, so a final reply that
+# ends by asking one leaves the task half done ("Should I also update the
+# tests?"). The model gets one nudge to decide and finish.
+HEADLESS_NOTE = (
+    "## No one is watching this run\n\nThis is a non-interactive run: no one will answer questions or approve "
+    "a next step. When something is unclear, make the most reasonable assumption, say what you assumed, and "
+    "carry on. Finish the whole task, check your result, then give a short final answer -- without asking "
+    "questions or offering further work."
+)
+_FINISH_NUDGE = (
+    "No one can answer questions in this run. If any part of the task is still undone, do it now with your "
+    "tools, choosing the most reasonable option and saying which you chose. Then give your final answer "
+    "without asking anything."
+)
+_ASKS_USER = re.compile(
+    r"\b(should i|shall i|would you like|do you want|want me to|could you (confirm|clarify|tell|provide|let)|"
+    r"can you (confirm|clarify|tell|provide)|which (one|option|would you)|let me know (if|whether|which))\b",
+    re.I,
+)
+
+
+def _asks_user(response: Any) -> bool:
+    messages = getattr(response, "result", None) or []
+    last = messages[-1] if messages else None
+    if not isinstance(last, AIMessage) or last.tool_calls:
+        return False
+    text = (last.text if hasattr(last, "text") else str(last.content)).strip()
+    tail = text[-300:]
+    return tail.endswith("?") and bool(_ASKS_USER.search(tail))
+
+
+class FinishCheckMiddleware(AgentMiddleware):
+    """Headless runs: a final reply that asks the user something gets one
+    nudge to decide and finish instead (the nudge is not saved)."""
+
+    def _nudged(self, request: Any, response: Any) -> Any:
+        said = (getattr(response, "result", None) or [])[-1:]
+        return request.override(messages=[*request.messages, *said, HumanMessage(_FINISH_NUDGE)])
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        response = handler(request)
+        return handler(self._nudged(request, response)) if _asks_user(response) else response
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        response = await handler(request)
+        return await handler(self._nudged(request, response)) if _asks_user(response) else response
+
+
 # A tool call whose arguments weren't valid JSON -- most often one cut off
 # at the server's output limit mid-file. LM Studio then fails the whole
 # request ("Unterminated string in JSON at position 2090").
@@ -873,6 +921,54 @@ class FolderMiddleware(AgentMiddleware):
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         return await handler(self._with_folder(request))
+
+
+# The browser's first step. Its other tools (click, type, tabs...) only make
+# sense once a page is open, so they join the model's tool list after this is
+# first called -- as Claude Code loads connector tools when they're needed.
+# A model that never browses doesn't pay for their descriptions on every call.
+BROWSER_ENTRY = "browser_navigate"
+# Tools that duplicate another one present: hidden when that one is there.
+_DUPLICATES = {"tavily_extract": "web_url_read"}
+
+
+def _tool_name(tool: Any) -> str:
+    if isinstance(tool, dict):
+        return str(tool.get("name") or (tool.get("function") or {}).get("name") or "")
+    return str(getattr(tool, "name", ""))
+
+
+def _short(name: str) -> str:
+    return name.split("__", 2)[-1] if name.startswith("mcp__") else name
+
+
+class LeanToolsMiddleware(AgentMiddleware):
+    """Sends fewer tool descriptions: browser tools after the first page is
+    opened, and no tool that duplicates another one present."""
+
+    def _lean(self, request: Any) -> Any:
+        tools = list(getattr(request, "tools", None) or [])
+        names = {_short(_tool_name(t)) for t in tools}
+        browsing = any(
+            _short(call.get("name", "")) == BROWSER_ENTRY
+            for m in request.messages for call in (getattr(m, "tool_calls", None) or [])
+        )
+        kept = []
+        for t in tools:
+            name = _tool_name(t)
+            short = _short(name)
+            if _DUPLICATES.get(short) in names:
+                continue
+            if not browsing and name.startswith("mcp__") and short.startswith("browser_") and short != BROWSER_ENTRY:
+                continue
+            kept.append(t)
+        return request if len(kept) == len(tools) else request.override(tools=kept)
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        return handler(self._lean(request))
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        return await handler(self._lean(request))
 
 
 # Auto mode stops for these shell commands: hard to undo, or reach past the
@@ -1685,6 +1781,7 @@ def build_agent(
     sandbox_level: str | None = None,
     trusted: bool = True,
     extra_instructions: str = "",
+    headless: bool = False,
 ) -> Any:
     """Builds the agent used to answer every chat request.
 
@@ -1919,6 +2016,9 @@ def build_agent(
             )
         )
     # Outside FolderMiddleware, so a retried request still names the folder.
+    middleware.append(LeanToolsMiddleware())
+    if headless:
+        middleware.append(FinishCheckMiddleware())
     middleware.append(EmptyReplyMiddleware())
     middleware.append(ToolJsonRetryMiddleware())
     middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))

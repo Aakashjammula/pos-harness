@@ -509,7 +509,10 @@ def build_model(spec: str, **kwargs: Any) -> Any:
             return lmstudio.chat_model(name, base_url=base_url, api_key=api_key, **kwargs)
         kwargs.pop("use_responses_api", None)
         kwargs.pop("output_version", None)
-        return ChatOpenAI(
+        from pos.local_reasoning import ReasoningChatOpenAI
+
+        # Thinking models keep their reasoning across a tool loop (local_reasoning.py).
+        return ReasoningChatOpenAI(
             model=name,
             base_url=base_url,
             api_key=api_key or "not-needed",

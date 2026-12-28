@@ -250,6 +250,8 @@ def run_headless(
                 permission_mode=permission_mode,
                 thread_id=thread_id,
                 sandbox_level=sandbox_level,
+                headless=True,
+                extra_instructions=agent_mod.HEADLESS_NOTE,
             )
         except Exception as exc:  # noqa: BLE001 -- config/model build failure
             return _error_result(
