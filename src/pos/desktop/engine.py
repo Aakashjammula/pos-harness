@@ -244,7 +244,8 @@ class Desktop:
 
     def snapshot(self, app: str, find: str = "") -> str:
         blocks = []
-        for found in self._find(app)[:3]:
+        copies, alike = self._tell_apart(self._find(app))
+        for found in copies[:3]:
             lines, left_out, complete = self._listing(found, find)
             if not lines:
                 continue
@@ -255,7 +256,26 @@ class Desktop:
             if len(lines) == 1:
                 lines.append("(Nothing matches.)" if find else "(This window shows no controls to assistive tools.)")
             blocks.append("\n".join(lines))
+        if blocks and alike:
+            blocks.append(f"({alike} more window{'s' if alike > 1 else ''} with the same title: not listed, and not needed.)")
         return "\n\n".join(blocks) or f"{app} has no window open that can be read."
+
+    def _tell_apart(self, apps: list[App]) -> tuple[list[App], int]:
+        """Of copies of an app whose windows are called the same, the one in use; and how many others there are.
+
+        Listed together they look like one app, and a model presses "1" in one and "2" in another.
+        """
+        if len(apps) < 2:
+            return apps, 0
+        shown = {owner.pid for _, owner, _ in self._shown.values()}
+        groups: dict[tuple[str, tuple[str, ...]], list[tuple[bool, bool, int, App]]] = {}
+        for app in apps:
+            if windows := [w for w in self.bus.windows(app) if not self._is_pos(w)]:
+                titles = tuple(sorted(w.name for w in windows))
+                active = any("active" in w.states for w in windows)
+                groups.setdefault((_words(app.name), titles), []).append((active, app.pid in shown, app.pid, app))
+        best = [max(group, key=lambda c: c[:3])[3] for group in groups.values()]
+        return best, sum(len(group) - 1 for group in groups.values())
 
     def name_at(self, pid: int, x: float, y: float) -> str:
         """What the control at a place inside an app's active window is called; "" when the app doesn't say."""

@@ -473,3 +473,40 @@ def test_nothing_is_typed_unless_the_field_has_the_keyboard():
     d.typist = None
     with pytest.raises(DesktopError, match="can't be typed into"):
         d.type("Chromium", "Your name", ref, "new")
+
+
+# -- several copies of one app --------------------------------------------------------
+
+
+def _copies(*titles, front=None):
+    apps = [(App(f":{i}", "KCalc", i, "kcalc"),
+             [node("frame", t, states=("active",) if i == front else (), children=[node("button", "One", bus=f":{i}")])])
+            for i, t in enumerate(titles, 1)]
+    return Desktop(FakeBus(*apps), sleep=lambda _s: None)
+
+
+def _shown_pids(d):
+    return {owner.pid for _, owner, _ in d._shown.values()}
+
+
+def test_of_windows_that_look_the_same_only_the_front_one_is_listed():
+    # A model can't tell them apart, and pressed "1" in one and "2" in another.
+    d = _copies("KCalc", "KCalc", "KCalc", front=2)
+    out = d.snapshot("KCalc")
+    assert _shown_pids(d) == {2} and out.count("Window:") == 1
+    assert "2 more windows" in out
+
+
+def test_with_none_in_front_it_stays_with_the_copy_shown_before():
+    d = _copies("KCalc", "KCalc", front=1)
+    d.snapshot("KCalc")
+    for _, (window,) in d.bus._apps:
+        window.states -= {"active"}
+    d.snapshot("KCalc")
+    assert _shown_pids(d) == {1}
+
+
+def test_copies_with_different_titles_are_all_listed():
+    d = _copies("a.txt", "b.txt", front=1)
+    out = d.snapshot("KCalc")
+    assert _shown_pids(d) == {1, 2} and "more window" not in out
