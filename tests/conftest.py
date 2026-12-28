@@ -11,6 +11,19 @@ for _key in ("AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT", "OPENAI_API_KEY", 
     os.environ[_key] = ""
 os.environ["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:9/v1"
 os.environ["POS_MODEL"] = "lmstudio:test-model"
+# Nor on the developer's Claude Code / pos settings files (settings_files.py):
+# an empty folder stands in for ~/.claude and ~/.config/pos.
+import tempfile as _tempfile
+
+_SETTINGS_HOME = _tempfile.mkdtemp(prefix="pos-test-settings-")
+os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(_SETTINGS_HOME, "claude")
+os.environ["POS_SETTINGS_FILE"] = os.path.join(_SETTINGS_HOME, "pos-settings.json")
+# The shell sandbox is off by default (as in Claude Code); most tests
+# exercise it, so the suite runs with it on. Tests of the default pass their
+# own environment (config.sandbox_level) or patch config.SANDBOX_FROM_ENV.
+os.environ["POS_SANDBOX"] = "on"
+for _key in ("POS_SHELL_NETWORK", "POS_REQUIRE_SANDBOX", "POS_SANDBOX_DOMAINS", "POS_SANDBOX_PORTS", "POS_SANDBOX_WRITE"):
+    os.environ.pop(_key, None)
 
 
 @pytest.fixture(autouse=True)
