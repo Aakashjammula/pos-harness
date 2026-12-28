@@ -244,7 +244,7 @@ def test_headless_finish_check_nudges_a_question_once():
         return SimpleNamespace(result=[replies[len(calls) - 1]])
 
     out = agent.FinishCheckMiddleware().wrap_model_call(Req(messages=[HumanMessage("fix it")]), handler)
-    assert len(calls) == 2 and "No one can answer" in calls[1][-1].content
+    assert len(calls) == 2 and "No one will reply" in calls[1][-1].content
     assert out.result[-1].content.endswith("Done.")
     # A plain final answer, or a rhetorical question that asks nothing of the user, isn't nudged.
     for text in ("All 12 tests pass.", "Why did it fail? The index was off by one; fixed."):
@@ -291,3 +291,18 @@ def test_local_models_keep_and_send_back_their_reasoning(monkeypatch):
     assert sent[3]["reasoning_content"] == "step 1 thinking"
     monkeypatch.setenv("POS_SEND_REASONING", "0")
     assert "reasoning_content" not in m._get_request_payload(history)["messages"][3]
+
+
+def test_finish_check_catches_a_reply_that_only_announces_the_work():
+    from langchain_core.messages import AIMessage
+
+    from pos.agent import _asks_user
+
+    class R:
+        def __init__(self, text):
+            self.result = [AIMessage(text)]
+
+    assert _asks_user(R("I've read both files.\n\nHere's how I'll apply the policy to each item:\n1. Alcohol -> $0"))
+    assert _asks_user(R("Next, I'll compute the totals per employee."))
+    assert not _asks_user(R("Here's how I'll explain it: I wrote review.json and all tests pass."))
+    assert not _asks_user(R("Wrote `answer.json`: 17 transactions over $100."))
