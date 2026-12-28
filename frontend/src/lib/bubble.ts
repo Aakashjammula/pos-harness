@@ -1,4 +1,5 @@
 import { API_URL } from "./config";
+import type { PermissionMode } from "./modes";
 
 export interface BubbleState {
   running: boolean;
@@ -20,6 +21,6 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Pr
 }
 
 export const fetchBubble = () => call<BubbleState>("GET", "");
-export const startBubble = (model: string | null, permissionMode: string) =>
+export const startBubble = (model: string | null, permissionMode: PermissionMode) =>
   call<{ running: boolean }>("POST", "/start", { model, permission_mode: permissionMode });
 export const stopBubble = () => call<{ stopped: boolean }>("POST", "/stop");

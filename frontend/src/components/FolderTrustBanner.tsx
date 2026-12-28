@@ -14,7 +14,7 @@ export function FolderTrustBanner({ folder, risks, busy, onTrust, onStayRestrict
         <div className="min-w-0 flex-1">
           <div className="font-medium text-text">Do you trust the files in {name}?</div>
           <p className="m-0 mt-1 text-[12px] leading-relaxed text-text-muted">
-            Untrusted folders run in restricted mode (<strong>Manual</strong> approval, <strong>Offline</strong> sandbox, and repo <code className="font-mono">AGENTS.md</code> ignored).
+            Untrusted folders run in restricted mode (<strong>Manual</strong> approval, <strong>sandbox on</strong>, and repo <code className="font-mono">AGENTS.md</code> ignored).
           </p>
           {risks.length > 0 && (
             <p className="m-0 mt-1 text-[11.5px] text-amber-400">
