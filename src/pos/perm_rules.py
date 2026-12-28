@@ -530,7 +530,15 @@ def path_matches(pattern: str, rel: str, folder: str | None) -> bool:
         pattern = pattern[1:]
     elif "/" not in pattern.rstrip("/"):
         pattern = "**/" + pattern
-    return bool(_glob_regex(pattern.rstrip("/") or "**").fullmatch(norm_rel))
+    candidates = [norm_rel]
+    if is_abs_host and folder:  # a real path inside the folder, also through a symlink
+        host = os.path.normpath(os.path.expanduser(raw))
+        for path in dict.fromkeys((host, os.path.realpath(host))):
+            for base in dict.fromkeys((os.path.normpath(folder), os.path.realpath(folder))):
+                if path.startswith(base + os.sep):
+                    candidates.append(os.path.relpath(path, base).replace(os.sep, "/"))
+    regex = _glob_regex(pattern.rstrip("/") or "**")
+    return any(regex.fullmatch(c) for c in candidates)
 
 
 def _tool_covers(rule_tool: str, tool_name: str, action: str) -> bool:

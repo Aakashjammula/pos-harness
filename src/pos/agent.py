@@ -12,9 +12,11 @@ import asyncio
 import base64
 import copy
 import hashlib
+import glob
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
 import threading
@@ -1181,7 +1183,17 @@ _LOCAL_WORK = frozenset({
 # auto_mode.SYSTEM_PROMPT explicitly flags for the classifier.
 _CLASSIFY_COMMAND = re.compile(
     r"\bpython[\d.]*\b[^;&|\n]*\s-\w*c\b"
-    r"|\bnode\b[^;&|\n]*\s(-[ep]\b|--(eval|print)\b)"
+    r"|\bnode\b[^;&|\n]*\s(-\w*[ep]\b|--(eval|print)\b)"
+    r"|\bbun\b[^;&|\n]*\s(-\w*[ep]\b|--(eval|print)\b)|\bdeno\s+eval\b"
+    # code fed on stdin: python3 <<< "...", python3 - <<EOF, node < x.js
+    r"|\b(python[\d.]*|node|bun|deno)\b[^;&|\n]*<"
+    r"|\b[gmn]?awk\b[^\n]*(\bsystem\s*\(|\|\s*\"|\bgetline\b)"
+    # sed's e command / e flag run a shell; w writes anywhere
+    r"|\bsed\b[^|\n]*(s(?P<sd>[^\w\s\\])[^\n]*?(?P=sd)[^\n]*?(?P=sd)[a-zA-Z0-9]*[ewW]"
+    r"|(^|[\s;'\"{}])[0-9$,]*[eWw](\s|$|'|\"))"
+    r"|\bsqlite3\b[^\n]*(\.(shell|system|output|once|import)\b|\battach\b|load_extension)"
+    r"|\bfind\b[^;&|\n]*\s-(exec|execdir|ok|okdir|fprint\w*|fls|delete)\b"
+    r"|\bgit\s+-"  # git -c / -C / --exec-path / --no-pager ... before the subcommand
     r"|\b(bash|sh|zsh)\b"
     r"|\bgit\s+(stash\s+(drop|clear)\b|remote\s+(set-url|add|remove|rm|rename)\b|branch\s+-D\b|filter-branch\b)"
     r"|(?:^|\s)--(no-verify|insecure|force-with-lease)\b"
@@ -1211,7 +1223,10 @@ def _first_words(command: str) -> list[str]:
         words = c.split()
         while words and re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]):
             words = words[1:]
-        out.append(os.path.basename(words[0]) if words else "")
+        first = words[0] if words else ""
+        if "/" in first and os.path.dirname(first) in ("/bin", "/usr/bin", "/usr/local/bin"):
+            first = os.path.basename(first)  # /tmp/evil/touch is not touch
+        out.append(first)
     return out
 
 
@@ -1223,28 +1238,48 @@ def _in_folder_paths(command: str, root: str | None, *, trusted: bool = True) ->
         words = shlex.split(re.sub(r"(\d*>>?|<)\s*", " ", command))
     except ValueError:
         return False
-    if "$" in command or "`" in command:
-        return False  # $HOME, ${X}, $(...): where it points isn't known until the shell runs it
+    if cmd_checks.has_expansion(command):
+        return False  # $HOME, ${X}, $(...), {a,b}, ~-: where it points isn't known until the shell runs it
     dirs = [Path(d) for d in _working_dirs(root, trusted=trusted)]
+    values: list[str] = []
     for w in words[1:]:
-        value = w.split("=", 1)[1] if w.startswith("-") and "=" in w else w
-        if w.startswith("-") and not w.startswith("--") and len(w) > 2 and w[2] in "/~.":
-            value = w[2:]  # an attached short option: cp -t/somewhere
-        if not value.startswith("-") and not value.startswith(("/", "~")) and dirs and \
+        for value in cmd_checks.path_values(w):
+            values.append(value)
+            if root and any(ch in value for ch in "*?["):
+                values += [os.path.relpath(m, root) for m in glob.glob(os.path.join(root, os.path.expanduser(value)))[:500]]
+    for value in values:
+        if root and _names_protected(value, root):
+            return False  # .git, .claude, .bashrc...: always asks, as a file-tool write does
+        if not value.startswith(("/", "~")) and dirs and \
                 not cmd_checks._inside(value, dirs, Path(root) if root else None):
             return False  # a relative path that leaves the folder, e.g. through a symlink
         has_traversal = value == ".." or value.startswith("../") or "/../" in value or value.endswith("/..")
         if (value.startswith(("/", "~")) or has_traversal) and not cmd_checks._inside(value, dirs, None):
-            if not has_traversal and (value in ("/dev/null",) or value.startswith(("/tmp/", "/dev/std"))):
-                continue
+            if not has_traversal and (value in ("/dev/null",) or value.startswith("/dev/std")
+                                      or (value.startswith("/tmp/") and os.path.realpath(value).startswith("/tmp/"))):
+                continue  # /tmp, unless a link there leads elsewhere
             return False
     return True
+
+
+def _names_protected(value: str, root: str) -> bool:
+    """A shell argument names a protected path in the folder (a relative path, or an absolute one inside)."""
+    raw = os.path.expanduser(value)
+    if os.path.isabs(raw):
+        real, base = os.path.realpath(raw), os.path.realpath(root)
+        if real != base and not real.startswith(base + os.sep):
+            return is_autorun_path(raw)  # outside: the name alone (~/.bashrc)
+        raw = os.path.relpath(real, base)
+    return is_autorun_path(raw, root)
 
 
 def _protected_write(tool: str, args: dict, root: str | None) -> bool:
     if tool not in (*WATCHED_WRITES, "delete"):
         return False
     path = str(args.get("file_path") or args.get("path") or "")
+    slashed = path.replace("\\", "/")
+    if slashed.startswith(_SCRATCH) and posixpath.normpath(slashed).startswith(_SCRATCH):
+        return False  # the chat's own scratch route (only an absolute /.pos/ path is routed there)
     return is_autorun_path(path, root)
 
 
@@ -1336,7 +1371,9 @@ def _auto_decision(tool: str, args: dict, command: str, root: str | None,
     if tool == "delete":
         path = str(args.get("file_path") or args.get("path") or "")
         # A file comes back with Undo; a whole folder goes to the classifier.
-        if root and path.strip("/ ") not in ("", ".") and not (Path(root) / path.lstrip("/")).is_dir():
+        target = (Path(root) / path.lstrip("/")).resolve() if root else None
+        if (root and path.strip("/ ") not in ("", ".") and target is not None
+                and target.is_relative_to(Path(root).resolve()) and not target.is_dir()):
             return "allow", ""
         return "classify", "folder delete"
     if command:

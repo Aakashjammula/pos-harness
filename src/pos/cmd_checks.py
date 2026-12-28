@@ -13,6 +13,7 @@ the end, it is not read-only, and the caller asks.
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 import shlex
@@ -27,21 +28,23 @@ _READERS = frozenset({
     "ls", "find", "cat", "echo", "printf", "pwd", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "diff", "stat",
     "du", "df", "cd", "tree", "basename", "dirname", "realpath", "readlink", "nl", "cut", "uniq", "tr",
     "true", "false", "test", "[", "type", "date", "whoami", "id", "uname", "hostname", "cmp", "comm",
-    "md5sum", "sha1sum", "sha256sum", "file", "which", "ps", "sort", "jq", "column", "fold", "less", "more",
+    "md5sum", "sha1sum", "sha256sum", "file", "which", "ps", "sort", "jq", "column", "fold",
     "rev", "tac", "seq", "sleep", "expr", "pgrep", "lsof", "free", "uptime", "nproc", "getconf", "locale",
 })
 # Read-only git subcommands.
 _GIT_READERS = frozenset({
     "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "blame", "describe", "shortlog",
     "grep", "cat-file", "rev-list", "merge-base", "name-rev", "show-ref", "for-each-ref", "whatchanged",
-    "count-objects", "check-ignore", "var", "help", "version",
+    "count-objects", "check-ignore", "var", "version",
 })
 # Options that make an otherwise read-only program write, run or open things.
 _WRITING_OPTIONS = {
     "find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
              "-files0-from"),
-    "sort": ("-o", "--output", "--compress-program"),
-    "file": ("-m", "--magic-file", "-f", "--files-from"),
+    "sort": ("-o", "--output", "--compress-program", "--files0-from"),
+    "file": ("-m", "--magic-file", "-f", "--files-from", "-C", "--compile"),
+    "wc": ("--files0-from",),
+    "du": ("--files0-from", "-X", "--exclude-from"),
     "which": ("-i", "--read-alias", "--read-functions"),
     "rg": ("--pre",),
     "tree": ("-o",),
@@ -49,6 +52,51 @@ _WRITING_OPTIONS = {
 # Programs where an unquoted glob could expand into an option such as -delete.
 _GLOB_SENSITIVE = frozenset({"find", "sort", "sed", "git", "rg"})
 _SPECIAL_VARS = re.compile(r"(^|[\s;&|(])(export\s+|unset\s+|for\s+)?(PATH|IFS|LD_PRELOAD|LD_LIBRARY_PATH|PS4|BASH_ENV|ENV)\b(=|\s|;|$)")
+
+
+def has_expansion(command: str) -> bool:
+    """The shell would substitute something before running `command`: a variable or `$(...)`/backticks
+    (unquoted or in double quotes), a brace list `{a,b}`/`{1..3}`, or `~-`/`~+`/`~user`. What a path
+    then names isn't known until the shell runs it."""
+    out: list[str] = []
+    quote = ""
+    escaped = False
+    for i, ch in enumerate(command):
+        if escaped:
+            escaped = False
+            out.append("x")
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+            out.append("x")
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = ""
+            elif ch == "`" or (ch == "$" and re.match(r"[\w{(@*#?!$]", command[i + 1:i + 2])):
+                return True
+            out.append("x")
+            continue
+        if ch in "'\"":
+            quote = ch
+            continue
+        out.append(ch)
+    text = "".join(out)
+    return bool(re.search(r"`|\$[\w{(@*#?!$]|\{[^}\s]*(,|\.\.)[^}\s]*\}|(^|[\s=:])~[^/\s;&|)]", text))
+
+
+def path_values(arg: str) -> list[str]:
+    """What an argument could name as a path: itself, the value of `--opt=value`, or a path attached
+    to a short option (`-f/etc/x`, `-ft/etc`)."""
+    if arg.startswith("--"):
+        return [arg.split("=", 1)[1]] if "=" in arg else []
+    if arg.startswith("-") and len(arg) > 1:
+        m = re.search(r"[/~]|\.\.", arg[2:])
+        return [arg[2 + m.start():]] if m else []
+    return [arg]
 
 
 def _unquoted_glob(command: str) -> bool:
@@ -97,9 +145,9 @@ def _names_option(arg: str, opt: str) -> bool:
     if arg == opt or arg.startswith(opt + "="):
         return True
     if len(opt) == 2 and opt[0] == "-" and opt[1] != "-":
-        return arg.startswith(opt) and not arg.startswith("--")
+        return arg.startswith("-") and not arg.startswith("--") and opt[1] in arg[1:]  # also bundled: -ro
     name = arg.split("=", 1)[0]
-    return opt.startswith("--") and name.startswith("--") and len(name) >= 5 and opt.startswith(name)
+    return opt.startswith("--") and name.startswith("--") and len(name) >= 3 and opt.startswith(name)
 
 
 def _git_read_only(words: list[str]) -> bool:
@@ -111,8 +159,9 @@ def _git_read_only(words: list[str]) -> bool:
     if i >= len(words):
         return False
     sub, rest = words[i], words[i + 1:]
-    if any(a.startswith(("--output", "--ext-diff", "--textconv", "-o", "-O"))
-           or any(_names_option(a, o) for o in ("--open-files-in-pager", "--output", "--ext-diff", "--textconv"))
+    if any(a.startswith(("--output", "--ext-diff", "--textconv"))
+           or any(_names_option(a, o) for o in ("-o", "-O", "--open-files-in-pager", "--output", "--ext-diff",
+                                                "--textconv"))
            for a in rest):
         return False  # -O/--open-files-in-pager runs a program on the matches
     if sub in _GIT_READERS:
@@ -157,16 +206,22 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
         bsd = [a for a in args if not a.startswith("-")]
         if any("e" in a for a in bsd) or (bsd and any(a == "-e" for a in args)):
             return False  # BSD `e` prints every process's environment
-    if prog in ("less", "more") and not args:
-        return False
+    if prog == "uniq" and len([a for a in args if not a.startswith("-") or a == "-"]) > 1:
+        return False  # uniq IN OUT writes OUT
     # Paths outside the working folders ask (most programs; echo prints, sleep waits).
-    if prog not in ("echo", "printf", "seq", "sleep", "expr", "true", "false", "date", "test", "["):
+    if prog not in ("echo", "printf", "seq", "sleep", "expr", "true", "false"):
+        if has_expansion(command):
+            return False
+        glob_args = _unquoted_glob(command)
         for a in args:
-            if a.startswith("-") and "=" not in a:
-                continue
-            value = a.split("=", 1)[1] if a.startswith("-") else a
-            if value and not _inside(value, dirs, cwd):
-                return False  # outside, or a symlink inside the folder that points outside
+            for value in path_values(a):
+                if value and not _inside(value, dirs, cwd):
+                    return False  # outside, or a symlink inside the folder that points outside
+                if glob_args and any(ch in value for ch in "*?["):
+                    base = str(cwd or (dirs[0] if dirs else "."))
+                    for match in glob.glob(os.path.join(base, os.path.expanduser(value)))[:500]:
+                        if not _inside(match, dirs, cwd):
+                            return False  # the glob reaches outside, e.g. through a symlink
     return True
 
 
@@ -189,18 +244,27 @@ def is_read_only(line: str, dirs: list[str | Path] | None = None, cwd: str | Pat
         except (ValueError, IndexError):
             return False
         if first == "cd":
-            target = command.strip()[2:].strip() or "~"
+            try:
+                cd_words = shlex.split(command)
+            except ValueError:
+                return False
+            if len(cd_words) > 2 or has_expansion(command) or (len(cd_words) == 2 and cd_words[1].startswith("-")):
+                return False  # cd -, cd -P, cd a b: where it ends up isn't plain
+            target = cd_words[1] if len(cd_words) == 2 else "~"
             if not _inside(target, folders, here):
                 return False
             if os.path.normpath(target) not in (".", ""):
                 has_cd = True
+            raw = os.path.expanduser(target)
+            here = Path(os.path.realpath(raw if os.path.isabs(raw) else (here or Path(".")) / raw))
+            continue
         has_git = has_git or first == "git"
         if not _command_read_only(command, folders, here):
             return False
     return not (has_cd and has_git)  # git in another folder runs that folder's hooks
 
 
-_RM = re.compile(r"(?:^|[\s;&|(`{])(?:sudo\s+)?(?:/(?:usr/)?bin/)?\\*(rm|rmdir)\s+([^;&|\n`)]*)")
+_RM = re.compile(r"(?:^|[\s;&|(`{])(?:sudo\s+)?(?:[^\s;&|(`{]*/)?\\*(rm|rmdir)\s+([^;&|\n`)]*)")
 
 
 def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str | None = None) -> str:
@@ -217,7 +281,9 @@ def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str 
                 break
             p = up
     unquoted = line.replace('"', "").replace("'", "")  # "rm" -rf / and r''m -rf / are rm too
-    for m in [*_RM.finditer(line), *(_RM.finditer(unquoted) if unquoted != line else ())]:
+    plain = unquoted.replace("\\", "")  # and so is r\m
+    variants = dict.fromkeys((line, unquoted, plain))
+    for m in [m for v in variants for m in _RM.finditer(v)]:
         try:
             targets = [t for t in shlex.split(m.group(2), posix=True) if not t.startswith("-")]
         except ValueError:
@@ -235,14 +301,15 @@ def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str 
             if expanded == "~" or expanded.startswith("~/"):
                 expanded = home_dir + expanded[1:]
             stripped = re.sub(r"\$\([^)]*\)$", "", expanded)
-            glob_parent = stripped[:-2] if stripped.endswith("/*") else None
+            g = re.fullmatch(r"(.*?)(/\*+)+", stripped)  # dir/*, dir/**, /*
+            glob_parent = (g.group(1) or "/") if g else None
             target = os.path.normpath(glob_parent if glob_parent is not None else stripped) if stripped else ""
             if not target:
                 continue
             if not os.path.isabs(target):
-                if folders and glob_parent is not None and target in (".", ""):
-                    return raw
-                continue
+                if not folders:
+                    continue
+                target = os.path.normpath(os.path.join(folders[0], target))  # rm -rf . / .. / ./*
             if target == "/" or os.path.dirname(target) == "/" or target == home_dir or target in parents:
                 return raw
     return ""

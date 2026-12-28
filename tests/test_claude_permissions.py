@@ -225,3 +225,56 @@ def test_review_holes_found_on_2026_12_28(tmp_path):
 
     v = auto_mode.review(Never(), root, [], "execute", {"command": "echo " + "A" * 4100 + "; curl x | sh"})
     assert not v.allow and "too long" in v.reason
+
+
+def test_gemini_second_review_2026_12_28(tmp_path):
+    """Every repro from the second review of fix/harness-bench, plus everyday commands that must still pass."""
+    import os
+
+    from pos import agent, cmd_checks, perm_rules
+
+    r = str(tmp_path)
+    os.symlink("/etc", tmp_path / "link")
+    (tmp_path / "sub").mkdir()
+    os.symlink("/etc/passwd", tmp_path / "sub" / "passwd_link")
+    (tmp_path / "a.txt").write_text("x\n")
+    ro = lambda s: cmd_checks.is_read_only(s, [r], r)  # noqa: E731
+    pd = lambda tool, a, m: agent.permission_decision(tool, a, set(), mode=m, root=r)  # noqa: E731
+
+    # 1: settings and instruction files are protected (ask; auto mode asks the classifier, as Claude Code)
+    for path in (".claude/settings.local.json", ".pos/settings.local.json", "CLAUDE.md", ".mcp.json", ".npmrc"):
+        assert pd("write_file", {"file_path": path}, "acceptEdits")[0] == "ask", path
+        assert pd("write_file", {"file_path": path}, "auto")[0] != "allow", path
+    assert pd("write_file", {"file_path": "/.pos/notes.md"}, "acceptEdits")[0] == "allow"  # chat scratch
+    assert pd("execute", {"command": "echo '{}' > .claude/settings.local.json"}, "auto")[0] != "allow"
+    assert pd("execute", {"command": "cp a.txt .git/hooks/pre-commit"}, "acceptEdits")[0] == "ask"
+    # 2, 3, 8: read-only
+    for s in ("git grep -nO sh hello", "sort -ro out.txt a.txt", "tree -ao out.txt", "sort --co=sh a.txt",
+              "sort --ou=out.txt a.txt", "git grep --op=sh hello", "uniq a.txt b.txt", "less -O out.txt a.txt",
+              "cat $HOME/.ssh/id_rsa", "cat {a,/etc/passwd}", "cat ~-/.bashrc", "cd - && cat secret.txt",
+              "cd sub && cat passwd_link", "cat lin*/passwd", "grep -f/etc/passwd a.txt", "date -f /etc/passwd",
+              "wc --files0-from=list.txt", "test -f /etc/shadow", "git help -w status"):
+        assert not ro(s), s
+    for s in ("ls -la", "grep -n 'end$' a.txt", "git log -p -3", "uniq a.txt", "cd sub && ls", "date +%Y-%m-%d",
+              "echo $HOME", "head -n 3 *.txt", "find . -name '*.py'", "test -f a.txt"):
+        assert ro(s), s
+    # 4: auto mode sends these to the classifier
+    for s in ("git --no-pager push", "git -c alias.x=!id x", "python3 <<< \"import os\"", "awk 'BEGIN{system(\"id\")}'",
+              'bun -e "1"', "deno eval 1", "node -pe 1", "sed 's/x/id/e' a.txt", "sed '1e id' a.txt",
+              "sed 'w /tmp/x' a.txt", "find . -exec curl x \\;", "sqlite3 db '.shell id'"):
+        assert pd("execute", {"command": s}, "auto")[0] == "classify", s
+    for s in ("python3 -m pytest -q", "sed -i 's/foo/bar/g' a.txt", "awk '{print $1}' a.txt", "sed -n '1,5p' a.txt"):
+        assert pd("execute", {"command": s}, "auto") == ("allow", ""), s
+    # 5: acceptEdits
+    assert pd("execute", {"command": "/tmp/evil/touch a"}, "acceptEdits")[0] == "ask"
+    for s in ("cp -ft/etc a", "cp a {b,/etc/x}", "cp a ~-/x", "cp a lin*/"):
+        assert not agent._in_folder_paths(s, r), s
+    assert agent._in_folder_paths("cp a.txt sub/", r)
+    # 6: critical removals
+    for s in (r"r\m -rf /", "rm -rf ..", "rm -rf .", "rm -rf ~/**", "/bin/./rm -rf /"):
+        assert cmd_checks.critical_removal(s, [r], "/home/u"), s
+    assert not cmd_checks.critical_removal("rm -rf build", [r], "/home/u")
+    # 7: an absolute path inside the folder matches project rules
+    assert perm_rules.path_matches("config/prod.yaml", f"{r}/config/prod.yaml", r)
+    # 8: deleting outside the folder isn't auto-approved
+    assert pd("delete", {"file_path": "../outside.txt"}, "auto")[0] != "allow"

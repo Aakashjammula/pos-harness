@@ -106,9 +106,20 @@ def is_secret_path(path: str) -> bool:
 # direnv, editor tasks and settings, git hook managers -- and AGENTS.md,
 # which every future chat in the folder reads as standing context.
 # Writing one is allowed, but always asks first (agent._must_ask).
-_AUTORUN_DIRS = frozenset({".git", ".idea", ".husky"})
-_AUTORUN_NAMES = frozenset({".envrc", "agents.md"})
-_AUTORUN_TAILS = ((".vscode", "tasks.json"), (".vscode", "settings.json"), (".vscode", "launch.json"))
+# The lists follow Claude Code's protected paths (permission-modes#protected-paths),
+# plus .pos (POS's own settings, hooks and commands) and the instruction files.
+_AUTORUN_DIRS = frozenset({".git", ".idea", ".husky", ".vscode", ".claude", ".pos", ".cargo", ".devcontainer",
+                           ".yarn", ".mvn"})
+_AUTORUN_NAMES = frozenset({
+    ".envrc", "agents.md", "claude.md", ".gitconfig", ".gitmodules",
+    ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".bash_logout", ".zshrc", ".zprofile", ".zshenv",
+    ".zlogin", ".zlogout", ".profile", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnp.cjs", ".pnp.loader.mjs",
+    ".pnpmfile.cjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion", ".bazeliskrc",
+    ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml",
+    "gradle-wrapper.properties", "maven-wrapper.properties", ".devcontainer.json", ".ripgreprc",
+    "pyrightconfig.json", ".mcp.json", ".claude.json",
+})
+_AUTORUN_TAILS = ((".config", "git"),)
 
 
 def _is_autorun_parts(parts: list[str]) -> bool:
@@ -117,7 +128,7 @@ def _is_autorun_parts(parts: list[str]) -> bool:
         return False
     if any(p in _AUTORUN_DIRS for p in lowered) or lowered[-1] in _AUTORUN_NAMES:
         return True
-    return any(tuple(lowered[-len(t):]) == t for t in _AUTORUN_TAILS if len(lowered) >= len(t))
+    return any(tuple(lowered[i:i + len(t)]) == t for t in _AUTORUN_TAILS for i in range(len(lowered) - len(t) + 1))
 
 
 def is_autorun_path(path: str, root: str | None = None) -> bool:
