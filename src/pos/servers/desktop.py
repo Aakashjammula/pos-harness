@@ -37,6 +37,7 @@ from pos.desktop.engine import Desktop
 from pos.desktop.hands import GAME_HELP, Hands, find_app
 from pos.desktop import quick
 from pos.desktop.kept import Notes
+from pos.desktop.lock import Locked, ScreenLock
 from pos.desktop.marks import Marks
 
 STOP_ENV = "POS_DESKTOP_STOP"
@@ -48,8 +49,9 @@ MAX_NUMBERS, NUMBERS_SECONDS = 60, 30
 class Session:
     """The connection to the desktop: opened on the first call, one call at a time."""
 
-    def __init__(self, stop_file: Path | None, blocked: set[tuple[str, int]]) -> None:
+    def __init__(self, stop_file: Path | None, blocked: set[tuple[str, int]], locked: Callable[[], bool] | None = None) -> None:
         self.stop_file = stop_file
+        self.locked = locked or ScreenLock()
         # Left behind while pos has accessibility switched on, so a crash
         # doesn't leave it on for good: the next run knows to put it back.
         self.marker = stop_file.with_name("switched-on") if stop_file else None
@@ -105,19 +107,31 @@ class Session:
             self._desktop = Desktop(bus, self.blocked)
         return self._desktop
 
-    def run(self, work: Callable[[Desktop], Any]) -> Any:
+    def prepare(self) -> None:
+        """Connects, on a locked screen too: it touches no app."""
+        self.run(None)
+
+    def run(self, work: Callable[[Desktop], Any] | None) -> Any:
         # Read before the lock: a Stop pressed while waiting for it counts.
         started = self._stop_time()
 
-        def check() -> None:
+        def stopped() -> None:
             if self._stop_time() != started:
                 raise Stopped
 
+        def check() -> None:
+            stopped()
+            if self.locked():
+                raise Locked
+
         with self._lock:
             try:
-                check()
+                stopped()
                 desktop = self._open()
                 desktop.bus.check = check
+                if work is None:
+                    return None
+                check()
                 return work(desktop)
             except DesktopError as e:
                 return f"Error: {e}" if not isinstance(e, Stopped) else str(e)
@@ -322,7 +336,7 @@ def main() -> None:
     path = os.environ.get(STOP_ENV, "").strip()
     session = Session(Path(path) if path else None, _blocked_origins())
     # Now, not at the first call: a browser looks only once, when it opens, whether anything wants to read it.
-    threading.Thread(target=session.run, args=(lambda _d: None,), daemon=True).start()
+    threading.Thread(target=session.prepare, daemon=True).start()
     try:
         desktop_server(session).run("stdio")
     finally:

@@ -585,3 +585,28 @@ def test_routines_are_kept_run_and_forgotten(tmp_path):
 @pytest.mark.parametrize("words", ["write a note for Sam", "what are routines for?", "save it", "note that down"])
 def test_other_words_are_not_about_notes_or_routines(tmp_path, words):
     assert Kept(tmp_path).answer(words) is None and Kept(tmp_path).routine(words) is None
+
+
+# -- a locked screen ---------------------------------------------------------------
+
+
+def _locked_session(monkeypatch, locked):
+    session = Session(None, set(), locked=locked)
+    h, screen, _ = make()
+    desktop = SimpleNamespace(bus=h.desktop.bus)
+    monkeypatch.setattr(session, "_open", lambda: desktop)
+    return session, h, screen
+
+
+def test_nothing_is_done_or_seen_on_a_locked_screen(monkeypatch):
+    session, h, screen = _locked_session(monkeypatch, lambda: True)
+    for work in (lambda _d: h.do("chromium", "type hello"), lambda _d: h.look(), lambda _d: h.quick("press Down")):
+        assert "locked" in session.run(work)
+    assert screen.did == []
+    session.prepare()  # connecting is fine: it touches no app
+
+
+def test_a_screen_that_locks_halfway_stops_the_typing(monkeypatch):
+    session, h, screen = _locked_session(monkeypatch, lambda: len(screen.did) >= 6)
+    assert "locked" in session.run(lambda _d: h.do("chromium", "type hello\npress Enter"))
+    assert len(screen.did) == 6 and screen.did[-1][-1] is False  # three letters, no key left down

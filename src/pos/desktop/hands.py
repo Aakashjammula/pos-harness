@@ -323,6 +323,7 @@ class Hands:
     def look(self, area: str = "", recall: bool = True) -> tuple[bytes, str]:
         """The screen as a JPEG, or a close-up of a part of it, and a line about what is in front."""
         part = _part(area)
+        self.check()
         screen = self._open()
         if self._kwin is not None:
             self._windows()

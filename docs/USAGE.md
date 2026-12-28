@@ -322,6 +322,7 @@ Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work ou
   before it presses Enter in a chat or mail app (it goes by the app's name and window title),
   and before it first uses the mouse and keyboard in a chat (**Always allow** or **Allow in this chat** settles that).
   Payments, credentials and terminals ask in every mode, Full included.
+- **A locked screen** — pos stops when the screen locks, and does nothing until you unlock it.
 - **What it never touches** — password managers, permission dialogs, and pos itself. It doesn't type into password fields
   the app marks as such.
 - **Privacy** — what it reads goes to the model you chat with. With a cloud model, that leaves your computer. A picture

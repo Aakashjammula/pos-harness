@@ -241,7 +241,7 @@ def test_states_are_read_from_both_words():
 def test_stop_ends_a_running_action(tmp_path):
     stop = tmp_path / "stop"
     stop.touch()
-    session = Session(stop, set())
+    session = Session(stop, set(), locked=lambda: False)
     session._desktop = SimpleNamespace(bus=SimpleNamespace(check=None))
     reading, out = threading.Event(), []
 
