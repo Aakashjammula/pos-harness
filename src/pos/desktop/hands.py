@@ -88,7 +88,8 @@ MAX_WATCH = 600  # seconds, all of one call's watches together
 REST = 0.35  # a rule that fired waits this long: what it saw is still there
 GLANCE = 0.25  # how often a watch checks the app is still in front
 FILM, FILM_GAP = 6, 0.25  # small pictures of a watch's last moments, and the seconds between them
-FROZEN = 3.0  # nothing moves for this long: the game is over
+FROZEN = 3.0  # nothing moves in the game's window for this long: the game is over
+TOLD = 60.0  # seconds before the rules that did best are worth showing again
 COLOURS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "black", "brown")
 
 
@@ -287,6 +288,7 @@ class Hands:
         self._hand_off = 0.0
         self.front: Window | None = None  # at the last look
         self._lasted = 0.0  # seconds the last watch had something to watch
+        self._told_at = float("-inf")  # when the model last saw a game's best rules
         self.games = Games(token_file.with_name("games.json") if token_file else None)
         self.film: bytes | None = None  # how the last watch ended, for a model that saw none of it
 
@@ -348,8 +350,10 @@ class Hands:
             where = (f"Close-up of {x1} {y1} {x2} {y2}. Steps still use places on the whole screen: the left edge here is "
                      f"X {x1}, the right {x2}, the top Y {y1}, the bottom {y2}. {where}")
         elif recall and front and (best := self.games.best(front.app, front.title)):
-            where += (f" The rules that did best in this game before lasted {best[1]:.0f} seconds. Start from them, and move the "
-                      f"places if the window is somewhere else now:\n{best[0]}")
+            self._told_at = time.monotonic()
+            where += (f"\nSaved by pos (your own rules from an earlier game here, not from the screen; they lasted {best[1]:.0f} seconds). "
+                      f"Start with these: press what starts the game, then watch with them. Move the places if the window is somewhere "
+                      f"else now:\n{best[0]}")
         if any(hidden):
             where += " A private window is blacked out."
         return out.getvalue(), where
@@ -570,7 +574,9 @@ class Hands:
         finally:
             self._release(screen)
         self._settle(screen, before, patient)
-        picture, where = self.look(recall=False)
+        # A model that starts with a click hasn't seen them; one that watches has its own.
+        recall = not any(s.verb == "watch" for s in todo) and time.monotonic() - self._told_at > TOLD
+        picture, where = self.look(recall=recall)
         self._hide(before, getattr(self._kwin, "stack", []))  # as in the picture it is compared with
         said = f"Did {done} of {len(todo)} steps." if problem else f"Did {done} step{'s' * (done != 1)}."
         if self._fired:
@@ -661,20 +667,27 @@ class Hands:
     def _follow(self, screen: Any, app: str, step: Step, rested: list[float], film: deque[Any]) -> None:
         started = news = time.monotonic()
         seen, glanced, filmed = -1, 0.0, 0.0
+        view = game = None
         while (now := time.monotonic()) < started + step.numbers[0]:
             self.check()
             if now - glanced >= GLANCE:
-                self._receiver(app, None)  # else it would go on watching whatever came in front
+                game = self._receiver(app, None)  # else it would go on watching whatever came in front
                 self._users_mouse(app)
                 glanced = now
             if not screen.screen.wait_news(seen, 0.1):
                 if now - news > FROZEN:
                     break
                 continue
-            news, seen = now, screen.screen.count
-            self._lasted = now - started
+            seen = screen.screen.count
             picture = screen.screen.latest()
             if now - filmed >= FILM_GAP:
+                # News may be a clock in the panel, or the bubble saying what pos does.
+                old, view = view, self._game_view(picture, game)
+                if old is None or any(abs(a - b) > 8 for a, b in zip(old, view, strict=False)) or len(old) != len(view):
+                    news = now
+                    self._lasted = now - started
+                elif now - news > FROZEN:
+                    break
                 shot = picture.copy()
                 self._hide(shot, getattr(self._kwin, "stack", []))
                 film.append(shot)
@@ -689,6 +702,24 @@ class Hands:
                 for one in rule.steps:
                     self._one(screen, app, one)
                 break  # the picture is old now
+
+    def _game_view(self, picture: Any, game: Window | None) -> bytes:
+        """The game's window, small and grey, without pos's bubble: what tells whether a game still moves."""
+        (ox, oy), (sw, sh), (w, h) = self._screen.origin, self._screen.size, picture.size
+
+        def box(x: float, y: float, wide: float, high: float) -> tuple[int, int, int, int]:
+            at = ((x - ox) * w / sw, (y - oy) * h / sh, (x + wide - ox) * w / sw, (y + high - oy) * h / sh)
+            return tuple(min(max(0, round(v)), m) for v, m in zip(at, (w, h, w, h), strict=True))
+
+        picture = picture.copy()
+        if place := self._bubble():
+            picture.paste((0, 0, 0), box(place["x"], place["y"], place["width"], place["height"]))
+        front = next((rect for title, app, rect, _solid in reversed(getattr(self._kwin, "stack", []))
+                      if game and (title, app) == (game.title, game.app)), None)
+        area = box(*front) if front else (0, 0, w, h)
+        if area[2] > area[0] and area[3] > area[1]:
+            picture = picture.crop(area)
+        return picture.convert("L").resize((160, 90), 4).tobytes()
 
     def _pause(self, seconds: float) -> None:
         while seconds > 0:

@@ -63,7 +63,7 @@ DESKTOP_PROMPT = """You use the apps on the user's Linux desktop for them. They 
 - Act at once. Don't explain first, or ask about what you can see or try.
 - Things with a name: desktop_snapshot, then desktop_click and desktop_type. Exact and quick.
 - Games, videos, drawings, or a snapshot that shows little: desktop_screen, then desktop_do. It answers with a new picture, so don't take another.
-- Put steps that belong together in one desktop_do. A game that doesn't wait for you needs rules: send it the steps "help" first.
+- Put steps that belong together in one desktop_do. A game that doesn't wait for you needs rules: send it the steps "help" first. Rules after "Saved by pos" are yours from before: start with them.
 - Too small to read for sure: desktop_screen with an area, before you click.
 - Nothing changed twice: try another way.
 - "Where do I...?": show them with desktop_point; don't do it for them.

@@ -610,3 +610,51 @@ def test_a_screen_that_locks_halfway_stops_the_typing(monkeypatch):
     session, h, screen = _locked_session(monkeypatch, lambda: len(screen.did) >= 6)
     assert "locked" in session.run(lambda _d: h.do("chromium", "type hello\npress Enter"))
     assert len(screen.did) == 6 and screen.did[-1][-1] is False  # three letters, no key left down
+
+
+# -- when a game is over ------------------------------------------------------------
+
+
+def _watched(monkeypatch, draw):
+    """How long a watch of 20 seconds went on, with the screen drawn by `draw(seconds)`."""
+    h, screen, kwin = make()
+    clock = [100.0]
+    monkeypatch.setattr(hands.time, "monotonic", lambda: clock[0])
+
+    def news(*_a):
+        clock[0] += 0.05
+        screen.count += 1
+        return True
+
+    screen.count = 1
+    screen.wait_news, screen.latest = news, lambda: draw(clock[0] - 100)
+    kwin.stack = [("2048", "chromium", (0, 0, 1000, 800), True), ("panel", "plasmashell", (0, 800, 1000, 200), False),
+                  ("pos-bubble", "python3", (700, 0, 300, 200), True)]
+    monkeypatch.setattr(h, "_bubble", lambda: {"x": 700.0, "y": 0.0, "width": 300.0, "height": 200.0})
+    h._follow(screen, "chromium", parse("watch 20\nif 1 1 is red: stop")[0], [0.0], hands.deque(maxlen=6))
+    return clock[0] - 100, h._lasted
+
+
+def _screen_with(*boxes):
+    picture = Image.new("RGB", (500, 500))
+    for box in boxes:
+        picture.paste((255, 255, 255), box)
+    return picture
+
+
+def test_a_lost_game_ends_the_watch_though_the_bubble_and_panel_move(monkeypatch):
+    blink = lambda t: [(400, 20, 450, 60), (10, 420, 60, 480)] if int(t * 4) % 2 else []  # noqa: E731
+    took, lasted = _watched(monkeypatch, lambda t: _screen_with((min(int(t * 40), 200), 300, min(int(t * 40), 200) + 30, 330), *blink(t)))
+    assert took < 9.5 and 4 < lasted < 6  # it moved for 5 seconds
+
+
+def test_a_game_that_still_moves_is_watched_to_the_end(monkeypatch):
+    took, _ = _watched(monkeypatch, lambda t: _screen_with((int(t * 20), 300, int(t * 20) + 8, 308)))
+    assert took >= 20
+
+
+def test_the_best_rules_are_shown_after_a_first_click_too():
+    h, _, _ = make()
+    h.games = SimpleNamespace(best=lambda *_a: ("if 1 1 is red: press Up", 40.0), keep=lambda *_a: None)
+    assert "Saved by pos" in h.do("chromium", "press a")[1]
+    assert "Saved by pos" not in h.do("chromium", "press b")[1]  # once is enough
