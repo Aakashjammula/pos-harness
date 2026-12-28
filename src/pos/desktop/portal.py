@@ -202,6 +202,29 @@ class Portal:
         """False once the user ended the sharing from the desktop's indicator."""
         return self.screen is not None and self.screen.alive
 
+    def sharp(self) -> Any | None:
+        """One picture at the screen's full size, for close-ups; None when it can't be had.
+
+        The running stream is shrunk, which is all a whole picture needs."""
+        from PIL import Image
+
+        width, height = (int(n) // 2 * 2 for n in self.size)
+        if self.screen is None or width <= self.screen.width:
+            return None
+        remote = self._call(_CAST, "OpenPipeWireRemote", "oa{sv}", (self._session, {}))[0].to_raw_fd()
+        caps = f"video/x-raw,format=RGB,width={width},height={height},pixel-aspect-ratio=1/1"
+        try:
+            frame = subprocess.run(
+                ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={remote}", f"path={self._node}", "num-buffers=1", "always-copy=true",
+                 "!", "videoconvert", "!", "videoscale", "!", caps, "!", "fdsink", "fd=1", "sync=false"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(remote,), timeout=2, check=False).stdout
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            os.close(remote)
+        stride = (width * 3 + 3) // 4 * 4
+        return Image.frombytes("RGB", (width, height), frame, "raw", "RGB", stride) if len(frame) == stride * height else None
+
     # -- input ------------------------------------------------------------------
 
     def _notify(self, method: str, signature: str, *args: Any) -> None:

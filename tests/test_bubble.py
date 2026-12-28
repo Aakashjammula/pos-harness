@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -174,11 +175,43 @@ def test_live_line_then_stop(talk, pos_mock):
     pos_mock.replies = [reply]
     talk.send("go")
     _until(lambda: talk.state()["line"] == "Pressing Seven in kcalc")
-    assert not talk.send("second")  # one at a time
     talk.stop()
     state = _idle(talk)
     assert (state["reply"], state["notice"], state["line"]) == ("Half", "Stopped.", "")
     assert pos_mock.bodies("/chat/stop") == [{"thread_id": "t1"}]
+
+
+def _until_stopped(pos_mock):
+    def reply(send, _body):
+        send("session", {"id": "t1"})
+        send("activity", {"id": "1", "tool": "mcp__desktop__desktop_click", "args": {"app": "kcalc", "element": "Seven"}})
+        assert pos_mock.stopped.wait(5)
+        send("done", {"text": "Half", "finish_reason": "stopped"})
+
+    return reply
+
+
+def test_a_message_while_pos_works_changes_the_task(talk, pos_mock):
+    pos_mock.replies = [_until_stopped(pos_mock), [("done", {"text": "Changed."})]]
+    talk.send("open the first file")
+    _until(lambda: talk.state()["line"] == "Pressing Seven in kcalc")
+    assert talk.send("no, the second") and talk.send("and make it big")
+    _until(lambda: talk.state()["reply"] == "Changed.")
+    assert _idle(talk)["asked"] == "no, the second and make it big"
+    assert pos_mock.bodies()[1]["message"] == "no, the second\nand make it big"
+    assert pos_mock.bodies()[1]["thread_id"] == "t1"
+    assert len(pos_mock.bodies("/chat/stop")) == 1
+
+
+def test_stop_also_drops_a_change_that_was_waiting(talk, pos_mock):
+    pos_mock.replies = [_until_stopped(pos_mock)]
+    talk._halt = lambda _line: None  # the change has been typed, but pos has not stopped yet
+    talk.send("go")
+    _until(lambda: talk.state()["line"] == "Pressing Seven in kcalc")
+    assert talk.send("something else")
+    del talk._halt
+    talk.stop()
+    assert _idle(talk)["notice"] == "Stopped." and len(pos_mock.bodies()) == 1
 
 
 def test_stop_before_the_chat_has_a_name_still_stops(talk, pos_mock):
@@ -544,3 +577,74 @@ def test_bubble_preserves_careful_modes_and_drops_bypass(client, stub, requested
     client.post("/bubble/stop")
     told = json.loads(stub.read_text().splitlines()[0])
     assert told["permission_mode"] == expected
+
+
+# -- commands that need no model --------------------------------------------------
+
+
+def _quiet(call):
+    talk = Talk(SimpleNamespace(call=call))
+    talk._start = lambda _run, body: (asked.append(body), talk.update(busy=False))
+    asked = talk.asked = []
+    return talk
+
+
+def test_a_plain_command_never_reaches_the_model():
+    did = []
+    talk = _quiet(lambda *args: (did.append(args), {"said": "Done."})[1])
+    talk.send("scroll down")
+    assert _idle(talk)["notice"] == "Done."
+    talk.send("again")
+    _until(lambda: len(did) == 2)
+    assert did == [("POST", "/bubble/quick", {"text": "scroll down"})] * 2 and not talk.asked
+
+
+def test_anything_else_does():
+    talk = _quiet(lambda *_a: pytest.fail("not a quick command"))
+    talk.send("again")  # of nothing
+    _idle(talk)
+    talk.send("open the settings and turn on dark mode")
+    assert [b["message"] for b in talk.asked] == ["again", "open the settings and turn on dark mode"]
+
+
+def test_a_failed_command_is_shown_and_not_passed_on():
+    talk = _quiet(lambda *_a: {"said": "Error: No window is in front."})
+    talk.send("scroll down")
+    assert _idle(talk)["error"] == "No window is in front." and not talk.asked
+
+
+def test_the_quick_route_takes_only_quick_commands(client, monkeypatch):
+    monkeypatch.setattr(mcp.registry, "call_internal", lambda *args: f"{args}")
+    assert client.post("/bubble/quick", json={"text": "write a poem"}).status_code == 422
+    mcp.save_settings({"desktop_control": False})
+    assert client.post("/bubble/quick", json={"text": "scroll down"}).status_code == 409
+    mcp.save_settings({"desktop_control": True})
+    assert "desktop_quick" in client.post("/bubble/quick", json={"text": "scroll down"}).json()["said"]
+
+
+def test_a_routine_of_plain_commands_needs_no_model(tmp_path, monkeypatch):
+    monkeypatch.setattr("pos.desktop.bubble.talk.time.sleep", lambda _s: None)
+    did = []
+    talk = Talk(SimpleNamespace(call=lambda _m, _p, body: (did.append(body["text"]), {"said": "Done."})[1]), tmp_path / "bubble.json")
+    asked = []
+    talk._start = lambda _run, body: (asked.append(body["message"]), talk.update(busy=False))
+    talk.send("save routine reading: new tab; zoom in")
+    assert "Saved" in _idle(talk)["notice"]
+    talk.send("run reading")
+    _idle(talk)
+    assert did == ["new tab", "zoom in"] and not asked
+    talk.send("save routine news: new tab; find the weather")
+    talk.send("run news")
+    assert asked == ["Do these in order:\n1. new tab\n2. find the weather"]
+
+
+def test_a_number_is_for_the_model_unless_numbers_show():
+    did = []
+    talk = _quiet(lambda *args: (did.append(args[2]["text"]), {"said": "Done."})[1])
+    talk.send("press 5")
+    assert [b["message"] for b in talk.asked] == ["press 5"]
+    talk.send("show numbers")
+    _idle(talk)
+    talk.send("press 5")
+    _idle(talk)
+    assert did == ["show numbers", "press 5"] and len(talk.asked) == 1

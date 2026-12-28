@@ -11,16 +11,21 @@ import http.client
 import json
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from pos.desktop import quick
 from pos.desktop.bubble import labels
+from pos.desktop.kept import Kept, KeptError
 
 logger = logging.getLogger(__name__)
 
 COOKIE = "pos_token"  # http_headers.COOKIE; importing it would load FastAPI
+_AGAIN_SECONDS = 20.0  # how long "again" means the last quick command
+_NUMBERS_SECONDS = 30.0  # how long they stay on the screen
 _LOST = "Lost the connection to pos."
 
 
@@ -116,6 +121,10 @@ class Talk:
         self._thread: str | None = self._saved.get("thread_id")
         self._run = 0  # which reply is being read; events of an older one are dropped
         self._asked_stop = False
+        self._next = ""  # said while pos was working: sent once it has stopped
+        self._quick = ("", 0.0)  # the last quick command, and when
+        self._numbers = -_NUMBERS_SECONDS  # when numbers were last put on the buttons
+        self.kept = Kept(store.parent / "desktop" if store else None)
         self._approvals = 0
         self._raw = ""  # the reply so far, Markdown and all
         self.closed = False
@@ -177,14 +186,75 @@ class Talk:
     # -- the buttons ---------------------------------------------------------------
 
     def send(self, text: str) -> bool:
-        """Sends a message; False when one can't be sent now."""
+        """Sends a message; False when one can't be sent now. While pos is
+        working, it changes the task: pos stops what it does, then reads it."""
         text = text.strip()
         with self._changed:
-            if not text or self._state["busy"] or self._state["approval"]:
+            if not text or self._state["approval"]:
+                return False
+            if self._state["busy"]:
+                self._next = f"{self._next}\n{text}".strip()
+                steer = True
+            else:
+                steer = False
+        if steer:
+            self._halt("Changing course…")
+            return True
+        with self._changed:
+            if self._state["busy"] or self._state["approval"]:
                 return False
             run = self._begin(asked=labels.one_line(text, 200))
-        self._start(run, {"message": text})
+        try:
+            if (said := self.kept.answer(text)) is not None:
+                self.update(busy=False, line="", notice=said)
+                return True
+            parts = self.kept.routine(text)
+        except KeptError as e:
+            self.update(busy=False, line="", error=str(e))
+            return True
+        last, when = self._quick
+        again = quick.AGAIN.fullmatch(quick.plain(text)) and time.monotonic() - when < _AGAIN_SECONDS
+        commands = parts or [last if again else text]
+        if all(map(self._needs_no_model, commands)):
+            threading.Thread(target=self._do_quick, args=(run, commands), daemon=True).start()
+        elif parts:
+            self._start(run, {"message": "Do these in order:\n" + "\n".join(f"{i}. {p}" for i, p in enumerate(parts, 1))})
+        else:
+            self._start(run, {"message": text})
         return True
+
+    def _needs_no_model(self, command: str) -> bool:
+        found = quick.match(command)
+        return bool(found) and (found["action"] != "number" or time.monotonic() - self._numbers < _NUMBERS_SECONDS)
+
+    def _do_quick(self, run: int, commands: list[str]) -> None:
+        """Commands that need no model. One that fails is not passed on: part of it may be done."""
+        shown: dict[str, str] = {}
+        try:
+            for i, command in enumerate(commands):
+                if i:  # an app that was just opened needs a moment
+                    time.sleep(2.5 if commands[i - 1].lower().startswith(("open", "start", "launch")) else 0.4)
+                if self._asked_stop or run != self._run:
+                    shown = {"notice": "Stopped."}
+                    break
+                said = str(self.pos.call("POST", "/bubble/quick", {"text": command}).get("said") or "")
+                if said.startswith("Error: "):
+                    shown = {"error": said.removeprefix("Error: ")}
+                    break
+                action = quick.match(command)["action"]
+                self._numbers = time.monotonic() if action == "show numbers" else -_NUMBERS_SECONDS
+                shown = {"notice": said}
+                if not str(action).endswith(("number", "numbers")):
+                    self._quick = (command, time.monotonic())
+        except PosError as e:
+            shown = {"error": str(e)}
+        with self._changed:
+            if run != self._run:
+                return
+            text, self._next = self._next, ""
+        self.update(busy=False, stopping=False, line="", **shown)
+        if text:
+            self.send(text)
 
     def answer(self, approval_id: int, decision: str) -> bool:
         """Approve (once, or "always": for the rest of this chat) or Reject,
@@ -201,11 +271,19 @@ class Talk:
 
     def stop(self) -> None:
         with self._changed:
+            self._next = ""  # Stop means stop
+        self._halt("Stopping…")
+
+    def _halt(self, line: str) -> None:
+        with self._changed:
             if not self._state["busy"]:
                 return
+            again = self._asked_stop
             self._asked_stop = True
             thread = self._thread
-        self.update(stopping=True, line="Stopping…")
+        self.update(stopping=True, line=line)
+        if again:
+            return  # already on its way
         if thread:  # else sent once pos names the chat
             threading.Thread(target=self._ask_stop, args=(thread,), daemon=True).start()
 
@@ -281,7 +359,14 @@ class Talk:
                 self.update(error="Something went wrong. The reply is in pos.")
         finally:
             if run == self._run:
+                with self._changed:
+                    text, self._next = self._next, ""
+                    waiting = self._state["approval"]
                 self.update(busy=False, stopping=False, line="")
+                if text and waiting:
+                    self.update(notice=f"Not sent: {labels.one_line(text, 80)}. Answer this first, then say it again.")
+                elif text:
+                    self.send(text)
 
     def _named(self, run: int, thread: str) -> None:
         with self._changed:
@@ -329,7 +414,7 @@ class Talk:
 
     def _line(self, line: str, **changes: Any) -> None:
         if self._asked_stop:
-            line = "Stopping…"
+            line = "Changing course…" if self._next else "Stopping…"
         if changes or line != self._state["line"]:
             self.update(line=line, **changes)
 

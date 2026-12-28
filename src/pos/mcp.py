@@ -88,8 +88,8 @@ BUILTINS = (
         command=sys.executable,
         args=("-m", "pos.servers.desktop"),
         tools=("desktop_windows", "desktop_snapshot", "desktop_click", "desktop_type", "desktop_open", "desktop_screen",
-               "desktop_do"),
-        read_only_tools=("desktop_windows", "desktop_snapshot", "desktop_screen"),
+               "desktop_do", "desktop_point"),
+        read_only_tools=("desktop_windows", "desktop_snapshot", "desktop_screen", "desktop_point"),
         builtin=True,
     ),
     # Search connectors: offered, but each switches on only once configured
@@ -544,6 +544,7 @@ class _Server:
     config: ServerConfig
     status: str
     tools: list[BaseTool] = field(default_factory=list)
+    internal: dict[str, BaseTool] = field(default_factory=dict)  # tools pos calls itself; no model is offered them
 
 
 def _initial_status(c: ServerConfig) -> str:
@@ -645,6 +646,8 @@ class Registry:
             async with client.session(cfg.name) as session:
                 loaded = await load_mcp_tools(session, server_name=cfg.name)
                 if cfg.tools is not None:
+                    if cfg.builtin:
+                        server.internal = {t.name: t for t in loaded if t.name not in cfg.tools}
                     loaded = [t for t in loaded if t.name in cfg.tools]
                 server.tools = loaded
                 if not ready.done():
@@ -741,6 +744,15 @@ class Registry:
         except BaseException:
             fut.cancel()  # a timed-out call must not keep running on the session
             raise
+
+    def call_internal(self, server: str, tool: str, args: dict[str, Any]) -> str:
+        """Calls a tool of a connector pos ships that isn't offered to models. Returns its text."""
+        found = self._servers.get(server)
+        if found is None or found.status != "running" or tool not in found.internal:
+            raise RuntimeError(f"The {server} connector isn't running.")
+        result = self._call(found.internal[tool].coroutine(**args))
+        content = result[0] if isinstance(result, tuple) else result
+        return content if isinstance(content, str) else "".join(b.get("text") or "" for b in content if isinstance(b, dict))
 
     def _failed_call(self, server: str, tool: str, e: BaseException) -> tuple[str, None]:
         """The model's view of a failed call: an error message, never an exception.

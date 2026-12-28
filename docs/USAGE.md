@@ -305,14 +305,29 @@ Connector tools that change things ask for approval in Manual and Auto (safe).
 The built-in **desktop** connector lets the agent use the apps open on your computer. Switch it on in
 Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work out 12 x 7".
 
-- **How it works** — it reads an app through the accessibility service that screen readers use, so it needs no
-  screenshots or vision model, and your mouse doesn't move. That service is switched on while the connector is on, and
-  put back afterwards.
-- **What it asks** — Manual asks before each action. Auto asks before risky ones, such as delete, send or install.
+- **By name** — it reads an app through the accessibility service that screen readers use, so it needs no screenshots or
+  vision model, and your mouse doesn't move. That service is switched on while the connector is on, and put back afterwards.
+- **By sight** — for games, drawings and apps that name nothing, it looks at your screen and uses the mouse and keyboard.
+  This needs a model that sees images. On Wayland your desktop first asks you to share the screen and allow control; that
+  needs GStreamer with its PipeWire plugin (`gstreamer`, `gst-plugin-pipewire`). On X11 it needs `libXtst`. The sharing
+  ends after ten minutes without use.
+- **Fast games** — the model writes rules such as "red in this area: press Up", and pos follows them many times a second,
+  for up to ten minutes at a time. Games with flat, clear colours suit this best. The rules that lasted longest in each
+  game are kept for next time, on your computer only, in `desktop/games.json` in pos's data folder. Delete it to forget them.
+- **Showing you** — ask "where do I click to…?" and it circles the place on your screen instead of clicking.
+- **Taking over** — move your mouse and it waits; once the mouse rests, it looks again and carries on (KDE only). Switch
+  windows, or keep moving for ten seconds, and it stops. Stop always works.
+  `uv run pos stop` stops everything; put it on a key in your desktop's shortcut settings.
+- **What it asks** — Manual asks before each action. Auto asks before risky ones, such as delete, send or install,
+  before it presses Enter in a chat or mail app (it goes by the app's name and window title),
+  and before it first uses the mouse and keyboard in a chat (**Always allow** or **Allow in this chat** settles that).
   Payments, credentials and terminals ask in every mode, Full included.
-- **What it never touches** — password managers, permission dialogs, and pos itself.
-- **Privacy** — what it reads goes to the model you chat with. With a cloud model, that leaves your computer.
-- **Limits** — it can't open apps, press shortcuts, scroll or use the mouse yet. An app that shows no controls may need a
+- **What it never touches** — password managers, permission dialogs, and pos itself. It doesn't type into password fields
+  the app marks as such.
+- **Privacy** — what it reads goes to the model you chat with. With a cloud model, that leaves your computer. A picture
+  shows your whole screen, so close what is private first. On KDE, password managers and permission dialogs are blacked out.
+- **Small models** — with a context window under 64,000 tokens, pos sends fewer and smaller pictures.
+- **Limits** — an app that shows no controls may need a
   restart, or may not support accessibility. The risky-word list is English. Tested on KDE Plasma (Wayland) only; it uses
   the same service on GNOME, X11 and Hyprland, but hasn't been run there. Not available in Docker, or to scheduled tasks.
 
@@ -328,6 +343,15 @@ must be running. Close it with its ×, or `uv run pos bubble --stop`; it also cl
 
 - **Use it** — click the pill to open it, type, and press Enter. It shows what pos is doing, with a **Stop** button. Esc
   stops too, once you have clicked the text field. **+** starts a new chat. Drag it anywhere; it remembers its place.
+- **Instant commands** — "scroll down", "new tab", "go back", "zoom in", "open Firefox" and the like run at once, without a
+  model or tokens, in the app in front. "Again" repeats the last one. English only.
+- **Numbers** — "show numbers" puts a number on each button of the app in front; "click 7" presses one. Risky buttons are
+  left to you. KDE and X11 only, for apps that say where their buttons are.
+- **Notes for an app** — "note for Thunderbird: sign as Aki" is told to the model whenever it reads or looks at that app.
+  "notes" lists them, "forget the notes for Thunderbird" removes them. Don't put passwords in one.
+- **Routines** — "save routine morning: open Firefox; new tab", then "run morning". Up to eight parts; without a model when
+  every part is an instant command. "routines" lists them, "forget routine morning" removes one.
+- **Change its mind** — send another message while it works. It stops what it is doing and carries on from what you said.
 - **Your keyboard stays in your app** — the bubble takes it only when you click its text field, and gives it back when you
   send.
 - **Approvals** — they open in the bubble, and only a click on **Approve** or **Reject** answers them. Saying or typing

@@ -36,8 +36,7 @@ def actions(talk: Talk, mic: Mic, quit_: threading.Event, rect: Path):
             mic.stop()
             talk.new_chat()
         elif name == "listen":
-            state = talk.state()
-            if not state["busy"] and not state["approval"]:
+            if not talk.state()["approval"]:  # while pos works too: what is said then changes the task
                 mic.start()
         elif name == "unlisten":
             mic.stop()

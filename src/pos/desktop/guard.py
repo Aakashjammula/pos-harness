@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 
+from pos.desktop.wording import tidy
+
 SERVER = "desktop"
 PREFIX = f"mcp__{SERVER}__"
 
@@ -40,7 +42,12 @@ _RISKY = re.compile(
 # In desktop_do's steps: text to type, and keys that close, delete or leave the app.
 _TYPED = re.compile(r"(?:^|[:;])\s*type\s+(.+)$", re.I | re.M)
 _RISKY_KEYS = re.compile(
-    r"(?:^|[:;])\s*(press|hold)\s+\S*(alt\+f4|ctrl\+(shift\+)?[wq]\b|control\+(shift\+)?[wq]\b|delete|super|meta|ctrl\+alt)", re.I | re.M)
+    r"(?:^|[:;])\s*(press|hold)\s+\S*(alt\+f4|ctrl\+(shift\+)?[wq]\b|control\+(shift\+)?[wq]\b|del(ete)?\b|super|meta|win\b|ctrl\+alt|(ctrl|control)\+(enter|return))", re.I | re.M)
+_ENTER = re.compile(r"(?:^|[:;])\s*(press|hold)\s+\S*(enter|return)\b", re.I | re.M)
+# Where Enter sends what was written. Looked for in the app's name and the window's title.
+_MESSENGERS = re.compile(
+    r"\b(telegram|slack|discord|vesktop|whatsapp|signal|element|teams|messenger|messages|instagram|thunderbird|evolution|kmail|"
+    r"geary|gmail|outlook|mail|chat|skype|zoom|matrix|nheko|neochat|fractal|dino|gajim|linkedin|messaging)\b", re.I)
 _SECRET = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
 
 _TERMINALS = frozenset(
@@ -65,6 +72,12 @@ def is_blocked(*names: str) -> bool:
     return any(b in n.lower() for n in names for b in _BLOCKED)
 
 
+def messenger(*names: str) -> str:
+    """The word that marks an app or window as one for messages, or ""."""
+    found = next((m for n in names if (m := _MESSENGERS.search(n))), None)
+    return found[0] if found else ""
+
+
 def is_costly(name: str) -> bool:
     """Whether a control of this name must go through an approval by name."""
     return bool(_FLOOR.search(name) or _RISKY.search(name))
@@ -72,11 +85,11 @@ def is_costly(name: str) -> bool:
 
 def needs_yes(tool: str, args: dict) -> bool:
     """Asks in every mode, whatever was allowed before."""
-    if not tool.startswith(PREFIX) or tool.endswith(("_windows", "_snapshot", "_screen")):
+    if not tool.startswith(PREFIX) or tool.endswith(("_windows", "_snapshot", "_screen", "_point")):
         return False
     if is_terminal(str(args.get("app") or "")):
         return True
-    typed = [str(args.get("text") or ""), *_TYPED.findall(str(args.get("steps") or ""))]
+    typed = [str(args.get("text") or ""), *_TYPED.findall(tidy(str(args.get("steps") or "")))]
     return bool(_FLOOR.search(str(args.get("element") or "")) or any(_SECRET.search(t.strip().strip('"')) for t in typed))
 
 
@@ -85,8 +98,9 @@ def is_risky(tool: str, args: dict) -> bool:
     if needs_yes(tool, args) or args.get("replace_all"):
         return True
     if tool.endswith("_do"):
-        return bool(_RISKY_KEYS.search(str(args.get("steps") or "")))
-    if tool.endswith("_open"):
+        steps = tidy(str(args.get("steps") or ""))
+        return bool(_RISKY_KEYS.search(steps) or _ENTER.search(steps) and messenger(str(args.get("app") or "")))
+    if tool.endswith(("_open", "_screen", "_point")):
         return False
     element = str(args.get("element") or "")
     return not element.strip() or UNNAMED in element.lower() or CUT in element or bool(_RISKY.search(element))

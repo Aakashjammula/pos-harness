@@ -1544,6 +1544,8 @@ def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: s
         return would_ask(f"it removes a critical path ({critical})")
     if rule == "ask":
         return would_ask("a permission rule asks for it")
+    if tool == DESKTOP_DO and str(args.get("steps") or "").strip().lower() == "help":
+        return "allow", ""  # only text about how to write rules
     if desktop_guard.needs_yes(tool, args):  # payments, credentials, terminals
         return would_ask()
     if protected:
@@ -2229,7 +2231,7 @@ def build_agent(
         # Only what the desktop needs: a short prompt answers sooner.
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) == DESKTOP_SERVER]
     if not vision:
-        mcp_tools = [t for t in mcp_tools if t.name != desktop_guard.PREFIX + "desktop_screen"]
+        mcp_tools = [t for t in mcp_tools if t.name not in (desktop_guard.PREFIX + "desktop_screen", desktop_guard.PREFIX + "desktop_point")]
     extra_tools = list(extra_tools or [])
     # The file tools' view: the folder, plus the chat's own scratch space
     # (saved long results, the compacted transcript).
@@ -2272,7 +2274,7 @@ def build_agent(
         # Likewise a PDF or Word file for a model whose API doesn't take files: it gets the text.
         DocumentTextMiddleware(takes_pdf(model), max_chars=_result_token_limit(window) * 4),
         # A plan's session holds the whole chat itself; changing what it saw would restart it.
-        *([] if isinstance(model, PlanChatModel) else [OldPicturesMiddleware()]),
+        *([] if isinstance(model, PlanChatModel) else [OldPicturesMiddleware(small=bool(window and window < SMALL_WINDOW))]),
         _FilesystemMiddleware(
             backend=files_backend,
             tool_token_limit_before_evict=_result_token_limit(window),

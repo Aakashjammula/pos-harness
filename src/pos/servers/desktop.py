@@ -34,11 +34,15 @@ from mcp.server.fastmcp import FastMCP, Image
 from pos.desktop import guard
 from pos.desktop.atspi import Atspi, DesktopError, Stopped
 from pos.desktop.engine import Desktop
-from pos.desktop.hands import Hands, find_app
+from pos.desktop.hands import GAME_HELP, Hands, find_app
+from pos.desktop import quick
+from pos.desktop.kept import Notes
+from pos.desktop.marks import Marks
 
 STOP_ENV = "POS_DESKTOP_STOP"
 # Screen sharing ends by itself after this long without use.
 IDLE_SECONDS = 600
+MAX_NUMBERS, NUMBERS_SECONDS = 60, 30
 
 
 class Session:
@@ -54,6 +58,10 @@ class Session:
         self._bus: Atspi | None = None
         self._desktop: Desktop | None = None
         self._hands: Hands | None = None
+        self.marks = Marks()
+        self.notes = Notes(stop_file.with_name("notes.json") if stop_file else None)
+        self.numbers: dict[int, tuple[str, str, str]] = {}  # shown on the screen: app, name and ref of each
+        self.numbers_until = 0.0
         self._idle: threading.Timer | None = None
         self._restore = False
 
@@ -121,6 +129,7 @@ class Session:
                     self._rest_later()  # counted from the end: one call may take ten minutes
 
     def _drop(self) -> None:
+        self.marks.clear()
         if self._idle is not None:
             self._idle.cancel()
         if self._hands is not None:
@@ -160,14 +169,18 @@ def desktop_server(session: Session) -> FastMCP:
 
     @server.tool()
     async def desktop_windows() -> str:
-        """List the apps open on the user's desktop, with their window titles."""
+        """List the open apps and their window titles."""
         return await run(lambda d: d.windows())
 
     @server.tool()
     async def desktop_snapshot(app: str, find: str = "") -> str:
         """Read an open app: its text, and each control tagged by a ref to click or type into.
         app: a name from desktop_windows. find: only what contains these words, for a big window."""
-        return await run(lambda d: d.snapshot(app, find))
+        def work(d: Desktop) -> str:
+            listing = d.snapshot(app, find)
+            notes = session.notes.about(app)
+            return f"{notes}\n{listing}" if notes else listing
+        return await run(work)
 
     @server.tool()
     async def desktop_click(app: str, element: str, ref: str) -> str:
@@ -192,21 +205,34 @@ def desktop_server(session: Session) -> FastMCP:
         return await run(work)
 
     @server.tool()
-    async def desktop_screen() -> Any:
-        """A picture of the user's screen, and which window is in front."""
-        return await run(lambda _d: _seen(session.hands().look()))
+    async def desktop_screen(area: str = "") -> Any:
+        """See the screen, and which window is in front. area: "X1 Y1 X2 Y2" (0 to 1000) for a sharp close-up."""
+        def work(_d: Desktop) -> Any:
+            hands = session.hands()
+            picture, words = hands.look(area)
+            front = hands.front
+            notes = session.notes.about(front.app, front.title) if front and not area else ""
+            return _seen((picture, f"{words}\n{notes}" if notes else words))
+        return await run(work)
+
+    @server.tool()
+    async def desktop_point(marks: str, seconds: int = 12) -> str:
+        """Show the user where something is by drawing on their screen. marks, one per line, places 0 to 1000:
+        circle X Y [words] | arrow X Y [words] | box X1 Y1 X2 Y2 [words] | note X Y words"""
+        return await run(lambda _d: session.marks.show(marks, seconds))
 
     @server.tool()
     async def desktop_do(app: str, steps: str) -> Any:
-        """Use the mouse and keyboard in an app by sight, then see the screen again. app: the app the steps
-        are for. steps: one per line, run in order without pause. X and Y are places on the picture from
-        0 to 1000: 0 0 is its top left, 1000 1000 its bottom right.
+        """Use the mouse and keyboard in an app by sight, then see the screen. app: the app the steps are for.
+        steps: one per line, run without pause. X Y: a place on the picture, 0 0 top left, 1000 1000 bottom right.
         click X Y | double X Y | right X Y | move X Y | drag X1 Y1 X2 Y2 | press KEY [times] (Enter, Left, ctrl+c) |
-        hold KEY MS | type TEXT | scroll up|down|left|right [notches] | wait MS
-        For a game too fast to answer yourself: watch SECONDS (up to 600; it ends sooner when nothing moves any more),
-        then rules on the next lines, which are checked against the screen many times a second: if 500 640 is red and 300 640 is not orange: press Up; press Left
-        (or: stop). Rules don't remember, so test where the player is now as well as where the danger is. Colours: red orange yellow green cyan blue purple pink white grey black brown."""
+        hold KEY MS | type TEXT | scroll up|down|left|right [notches] [X Y] | wait MS
+        For a game too fast to answer yourself, send the steps "help" once: it tells how to give rules that play it."""
+        if steps.strip().lower() == "help":
+            return GAME_HELP
+
         def work(_d: Desktop) -> Any:
+            session.marks.clear()  # they would cover what the steps are for
             hands = session.hands()
             seen = _seen(hands.do(app, steps))
             if hands.film:
@@ -216,12 +242,49 @@ def desktop_server(session: Session) -> FastMCP:
             return seen
         return await run(work)
 
+    @server.tool()
+    async def desktop_quick(action: str, count: int = 0, app: str = "") -> str:
+        """For pos's bubble only: a command from quick.py. pos doesn't offer it to models."""
+        def work(d: Desktop) -> str:
+            numbers, session.numbers = session.numbers, {}  # good for one use
+            session.marks.clear()
+            if action == "hide numbers":
+                return "Hidden."
+            if action == "show numbers":
+                return _show_numbers(session)
+            if action == "number":
+                if count not in numbers or time.monotonic() > session.numbers_until:
+                    raise DesktopError('That number isn\'t on the screen. Say "show numbers" first.')
+                owner, name, ref = numbers[count]
+                if guard.is_risky(f"{guard.PREFIX}desktop_click", {"app": owner, "element": name}):
+                    raise DesktopError(f'{count} is "{name}". pos doesn\'t press that by number: click it yourself.')
+                d.click(owner, name, ref)
+                return f'Pressed "{name}".'
+            if action == "open":
+                command, name = _opening(app, "", session.blocked)
+                _launch(command)
+                return f"Opening {name}."
+            if action not in quick.STEPS:
+                raise DesktopError("Unknown quick command.")
+            return session.hands().quick(quick.steps(action, count))
+        return await run(work)
+
     return server
 
 
-def _seen(result: tuple[bytes, str]) -> list[Any]:
+def _show_numbers(session: Session) -> str:
+    found = session.hands().numbers()[:MAX_NUMBERS]
+    if not found:
+        raise DesktopError("This window doesn't say where its buttons are. If it was open before pos, close it and open it again.")
+    session.marks.draw([{"kind": "number", "at": list(at), "text": str(i)} for i, (*_, at) in enumerate(found, 1)], NUMBERS_SECONDS)
+    session.numbers = {i: (app, name, ref) for i, (app, name, ref, _at) in enumerate(found, 1)}
+    session.numbers_until = time.monotonic() + NUMBERS_SECONDS
+    return 'Say "click" and a number.'
+
+
+def _seen(result: tuple[bytes | None, str]) -> list[Any]:
     picture, words = result
-    return [words, Image(data=picture, format="jpeg")]
+    return [words, Image(data=picture, format="jpeg")] if picture else [words]
 
 
 def _opening(app: str, url: str, blocked: set[tuple[str, int]]) -> tuple[list[str], str]:
@@ -247,7 +310,8 @@ def _launch(command: list[str]) -> None:
     # Through the user's service manager where there is one: it has the whole
     # desktop environment, while a connector gets only a few variables.
     if shutil.which("systemd-run"):
-        command = ["systemd-run", "--user", "--collect", "--quiet", "--", *command]
+        # Only the starter ends with its unit: otherwise the app it started is killed with it.
+        command = ["systemd-run", "--user", "--collect", "--quiet", "--property=KillMode=process", "--", *command]
     try:
         subprocess.run(command, timeout=10, check=True, capture_output=True)
     except (OSError, subprocess.SubprocessError) as e:
@@ -257,6 +321,8 @@ def _launch(command: list[str]) -> None:
 def main() -> None:
     path = os.environ.get(STOP_ENV, "").strip()
     session = Session(Path(path) if path else None, _blocked_origins())
+    # Now, not at the first call: a browser looks only once, when it opens, whether anything wants to read it.
+    threading.Thread(target=session.run, args=(lambda _d: None,), daemon=True).start()
     try:
         desktop_server(session).run("stdio")
     finally:

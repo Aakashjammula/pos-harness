@@ -11,7 +11,7 @@ game doesn't wait for the model between key presses:
 Places are on a grid of 0 to 1000 over the whole picture, both ways.
 
 A game too fast for a model to answer gets rules instead: `watch 20`, then
-lines like `if 500 700 is red and 500 600 is not red: press Up`. pos checks
+lines like `if 400 550 600 700 has red and 500 800 is green: press Up`. pos checks
 them against every new picture itself, many times a second.
 
 Before each step pos looks at which window would receive it. Steps only go
@@ -38,18 +38,42 @@ from typing import Any
 from pos.desktop import guard
 from pos.desktop.atspi import DesktopError
 from pos.desktop.engine import Desktop, clean, is_pos_title, label
+from pos.desktop.games import Games
 from pos.desktop.kwin import KWin, Window
+from pos.desktop.wording import tidy
 
 MAX_STEPS = 60
 MAX_SECONDS = 20.0
 JPEG_QUALITY = 70
 STILL = 0.12  # no news from the screen for this long: it has settled
 SETTLE = 0.7  # ... or this long passed: a game never settles
+REACT, PATIENCE = 0.5, 2.0  # after a click or Enter: the wait for a first change, and for a page to finish loading
+CALM = 0.3  # only specks changed for this long (a caret, a clock)
+RECENT = 60.0  # seconds; an older picture may have been for another chat
+SPECKS = 60  # pixels that may differ in two pictures of the same thing
 KEY_DOWN = 0.03  # long enough for a game that looks at the keys once per frame
 KEY_GAP = 0.012
+LET_GO, HOLDING = 1.5, 10.0  # the user's mouse rests this long: they are done; the longest pos waits for it
 MOVED = 12  # pixels: less is a bumped table
+HAND_OFF = 2.0  # seconds for the hand that just clicked Allow or Send to come to rest
+
+# Sent for the steps "help". Only games need it, so it isn't in every request.
+GAME_HELP = """Rules that play a game too fast to answer yourself. Example:
+press Space
+watch 300
+if 400 550 600 700 has red: press Up
+if 450 780 550 850 has green and 400 500 600 650 has orange and 100 500 300 650 has no orange: press Left
+if 300 300 700 400 has white: stop
+- watch SECONDS (up to 600) ends sooner when nothing moves any more. The rules on the lines after it are checked many times a second; the first that fits acts.
+- A test is an area, X1 Y1 X2 Y2 has COLOUR or has no COLOUR, or a point, X Y is COLOUR or is not COLOUR. Join tests with and.
+- After the colon: steps, with ; between them, or stop.
+- Rules have no memory. Test where the player is now as well as where the danger is, one rule for each case.
+- Danger must be seen early: watch areas it comes through well before it reaches the player.
+- You get pictures of the last moments. After a loss move the areas or add rules, then start again.
+Colours: red orange yellow green cyan blue purple pink white grey black brown."""
 
 KEYS = {
+    "del": 0xFFFF, "win": 0xFFEB, "plus": 0x2B, "minus": 0x2D,
     "enter": 0xFF0D, "return": 0xFF0D, "tab": 0xFF09, "esc": 0xFF1B, "escape": 0xFF1B, "space": 0x20,
     "backspace": 0xFF08, "delete": 0xFFFF, "insert": 0xFF63, "home": 0xFF50, "end": 0xFF57, "pageup": 0xFF55,
     "pagedown": 0xFF56, "left": 0xFF51, "up": 0xFF52, "right": 0xFF53, "down": 0xFF54, "menu": 0xFF67,
@@ -59,6 +83,7 @@ KEYS = {
 _SIDES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 
+SAMPLES, SHARE = 20, 0.05  # an area is read at 20 by 20 places, and has a colour that a twentieth of them show
 MAX_WATCH = 600  # seconds, all of one call's watches together
 REST = 0.35  # a rule that fired waits this long: what it saw is still there
 GLANCE = 0.25  # how often a watch checks the app is still in front
@@ -69,9 +94,13 @@ COLOURS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink",
 
 @dataclass(frozen=True)
 class Rule:
-    """`steps` run when every condition holds: (x, y, colour, whether it should be that colour)."""
+    """`steps` run when every condition holds: (place, colour, whether it should be there).
 
-    conditions: tuple[tuple[int, int, str, bool], ...]
+    A place is a point (x, y), which is that colour, or an area
+    (x1, y1, x2, y2), which has some of it somewhere: things in a game that
+    moves in depth don't pass the same point each time."""
+
+    conditions: tuple[tuple[tuple[int, ...], str, bool], ...]
     steps: tuple[Step, ...]  # none: stop watching
 
 
@@ -102,6 +131,7 @@ class Step:
     text: str = ""
     count: int = 1
     rules: tuple[Rule, ...] = ()
+    place: tuple[int, int] | None = None  # where to scroll; None: where the mouse is
 
 
 def keysym(char: str) -> int:
@@ -130,6 +160,7 @@ def _keys(name: str) -> tuple[int, ...]:
     return tuple(out)
 
 
+_AREA = re.compile(r"(?:area )?(\d+)[ ,]+(\d+)[ ,]+(\d+)[ ,]+(\d+) has (no )?(\w+)")
 _CONDITION = re.compile(r"(?:x[ =]*)?(\d+)[ ,]+(?:y[ =]*)?(\d+) is (not )?(\w+)")
 
 
@@ -139,13 +170,20 @@ def _rule(line: str) -> Rule:
         raise ValueError
     found = []
     for part in condition.split(" and "):
-        match = _CONDITION.fullmatch(part.strip().lower())
+        part = part.strip().lower()
+        match = _AREA.fullmatch(part) or _CONDITION.fullmatch(part)
         if not match:
             raise ValueError
-        name = "grey" if match[4] == "gray" else match[4]
+        *numbers, no, name = match.groups()
+        name = "grey" if name == "gray" else name
         if name not in COLOURS:
             raise DesktopError(f"Unknown colour {name!r}. Use {', '.join(COLOURS)}. Nothing was done.")
-        found.append((*_place(int(match[1]), int(match[2])), name, not match[3]))
+        place = tuple(map(int, numbers))
+        _place(*place[:2])
+        if len(place) == 4:
+            _place(*place[2:])
+            place = (min(place[0], place[2]), min(place[1], place[3]), max(place[0], place[2]), max(place[1], place[3]))
+        found.append((place, name, not no))
     if action.strip().lower() == "stop":
         return Rule(tuple(found), ())
     steps = tuple(parse(action.replace(";", "\n")))
@@ -157,15 +195,12 @@ def _rule(line: str) -> Rule:
 def parse(steps: str) -> list[Step]:
     """The steps of a call, all understood before the first one runs."""
     out: list[Step] = []
-    for line in steps.replace("\\n", "\n").splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    for line in tidy(steps).splitlines():
         verb, _, rest = line.partition(" ")
         verb, rest = verb.lower(), rest.strip()
         if verb == "if" and out and out[-1].verb == "watch":
             try:
-                out[-1] = replace(out[-1], rules=(*out[-1].rules, _rule(line)))
+                out[-1] = replace(out[-1], rules=(*out[-1].rules, _rule(line)), text=f"{out[-1].text}{line}\n")
             except ValueError:
                 raise DesktopError(f"Can't read the rule {clean(line, 120)!r}. Write it like: "
                                    "if 500 700 is red and 200 700 is not red: press Up. Nothing was done.") from None
@@ -175,7 +210,7 @@ def parse(steps: str) -> list[Step]:
             if verb in ("click", "double", "right", "middle", "move"):
                 x, y = (int(float(w)) for w in words)
                 out.append(Step(verb, _place(x, y)))
-            elif verb in ("drag", "swipe"):
+            elif verb == "drag":
                 a, b, c, d = (int(float(w)) for w in words)
                 out.append(Step("drag", (*_place(a, b), *_place(c, d))))
             elif verb == "press":
@@ -190,7 +225,10 @@ def parse(steps: str) -> list[Step]:
                     rest = rest[1:-1]
                 out.append(Step(verb, text=rest))
             elif verb == "scroll":
-                out.append(Step(verb, _SIDES[words[0].lower()], count=min(30, max(1, int(words[1]) if len(words) > 1 else 3))))
+                side, *numbers = words
+                place = _place(*(int(float(w)) for w in numbers[-2:])) if len(numbers) > 1 else None
+                count = int(numbers[0]) if len(numbers) in (1, 3) else 3
+                out.append(Step(verb, _SIDES[side.lower()], count=min(30, max(1, count)), place=place))
             elif verb == "wait":
                 out.append(Step(verb, (min(5000, max(0, int(words[0]))),)))
             elif verb == "watch":
@@ -214,6 +252,22 @@ def _place(x: int, y: int) -> tuple[int, int]:
     return x, y
 
 
+def _part(area: str) -> tuple[int, int, int, int] | None:
+    """The part of the screen a close-up is of: "X1 Y1 X2 Y2"."""
+    if not area.strip():
+        return None
+    try:
+        a, b, c, d = (int(float(w)) for w in area.replace(",", " ").split())
+    except ValueError:
+        raise DesktopError('area is written "X1 Y1 X2 Y2", with places from 0 to 1000.') from None
+    _place(a, b)
+    _place(c, d)
+    x1, x2, y1, y2 = min(a, c), max(a, c), min(b, d), max(b, d)
+    if x2 - x1 < 10 or y2 - y1 < 10:
+        raise DesktopError("That area is too small: make it at least 10 by 10.")
+    return x1, y1, x2, y2
+
+
 class Hands:
     """The mouse, the keyboard and the picture, on whichever desktop this is."""
 
@@ -224,9 +278,16 @@ class Hands:
         self._screen = screen
         self._kwin = kwin
         self._sleep = sleep
+        self._sent: Any = None  # the last whole picture the model was given
+        self._sent_at = 0.0
+        self._idle: tuple[str, str] | None = None  # steps that changed nothing
         self._pressed: list[tuple[str, Any]] = []
         self._cursor: tuple[float, float] | None = None
         self._fired: list[int] = []
+        self._hand_off = 0.0
+        self.front: Window | None = None  # at the last look
+        self._lasted = 0.0  # seconds the last watch had something to watch
+        self.games = Games(token_file.with_name("games.json") if token_file else None)
         self.film: bytes | None = None  # how the last watch ended, for a model that saw none of it
 
     @property
@@ -255,25 +316,74 @@ class Hands:
         for part in (self._screen, self._kwin):
             if part is not None:
                 part.close()
-        self._screen = self._kwin = self._cursor = None
+        self._screen = self._kwin = self._cursor = self._sent = None
 
     # -- the picture --------------------------------------------------------------
 
-    def look(self) -> tuple[bytes, str]:
-        """The screen as a JPEG, and a line about what is in front."""
+    def look(self, area: str = "", recall: bool = True) -> tuple[bytes, str]:
+        """The screen as a JPEG, or a close-up of a part of it, and a line about what is in front."""
+        part = _part(area)
         screen = self._open()
-        picture = screen.screen.latest()
+        if self._kwin is not None:
+            self._windows()
+        opened = getattr(self._kwin, "stack", [])
+        picture = (screen.sharp() if part else None) or screen.screen.latest()
         front, _ = self._windows()
+        self.front = front
+        # Asked before and after the picture: one may have opened or closed in between.
+        hidden = [self._hide(picture, stack) for stack in (opened, getattr(self._kwin, "stack", []))]
+        if not part:
+            self._sent, self._sent_at = picture, time.monotonic()
+        if part:
+            (w, h), (x1, y1, x2, y2) = picture.size, part
+            picture = picture.crop((x1 * w // 1000, y1 * h // 1000, max(x1 * w // 1000 + 1, x2 * w // 1000),
+                                    max(y1 * h // 1000 + 1, y2 * h // 1000)))
+            grow = min(4.0, 1280 / max(picture.size))
+            picture = picture.resize((max(1, round(picture.width * grow)), max(1, round(picture.height * grow))), 3)
         out = io.BytesIO()
         picture.save(out, "JPEG", quality=JPEG_QUALITY)
         where = f'In front: "{clean(front.title, 100)}" ({front.app}).' if front else "In front: unknown."
+        if part:
+            where = (f"Close-up of {x1} {y1} {x2} {y2}. Steps still use places on the whole screen: the left edge here is "
+                     f"X {x1}, the right {x2}, the top Y {y1}, the bottom {y2}. {where}")
+        elif recall and front and (best := self.games.best(front.app, front.title)):
+            where += (f" The rules that did best in this game before lasted {best[1]:.0f} seconds. Start from them, and move the "
+                      f"places if the window is somewhere else now:\n{best[0]}")
+        if any(hidden):
+            where += " A private window is blacked out."
         return out.getvalue(), where
 
-    def _settle(self, screen: Any) -> None:
-        deadline = time.monotonic() + SETTLE
-        while time.monotonic() < deadline:
+    def _hide(self, picture: Any, stack: list[tuple[str, str, tuple[float, ...], bool]]) -> bool:
+        """Blacks out password managers and permission dialogs, where nothing covers them."""
+        if not any(guard.is_blocked(app, title) for title, app, _, _ in stack):
+            return False
+        from PIL import Image, ImageDraw
+
+        mask = Image.new("L", picture.size)
+        draw, scale, (ox, oy) = ImageDraw.Draw(mask), picture.width / self._screen.size[0], self._screen.origin
+        for title, app, (x, y, w, h), solid in stack:  # from the back to the front
+            private = guard.is_blocked(app, title)
+            if private or solid:
+                left, top = (x - ox) * scale, (y - oy) * scale
+                draw.rectangle((left, top, left + w * scale, top + h * scale), fill=255 if private else 0)
+        picture.paste((0, 0, 0), (0, 0), mask)
+        return mask.getbbox() is not None
+
+    def _settle(self, screen: Any, before: Any = None, patient: bool = False) -> None:
+        """Waits until the screen has answered the steps. `patient`: something may be loading."""
+        started = calm = time.monotonic()
+        last, moved = before, before is None
+        while (now := time.monotonic()) < started + (PATIENCE if patient else SETTLE):
             self.check()
+            waiting = patient and not moved and now - started < REACT
             if not screen.screen.wait_news(screen.screen.count, STILL):
+                if waiting:
+                    continue
+                return
+            picture = screen.screen.latest()
+            if last is None or _differs(last, picture):
+                last, calm, moved = picture, now, True
+            elif not waiting and now - calm >= CALM:
                 return
 
     # -- which window gets it ---------------------------------------------------------
@@ -303,8 +413,8 @@ class Hands:
         if guard.is_terminal(window.app) and not guard.is_terminal(app):
             raise DesktopError(f'That is a terminal. Pass app="{window.app}", so the user is asked.')
 
-    def _receiver(self, app: str, point: tuple[float, float] | None) -> None:
-        """Refuses unless the step would reach `app`."""
+    def _receiver(self, app: str, point: tuple[float, float] | None) -> Window:
+        """The window the step would reach. Refuses unless that is `app`."""
         front, under = self._windows([point] if point else [])
         target = under[0] if point and self._kwin is not None else front
         if target is None:
@@ -319,6 +429,12 @@ class Hands:
         if point:
             self._not_the_bubble(point)
             self._costly(target, point)
+        return target
+
+    def _may_send(self, window: Window, app: str) -> None:
+        """Enter sends a message in a chat or mail app: the call must name one, so the user is asked."""
+        if (word := guard.messenger(window.app, window.title)) and not guard.messenger(app):
+            raise DesktopError(f'Enter sends messages there. Pass app="{word}" for that step, so the user is asked.')
 
     def _bubble(self) -> dict[str, Any] | None:
         """Where pos's bubble is: on KDE it floats above the windows and is not one of them."""
@@ -353,15 +469,68 @@ class Hands:
         if name and guard.is_costly(name):
             raise DesktopError(f'That is "{name}". Use desktop_snapshot and desktop_click for it, so the user is asked.')
 
-    def _users_mouse(self) -> None:
-        """Stops when the user moved the mouse since pos last did."""
+    def _users_mouse(self, app: str) -> None:
+        """Ends the steps when the user moved the mouse since pos last did."""
         where = getattr(self._kwin, "cursor", None)
+        if time.monotonic() < self._hand_off:
+            self._cursor = where
         if self._cursor and where and max(abs(a - b) for a, b in zip(self._cursor, where, strict=True)) > MOVED:
+            if self._let_go(app):
+                raise DesktopError("The user took the mouse for a moment and let go. Go by the new picture, then carry on.")
             raise DesktopError("The user took the mouse. Stop here and ask before going on.")
+
+    def _let_go(self, app: str) -> bool:
+        """Waits for the user's mouse to rest. True when they left `app` in front: then pos may go on."""
+        self._release(self._screen)
+        last, rests = self._kwin.cursor, 0
+        for _ in range(round(HOLDING * 10)):
+            self.check()
+            self._sleep(0.1)
+            front, _under = self._windows()
+            last, rests = self._kwin.cursor, rests + 1 if self._kwin.cursor == last else 0
+            if rests >= LET_GO * 10:
+                return self._belongs(front, app)
+        return False
+
+    def numbers(self) -> list[tuple[str, str, str, tuple[int, int]]]:
+        """What can be pressed in the window in front: app, name, ref, and its corner on the 0 to 1000 grid."""
+        screen = self._open()
+        if self._kwin is None and os.environ.get("WAYLAND_DISPLAY"):
+            raise DesktopError("Numbers need KDE or X11: this desktop doesn't say where its windows are.")
+        self._sleep(0.15)  # the bubble is just giving the keyboard back
+        front, _ = self._windows()
+        if front is None:
+            raise DesktopError("No window is in front. Click the app first.")
+        if guard.is_terminal(front.app) or is_pos_title(front.title) or guard.is_blocked(front.app, front.title):
+            raise DesktopError("Numbers don't work in that window.")
+        (wx, wy), (ox, oy), (w, h) = front.origin if self._kwin is not None else (0, 0), screen.origin, screen.size
+        out = []
+        for app, name, ref, (x, y, _w, _h) in self.desktop.pressable(front.pid, self._kwin is not None):
+            at = round((wx + x - ox) / w * 1000), round((wy + y - oy) / h * 1000)
+            if all(0 <= v < 1000 for v in at):
+                out.append((app, name, ref, at))
+        return out
 
     # -- doing ------------------------------------------------------------------------
 
-    def do(self, app: str, steps: str) -> tuple[bytes, str]:
+    def quick(self, steps: str) -> str:
+        """A command from pos's own fixed list, in whichever app is in front."""
+        screen = self._open()
+        self._sleep(0.15)  # the bubble is just giving the keyboard back
+        front, _ = self._windows()
+        if front is None:
+            raise DesktopError("No window is in front. Click the app first.")
+        if guard.is_terminal(front.app):
+            raise DesktopError("Quick commands don't work in a terminal.")
+        self._cursor = None
+        try:
+            for step in parse(steps):
+                self._one(screen, front.app, step)
+        finally:
+            self._release(screen)
+        return "Done."
+
+    def do(self, app: str, steps: str) -> tuple[bytes | None, str]:
         todo = parse(steps)
         screen = self._open()
         self.check()
@@ -371,7 +540,15 @@ class Hands:
             self._sleep(0.2)
             if self._kwin is None and not self._belongs(front, app):
                 raise DesktopError(f"{app} isn't in front. Ask the user to click it, then try again.")
-        self._cursor, self._fired, self.film = None, [], None
+        # From here on, a mouse that moves without pos is the user's, also in a game played with keys.
+        self._cursor, self._fired, self.film = getattr(self._kwin, "cursor", None), [], None
+        self._hand_off = time.monotonic() + HAND_OFF
+        before, sent, recent = screen.screen.latest(), self._sent, time.monotonic() - self._sent_at < RECENT
+        last = todo[-1]
+        # Something may load after these. Not in a game or a video, which never stand still.
+        patient = last.verb in ("click", "double") or last.verb == "press" and KEYS["enter"] in last.keys
+        if patient and screen.screen.wait_news(screen.screen.count, STILL):
+            patient = not _differs(before, screen.screen.latest())
         done, problem, end = 0, "", time.monotonic() + MAX_SECONDS
         try:
             for step in todo:
@@ -391,11 +568,23 @@ class Hands:
             problem = str(e)
         finally:
             self._release(screen)
-        self._settle(screen)
-        picture, where = self.look()
+        self._settle(screen, before, patient)
+        picture, where = self.look(recall=False)
+        self._hide(before, getattr(self._kwin, "stack", []))  # as in the picture it is compared with
         said = f"Did {done} of {len(todo)} steps." if problem else f"Did {done} step{'s' * (done != 1)}."
         if self._fired:
             said += " Rules used: " + ", ".join(f"{i + 1}. {n} times" for i, n in enumerate(self._fired)) + "."
+        if not self._fired and not _differs(before, self._sent):
+            said += " Nothing on the screen changed."
+            if self._idle == (app, steps):
+                said += " The same steps did nothing twice: do something else."
+            self._idle = (app, steps)
+            if recent and sent is not None and not _differs(sent, self._sent):
+                # The model has this very picture; another would be a thousand tokens for nothing.
+                picture = None
+                said += " The last picture still holds (desktop_screen shows it again)."
+        else:
+            self._idle = None
         return picture, f"{'Error: ' + problem + ' ' if problem else ''}{said} {where}"
 
     def _one(self, screen: Any, app: str, step: Step) -> None:
@@ -403,9 +592,14 @@ class Hands:
         if step.verb == "wait":
             self._pause(step.numbers[0] / 1000)
             return
-        at = (step.numbers[0] / 1000, step.numbers[1] / 1000) if len(step.numbers) in (2, 4) and step.verb != "scroll" else None
-        self._receiver(app, at)
-        self._users_mouse()
+        place = step.place if step.verb == "scroll" else step.numbers if len(step.numbers) in (2, 4) else None
+        at = (place[0] / 1000, place[1] / 1000) if place else None
+        window = self._receiver(app, at)
+        if step.verb in ("press", "hold") and KEYS["enter"] in step.keys:
+            self._may_send(window, app)
+        if step.verb == "type" and self.desktop.password_focused(window.pid):
+            raise DesktopError("That is a password field, which pos doesn't fill in. Ask the user to type it.")
+        self._users_mouse(app)
         if at:
             self._move(screen, *at)
         if step.verb in ("click", "right", "middle", "double"):
@@ -453,11 +647,14 @@ class Hands:
         self._fired = [0] * len(step.rules)
         rested = [0.0] * len(step.rules)
         film: deque[Any] = deque(maxlen=FILM)
+        game, self._lasted = self._windows()[0], 0.0
         try:
             self._follow(screen, app, step, rested, film)
-        finally:
+        finally:  # after a Stop too: those rules were still playing
             if film:
                 self.film = _strip(list(film))
+            if game and any(self._fired):
+                self.games.keep(game.app, game.title, step.text, self._lasted)
         return time.monotonic() - started
 
     def _follow(self, screen: Any, app: str, step: Step, rested: list[float], film: deque[Any]) -> None:
@@ -467,18 +664,22 @@ class Hands:
             self.check()
             if now - glanced >= GLANCE:
                 self._receiver(app, None)  # else it would go on watching whatever came in front
+                self._users_mouse(app)
                 glanced = now
             if not screen.screen.wait_news(seen, 0.1):
                 if now - news > FROZEN:
                     break
                 continue
             news, seen = now, screen.screen.count
+            self._lasted = now - started
             picture = screen.screen.latest()
             if now - filmed >= FILM_GAP:
-                film.append(picture)
+                shot = picture.copy()
+                self._hide(shot, getattr(self._kwin, "stack", []))
+                film.append(shot)
                 filmed = now
             for i, rule in enumerate(step.rules):
-                if now < rested[i] or not all((_patch(picture, x, y) == name) is wanted for x, y, name, wanted in rule.conditions):
+                if now < rested[i] or not all(_shows(picture, place, name) is wanted for place, name, wanted in rule.conditions):
                     continue
                 self._fired[i] += 1
                 rested[i] = now + REST
@@ -495,6 +696,7 @@ class Hands:
             seconds -= 0.05
 
     def _move(self, screen: Any, x: float, y: float) -> None:
+        self._hand_off = 0.0  # from now on pos knows where it put the mouse
         screen.move(x, y)
         self._cursor = (screen.origin[0] + x * (screen.size[0] - 1), screen.origin[1] + y * (screen.size[1] - 1))
 
@@ -508,6 +710,16 @@ class Hands:
             getattr(screen, kind)(what, False)
 
 
+def _differs(a: Any, b: Any) -> bool:
+    """Whether two pictures show more than a caret's or a clock's difference."""
+    from PIL import ImageChops
+
+    if a.size != b.size:
+        return True
+    changed = ImageChops.difference(a, b).convert("L").point(lambda v: 255 if v > 20 else 0)
+    return changed.histogram()[255] > SPECKS
+
+
 def _strip(pictures: list[Any]) -> bytes:
     """Pictures side by side, three to a row, oldest first."""
     from PIL import Image
@@ -519,6 +731,19 @@ def _strip(pictures: list[Any]) -> bytes:
     out = io.BytesIO()
     sheet.save(out, "JPEG", quality=JPEG_QUALITY)
     return out.getvalue()
+
+
+def _shows(picture: Any, place: tuple[int, ...], name: str) -> bool:
+    if len(place) == 2:
+        return _patch(picture, *place) == name
+    w, h = picture.size
+    left, top, right, bottom = place[0] * w // 1000, place[1] * h // 1000, place[2] * w // 1000, place[3] * h // 1000
+    area = picture.crop((left, top, max(left + 1, right), max(top + 1, bottom)))
+    # Every few pixels is enough, and keeps this well under a frame's time.
+    small = area.resize((min(area.width, SAMPLES), min(area.height, SAMPLES)), 0)
+    raw = small.tobytes()
+    count = sum(colour(*raw[i:i + 3]) == name for i in range(0, len(raw), 3))
+    return count >= max(1, SHARE * small.width * small.height)
 
 
 def _patch(picture: Any, x: int, y: int) -> str:

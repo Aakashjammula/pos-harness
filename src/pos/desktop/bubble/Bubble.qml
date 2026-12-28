@@ -91,7 +91,7 @@ Item {
     // -- what the keys and buttons do -----------------------------------------
 
     function send() {
-        if (!field.text.trim() || view.busy || approval) return;
+        if (!field.text.trim() || approval) return;
         act({ do: "send", text: field.text });
         field.text = "";
         leaveField();  // the app being used gets the keyboard back
@@ -318,7 +318,7 @@ Item {
                     elide: Text.ElideRight
                     wrapMode: Text.NoWrap
                     color: root.look.muted
-                    text: root.view.voice === "starting" ? "Starting the microphone…" : root.hearing ? root.view.heard || "Listening…" : "Ask pos to do something"
+                    text: root.view.voice === "starting" ? "Starting the microphone…" : root.hearing ? root.view.heard || "Listening…" : root.view.busy ? "Change what pos is doing" : "Ask pos to do something"
                 }
                 // Only a click here asks for the keyboard.
                 TapHandler {
@@ -333,7 +333,6 @@ Item {
                 Press {
                     objectName: "mic"
                     visible: !!root.view.mic
-                    enabled: !root.view.busy
                     look: root.look; icon: "mic"; hint: root.hearing ? "Stop listening" : "Speak"
                     ink: root.hearing ? "white" : root.look.muted
                     fill: root.hearing ? root.look.danger : "transparent"
@@ -341,7 +340,7 @@ Item {
                 }
                 Press {
                     objectName: "send"
-                    enabled: !root.view.busy && !!field.text.trim()
+                    enabled: !!field.text.trim()
                     look: root.look; icon: "send"; hint: "Send"; ink: "white"; fill: root.look.accent
                     onPressed: root.send()
                 }

@@ -130,7 +130,8 @@ class Desktop:
         if not found:
             if guard.is_blocked(name):
                 raise DesktopError(f"{name} is off limits: pos never uses password managers or permission dialogs.")
-            raise DesktopError(f"No app called {name!r} is open and readable. See desktop_windows.")
+            raise DesktopError(f"No app called {name!r} is open and readable. See desktop_windows. A browser that was open before pos "
+                               "must be opened again to be readable; until then use it by sight.")
         return found
 
     # -- pos itself -----------------------------------------------------------
@@ -253,6 +254,21 @@ class Desktop:
         while node is not None and not is_control(node):
             node = node.parent
         return label(node) if node is not None else ""
+
+    def password_focused(self, pid: int) -> bool:
+        """Whether what is typed now would go into a password field, as far as the app says."""
+        app = next((a for a in self.bus.apps() if a.pid == pid), None)
+        return app is not None and any(is_password(n) and "focused" in n.states for _, parts in self._read(app)[0] for n in parts)
+
+    def pressable(self, pid: int, in_window: bool) -> list[tuple[str, str, str, tuple[int, int, int, int]]]:
+        """What can be pressed in an app's front window: app, name, ref and place of each."""
+        app = next((a for a in self._apps() if a.pid == pid), None)
+        windows = self._read(app)[0] if app else []
+        parts = next((p for w, p in windows if "active" in w.states), windows[0][1] if windows else [])
+        nodes = [n for n in parts if is_control(n) and not is_password(n) and n.role != "terminal" and {"Action", "Component"} <= n.interfaces
+                 and "showing" in n.states and n.states & {"enabled", "sensitive"} and label(n) != guard.UNNAMED]
+        return [(self._id(app), label(n), self._ref(n, app), place)
+                for n, place in zip(nodes, self.bus.places(nodes, in_window), strict=True) if place]
 
     # -- acting -----------------------------------------------------------------
 

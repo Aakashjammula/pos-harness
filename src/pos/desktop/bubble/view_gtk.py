@@ -105,7 +105,7 @@ class Bubble:
 
     def send(self):
         text = self.field.get_text().strip()
-        if text and not self.view.get("busy") and not self.view.get("approval"):
+        if text and not self.view.get("approval"):
             self.act({"do": "send", "text": text})
             self.field.set_text("")
 
@@ -148,9 +148,7 @@ class Bubble:
         self.note.set_text(note)
         self.note.set_visible(bool(note))
         self.row.set_visible(not approval)
-        self.go.set_sensitive(not busy)
         self.mic.set_visible(state["mic"])
-        self.mic.set_sensitive(not busy)
         self.mic.set_label("Listening…" if hearing else "Speak")
         if hearing and state["heard"]:
             self.line.set_text(state["heard"])

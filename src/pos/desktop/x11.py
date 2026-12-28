@@ -60,6 +60,12 @@ class X11:
         picture.thumbnail((MAX_EDGE, MAX_EDGE))
         return picture.convert("RGB")
 
+    def sharp(self) -> Any:
+        """One picture at the screen's full size."""
+        from PIL import ImageGrab
+
+        return ImageGrab.grab(xdisplay="").convert("RGB")
+
     def wait_news(self, seen: int, timeout: float) -> bool:
         time.sleep(min(timeout, 0.1))  # X11 is asked for pictures; nothing announces them
         return True

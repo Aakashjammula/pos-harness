@@ -2,6 +2,7 @@
 
   GET  /bubble        Whether it is open, and why it can't be if it can't.
   POST /bubble/start  Opens it (or opens it up again).
+  POST /bubble/quick  Does a command that needs no model ("scroll down"), or says it isn't one.
   POST /bubble/stop   Closes it. It also closes when pos stops.
 """
 
@@ -13,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from pos import db, http_headers, mcp, modes
+from pos.desktop import quick
 from pos.desktop.bubble import process
 
 router = APIRouter(prefix="/bubble", tags=["bubble"])
@@ -68,6 +70,23 @@ def start_bubble(body: StartBody, request: Request) -> dict:
     except process.BubbleError as e:
         raise HTTPException(status_code=409, detail=f"Can't open the bubble: {e}.") from e
     return {"running": True, "desktop_control": on}
+
+
+class QuickBody(BaseModel):
+    text: str
+
+
+@router.post("/quick")
+def quick_command(body: QuickBody) -> dict:
+    found = quick.match(body.text)
+    if found is None:
+        raise HTTPException(status_code=422, detail="That isn't a quick command.")
+    if not mcp.load_settings()["desktop_control"]:
+        raise HTTPException(status_code=409, detail=_OFF)
+    try:
+        return {"said": mcp.registry.call_internal("desktop", "desktop_quick", found)}
+    except Exception as e:  # noqa: BLE001 -- shown in the bubble
+        raise HTTPException(status_code=409, detail=f"That didn't work ({type(e).__name__}). Is the desktop connector running?") from e
 
 
 @router.post("/stop")

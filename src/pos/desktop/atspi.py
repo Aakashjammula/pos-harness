@@ -79,6 +79,7 @@ class Atspi:
         from jeepney.io.blocking import open_dbus_connection
 
         self.check: Callable[[], None] = _nothing
+        self._woken: set[str] = set()
         self._session = open_dbus_connection("SESSION")
         self._conn = open_dbus_connection(self._ask_session("org.a11y.Bus", "GetAddress"))
 
@@ -184,6 +185,7 @@ class Atspi:
 
         `skip` says which parts to leave out, with all they contain.
         """
+        self._wake(window)
         level, total = [window], 1
         while level:
             replies = self._many([(n.bus, n.path, _IFACE + "Accessible", "GetChildren", None, ()) for n in level])
@@ -203,6 +205,21 @@ class Atspi:
             if not complete:
                 return False
         return True
+
+    def _wake(self, window: Node) -> None:
+        """Chromium, and the apps built on it, show an empty window until
+        asked something only a screen reader asks. Once for each app."""
+        if window.bus in self._woken:
+            return
+        self._woken.add(window.bus)
+        self._call(window, "Accessible", "GetAttributes")
+        for tries in range(12):
+            reply = self._call(window, "Accessible", "GetChildren")
+            if reply is None or reply[0]:
+                if tries:  # it was asleep: the page comes a little after the window
+                    time.sleep(0.6)
+                return
+            time.sleep(0.1)
 
     def _describe(self, nodes: list[Node]) -> None:
         """Fills in role, name, states, interfaces, and text where there is any."""
@@ -240,9 +257,16 @@ class Atspi:
         self._describe([now])
         return now if now.role else None
 
+    def places(self, nodes: list[Node], in_window: bool) -> list[tuple[int, int, int, int] | None]:
+        """Where each part is (x, y, width, height), from the window's corner or the screen's."""
+        replies = self._many([(n.bus, n.path, _IFACE + "Component", "GetExtents", "u", (int(in_window),)) for n in nodes])
+        return [tuple(r[0]) if r and r[0][2] > 0 and r[0][3] > 0 else None for r in replies]
+
     def at(self, app: App, x: float, y: float) -> Node | None:
         """The deepest part at a place inside the app's front window."""
         node = next(iter(self.windows(app)), None)
+        if node is not None:
+            self._wake(node)
         for _ in range(12):
             if node is None or "Component" not in node.interfaces:
                 break

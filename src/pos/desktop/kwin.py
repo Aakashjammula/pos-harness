@@ -45,6 +45,10 @@ points.forEach(function (p) {
   }
   out.at.push(info(found));
 });
+out.stack = stack.filter(shown).map(function (w) {
+  var g = w.frameGeometry;
+  return [String(w.caption), String(w.resourceClass), [g.x, g.y, g.width, g.height], Boolean(w.normalWindow || w.dialog)];
+});
 callDBus("%s", "/pos", "dev.pos.Desktop", "Answer", JSON.stringify(out));
 """
 
@@ -63,6 +67,8 @@ class KWin:
 
         self._conn = open_dbus_connection("SESSION")
         self.cursor: tuple[float, float] | None = None  # where the mouse was at the last look
+        # Every window that shows then, back to front: title, app, place, and whether it hides what is behind it.
+        self.stack: list[tuple[str, str, tuple[float, ...], bool]] = []
         self._call("/Scripting", "org.freedesktop.DBus.Peer", "Ping")
 
     def close(self) -> None:
@@ -109,6 +115,7 @@ class KWin:
             raise DesktopError("KWin didn't say which window is in front.")
 
         self.cursor = tuple(answer["cursor"])
+        self.stack = [(title, app, tuple(place), solid) for title, app, place, solid in answer["stack"]]
 
         def window(w: dict | None) -> Window | None:
             return Window(w["title"], w["app"], int(w["pid"] or 0), tuple(w["origin"])) if w else None

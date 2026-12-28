@@ -12,6 +12,7 @@
                        `done {text, model, finish_reason,
                        reasoning_effort, usage, tool_calls}`,
                        `error {message}`.
+  POST /chat/stop-all  Stop every reply that is running (`pos stop`).
   POST /chat/stop      Stop a reply mid-way. The stream then ends with its
                        usual `done`, `finish_reason` "stopped".
   GET  /sessions       List past sessions, newest first.
@@ -1488,6 +1489,16 @@ async def chat_stop(body: StopBody):
     run.stop.set()
     mcp.stop_desktop()  # a connector call in progress doesn't see run.stop
     return {"stopped": True}
+
+
+@app.post("/chat/stop-all")
+async def chat_stop_all():
+    """Stops every reply that is running: one command to put on a key (`pos stop`)."""
+    runs = [r for r in list(_RUNS.values()) if not r.worker.done()]
+    for run in runs:
+        run.stop.set()
+    mcp.stop_desktop()
+    return {"stopped": len(runs)}
 
 
 @app.get("/sessions")

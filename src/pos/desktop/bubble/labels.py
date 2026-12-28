@@ -39,6 +39,8 @@ def live(tool: str, args: dict[str, Any]) -> str:
     verb = _VERBS.get(name)
     if verb is None:
         verb = name.replace("_", " ").capitalize()
+    if name == "point":
+        return "Showing you where"
     if name in ("windows", "wait", "move"):
         return verb
     if name == "do":
