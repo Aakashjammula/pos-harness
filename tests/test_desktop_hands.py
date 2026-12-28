@@ -658,3 +658,17 @@ def test_the_best_rules_are_shown_after_a_first_click_too():
     h.games = SimpleNamespace(best=lambda *_a: ("if 1 1 is red: press Up", 40.0), keep=lambda *_a: None)
     assert "Saved by pos" in h.do("chromium", "press a")[1]
     assert "Saved by pos" not in h.do("chromium", "press b")[1]  # once is enough
+
+
+def test_typing_into_a_named_field_needs_its_window_in_front():
+    from pos.desktop.atspi import App
+
+    h, screen, kwin = make(Window("Form", "chromium", 5))
+    h.type_into(App("b", "Chromium", 5), "Form", lambda: True, [("press", "ctrl+a"), ("type", 'a"')])
+    assert [d[1] for d in screen.did if d[2]] == [0xFFE3, ord("a"), ord("a"), ord('"')]
+    for front, focused, why in ((GAME, True, "in front"), (Window("Form", "org.kde.konsole", 5), True, "terminal"),
+                                (Window("Form", "chromium", 5), False, "keyboard")):
+        h, screen, _ = make(front)
+        with pytest.raises(DesktopError, match=why):
+            h.type_into(App("b", "Chromium", 5), "Form", lambda focused=focused: focused, [("type", "x")])
+        assert screen.did == []

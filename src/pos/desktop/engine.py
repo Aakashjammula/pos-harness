@@ -102,6 +102,8 @@ class Desktop:
         self._shown: dict[str, tuple[Node, App, str]] = {}  # ref -> the control, its app, the label shown
         self._count = 0
         self.options = Options()
+        # Types with the keyboard into a control that has it: hands.py, for apps that take no text by name.
+        self.typist: Callable[[App, str, Callable[[], bool], list[tuple[str, str]]], None] | None = None
 
     # -- finding apps -------------------------------------------------------
 
@@ -339,8 +341,12 @@ class Desktop:
         node, owner = self._control(app, element, ref)
         if is_password(node):
             raise DesktopError("pos doesn't fill in passwords. Ask the user to type it.")
-        if "EditableText" not in node.interfaces or node.role == "terminal":
+        if node.role == "terminal":
             raise DesktopError(f'"{label(node)}" can\'t be typed into.')
+        if "EditableText" not in node.interfaces:
+            if "editable" not in node.states or self.typist is None:
+                raise DesktopError(f'"{label(node)}" can\'t be typed into.')
+            return self._type_with_keys(node, owner, text, replace_all)
         # A one-line field is replaced, as in a browser. A document is added
         # to: replacing one by mistake would lose the user's writing.
         length = self.bus.length(node)
@@ -354,4 +360,37 @@ class Desktop:
         if not arrived:
             why = "The app refused the text." if not done else "The app took the text, but it doesn't show as typed."
             return f'{why} Take a desktop_snapshot before trying anything else.'
+        return f'{"Added to the end of" if add else "Typed into"} "{label(node)}". It now reads: "{_value(now)}"'
+
+    def _type_with_keys(self, node: Node, owner: App, text: str, replace_all: bool) -> str:
+        """For browsers: they show their fields by name, but take text only from the keyboard."""
+        def focused() -> bool:
+            self.bus.focus(node)
+            for _ in range(10):
+                self._sleep(0.05)
+                now = self.bus.refresh(node)
+                if now is not None and "focused" in now.states:
+                    return not is_password(now)
+            return False
+
+        length, many = self.bus.length(node), "multi_line" in node.states
+        add = many and length > 0 and not replace_all
+        window = node
+        while window.parent is not None:
+            window = window.parent
+        text = text.replace("\r", "").replace("\t", " ")  # Tab would leave the field
+        lines = text.split("\n") if many else [" ".join(text.split("\n"))]
+        steps = [("press", "ctrl+End")] if add else [("press", "ctrl+a")] if length else []
+        if not add and length and not text:
+            steps.append(("press", "Backspace"))
+        for i, line in enumerate(lines):
+            if i:
+                steps.append(("press", "shift+Enter"))  # a new line; Enter alone could send a message
+            if line:
+                steps.append(("type", line))
+        self.typist(owner, window.name, focused, steps)
+        self._sleep(SETTLE[0])
+        now = self.bus.refresh(node)
+        if now is None or _words(text)[:200] not in _words(now.text):
+            return "The text was typed, but it doesn't show there. Take a desktop_snapshot before trying anything else."
         return f'{"Added to the end of" if add else "Typed into"} "{label(node)}". It now reads: "{_value(now)}"'

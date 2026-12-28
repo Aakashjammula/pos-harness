@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from pos.desktop import guard
-from pos.desktop.atspi import DesktopError
+from pos.desktop.atspi import App, DesktopError
 from pos.desktop.engine import Desktop, clean, is_pos_title, label
 from pos.desktop.games import Games
 from pos.desktop.kwin import KWin, Window
@@ -580,6 +580,28 @@ class Hands:
         finally:
             self._release(screen)
         return "Done."
+
+    def type_into(self, app: App, title: str, focused: Callable[[], bool], steps: list[tuple[str, str]]) -> None:
+        """Types into a control of `app` that takes text only from the keyboard, once it has it."""
+        screen = self._open()
+        self.check()
+        front, _ = self._windows()
+        if front is None or front.pid != app.pid or front.title != title:
+            front, _ = self._windows(activate=title)
+            self._sleep(0.2)
+            front, _ = self._windows()
+        if front is None or front.pid != app.pid:
+            raise DesktopError(f"{app.name or app.process} isn't in front. Ask the user to click it, then try again.")
+        if guard.is_terminal(front.app):
+            raise DesktopError("That is a terminal, which pos doesn't type into by name.")
+        if not focused():
+            raise DesktopError("The app didn't give that field the keyboard. Try another way.")
+        self._cursor = None
+        try:
+            for verb, what in steps:
+                self._one(screen, front.app, Step("type", text=what) if verb == "type" else Step("press", keys=_keys(what)))
+        finally:
+            self._release(screen)
 
     def do(self, app: str, steps: str) -> tuple[bytes | None, str]:
         todo = parse(steps)

@@ -135,6 +135,7 @@ class Session:
                 desktop = self._open()
                 desktop.bus.check = check
                 desktop.options = chosen = self.options()
+                desktop.typist = lambda *args: self.hands().type_into(*args)
                 guard.set_private(chosen.private_apps)
                 if self._hands is not None:
                     self._hands.options = chosen

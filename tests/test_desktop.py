@@ -425,3 +425,51 @@ def test_says_why_it_cannot_run(tmp_path, monkeypatch):
 def test_the_prompt_mentions_it_only_when_on():
     assert "mcp__desktop__" in connector_bullet({"desktop"})
     assert "mcp__desktop__" not in connector_bullet({"playwright"})
+
+
+# -- fields that take text only from the keyboard (browsers) ------------------------
+
+
+def _web_field(text="", states=(), focus=True):
+    field = node("entry", "Your name", text=text, states=("editable", *states))
+    field.interfaces = field.interfaces | {"Text"}
+    app = App(":1", "Chromium", 5, "chromium")
+    bus, typed = FakeBus((app, [node("frame", "Test page", children=[field])])), []
+    bus.focus = lambda n: setattr(n, "states", n.states | {"focused"}) if focus else None
+    d = Desktop(bus, sleep=lambda _s: None)
+
+    def typist(owner, title, focused, steps):
+        assert (owner.pid, title) == (5, "Test page")
+        if not focused():
+            raise DesktopError("no keyboard")
+        typed.extend(steps)
+        field.text = "".join(t if v == "type" else "\n" if t == "shift+Enter" else "" for v, t in steps)
+
+    d.typist = typist
+    d.snapshot("Chromium")
+    return d, typed, next(iter(d._shown))
+
+
+def test_a_web_field_is_typed_into_with_keys():
+    d, typed, ref = _web_field()
+    assert 'Typed into "Your name"' in d.type("Chromium", "Your name", ref, 'Say "hi"\\ now\tplease\nAna')
+    assert typed == [("type", 'Say "hi"\\ now please Ana')]  # one line: no Enter, which could send it
+
+
+def test_what_a_web_field_holds_is_replaced_and_a_long_one_is_added_to():
+    d, typed, ref = _web_field("old")
+    d.type("Chromium", "Your name", ref, "new")
+    assert typed == [("press", "ctrl+a"), ("type", "new")]
+    d, typed, ref = _web_field("old", ("multi_line",))
+    d.type("Chromium", "Your name", ref, "a\nb")
+    assert typed == [("press", "ctrl+End"), ("type", "a"), ("press", "shift+Enter"), ("type", "b")]
+
+
+def test_nothing_is_typed_unless_the_field_has_the_keyboard():
+    d, typed, ref = _web_field(focus=False)
+    with pytest.raises(DesktopError, match="no keyboard"):
+        d.type("Chromium", "Your name", ref, "new")
+    assert typed == []
+    d.typist = None
+    with pytest.raises(DesktopError, match="can't be typed into"):
+        d.type("Chromium", "Your name", ref, "new")

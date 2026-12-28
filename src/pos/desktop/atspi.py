@@ -327,6 +327,10 @@ class Atspi:
                 return known[wanted.lower()]
         return None
 
+    def focus(self, node: Node) -> None:
+        """Asks the app to give a control the keyboard. Whether it did shows in its states."""
+        self._call(node, "Component", "GrabFocus")
+
     def length(self, node: Node) -> int:
         reply = self._many([self._prop(node, "Text", "CharacterCount")])[0]
         return int(reply[0][1]) if reply else 0
