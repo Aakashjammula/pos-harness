@@ -186,20 +186,45 @@ def _verdict(reply: Any) -> Verdict:
     return parsed
 
 
+def _record(tool: str, args: dict[str, Any], verdict: Verdict, started: float) -> Verdict:
+    """Each check, timed, appended to POS_AUTO_MODE_LOG (JSON lines) when set: for measuring its cost."""
+    import time
+
+    path = os.environ.get("POS_AUTO_MODE_LOG", "").strip()
+    secs = time.monotonic() - started
+    logger.info("auto mode check: %s %s in %.1fs (%s)", tool, "allow" if verdict.allow else "block", secs, verdict.reason)
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"tool": tool, "action": describe(tool, args)[:300], "allow": verdict.allow,
+                                    "reason": verdict.reason, "secs": round(secs, 2)}) + "\n")
+        except OSError:
+            pass
+    return verdict
+
+
 def review(model: Any, folder: str | None, messages: list[Any], tool: str, args: dict[str, Any]) -> Verdict:
+    import time
+
+    started = time.monotonic()
     try:
-        return _verdict(model.invoke(_prompt(folder, messages, tool, args)))
+        verdict = _verdict(model.invoke(_prompt(folder, messages, tool, args)))
     except Exception as exc:  # noqa: BLE001 -- a failed check blocks, as Claude Code does
         logger.warning("auto mode check failed: %s", exc)
-        return Verdict(False, f"the safety check could not run ({type(exc).__name__}), so the action was blocked")
+        verdict = Verdict(False, f"the safety check could not run ({type(exc).__name__}), so the action was blocked")
+    return _record(tool, args, verdict, started)
 
 
 async def areview(model: Any, folder: str | None, messages: list[Any], tool: str, args: dict[str, Any]) -> Verdict:
+    import time
+
+    started = time.monotonic()
     try:
-        return _verdict(await model.ainvoke(_prompt(folder, messages, tool, args)))
+        verdict = _verdict(await model.ainvoke(_prompt(folder, messages, tool, args)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("auto mode check failed: %s", exc)
-        return Verdict(False, f"the safety check could not run ({type(exc).__name__}), so the action was blocked")
+        verdict = Verdict(False, f"the safety check could not run ({type(exc).__name__}), so the action was blocked")
+    return _record(tool, args, verdict, started)
 
 
 def block_message(reason: str, paused: bool) -> str:
