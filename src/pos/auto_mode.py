@@ -146,6 +146,17 @@ def transcript(messages: list[Any]) -> str:
     return joined
 
 
+_TOO_LONG = ("the action is too long for the safety check to read in full; put the commands in a script file in "
+             "the folder and run that, or split them")
+
+
+def _too_long(tool: str, args: dict[str, Any]) -> bool:
+    """The classifier sees only the first _ACTION_CHARS: past that, a dangerous tail would go unread."""
+    if tool in ("execute", "start_background_command"):
+        return len(str(args.get("command", ""))) > _ACTION_CHARS
+    return len(json.dumps(args, ensure_ascii=False)) > _ACTION_CHARS
+
+
 def describe(tool: str, args: dict[str, Any]) -> str:
     if tool in ("execute", "start_background_command"):
         body = str(args.get("command", ""))
@@ -207,6 +218,8 @@ def review(model: Any, folder: str | None, messages: list[Any], tool: str, args:
     import time
 
     started = time.monotonic()
+    if _too_long(tool, args):
+        return _record(tool, args, Verdict(False, _TOO_LONG), started)
     try:
         verdict = _verdict(model.invoke(_prompt(folder, messages, tool, args)))
     except Exception as exc:  # noqa: BLE001 -- a failed check blocks, as Claude Code does
@@ -219,6 +232,8 @@ async def areview(model: Any, folder: str | None, messages: list[Any], tool: str
     import time
 
     started = time.monotonic()
+    if _too_long(tool, args):
+        return _record(tool, args, Verdict(False, _TOO_LONG), started)
     try:
         verdict = _verdict(await model.ainvoke(_prompt(folder, messages, tool, args)))
     except Exception as exc:  # noqa: BLE001

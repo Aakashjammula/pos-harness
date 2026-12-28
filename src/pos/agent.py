@@ -1223,9 +1223,16 @@ def _in_folder_paths(command: str, root: str | None, *, trusted: bool = True) ->
         words = shlex.split(re.sub(r"(\d*>>?|<)\s*", " ", command))
     except ValueError:
         return False
+    if "$" in command or "`" in command:
+        return False  # $HOME, ${X}, $(...): where it points isn't known until the shell runs it
     dirs = [Path(d) for d in _working_dirs(root, trusted=trusted)]
     for w in words[1:]:
         value = w.split("=", 1)[1] if w.startswith("-") and "=" in w else w
+        if w.startswith("-") and not w.startswith("--") and len(w) > 2 and w[2] in "/~.":
+            value = w[2:]  # an attached short option: cp -t/somewhere
+        if not value.startswith("-") and not value.startswith(("/", "~")) and dirs and \
+                not cmd_checks._inside(value, dirs, Path(root) if root else None):
+            return False  # a relative path that leaves the folder, e.g. through a symlink
         has_traversal = value == ".." or value.startswith("../") or "/../" in value or value.endswith("/..")
         if (value.startswith(("/", "~")) or has_traversal) and not cmd_checks._inside(value, dirs, None):
             if not has_traversal and (value in ("/dev/null",) or value.startswith(("/tmp/", "/dev/std"))):

@@ -40,7 +40,7 @@ _GIT_READERS = frozenset({
 _WRITING_OPTIONS = {
     "find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
              "-files0-from"),
-    "sort": ("-o", "--output"),
+    "sort": ("-o", "--output", "--compress-program"),
     "file": ("-m", "--magic-file", "-f", "--files-from"),
     "which": ("-i", "--read-alias", "--read-functions"),
     "rg": ("--pre",),
@@ -78,16 +78,28 @@ def _inside(path: str, dirs: list[Path], cwd: Path | None) -> bool:
     raw = os.path.expanduser(path)
     p = Path(raw) if os.path.isabs(raw) else (cwd or dirs[0]) / raw
     try:
-        resolved = Path(os.path.normpath(p))
+        # realpath: a symlink inside the folder that points outside is outside
+        resolved = Path(os.path.realpath(p))
     except (OSError, ValueError):
         return False
     for d in dirs:
         try:
-            resolved.relative_to(Path(os.path.normpath(d)))
+            resolved.relative_to(Path(os.path.realpath(d)))
             return True
         except ValueError:
             continue
     return False
+
+
+def _names_option(arg: str, opt: str) -> bool:
+    """`arg` sets `opt`: exactly, with `=value`, attached to a short option (`-ofile`), or as an
+    unambiguous-looking abbreviation of a long one (`--compress=sh`; GNU and git accept those)."""
+    if arg == opt or arg.startswith(opt + "="):
+        return True
+    if len(opt) == 2 and opt[0] == "-" and opt[1] != "-":
+        return arg.startswith(opt) and not arg.startswith("--")
+    name = arg.split("=", 1)[0]
+    return opt.startswith("--") and name.startswith("--") and len(name) >= 5 and opt.startswith(name)
 
 
 def _git_read_only(words: list[str]) -> bool:
@@ -99,8 +111,10 @@ def _git_read_only(words: list[str]) -> bool:
     if i >= len(words):
         return False
     sub, rest = words[i], words[i + 1:]
-    if any(a.startswith(("--output", "--ext-diff", "--textconv", "-o")) for a in rest):
-        return False
+    if any(a.startswith(("--output", "--ext-diff", "--textconv", "-o", "-O"))
+           or any(_names_option(a, o) for o in ("--open-files-in-pager", "--output", "--ext-diff", "--textconv"))
+           for a in rest):
+        return False  # -O/--open-files-in-pager runs a program on the matches
     if sub in _GIT_READERS:
         return True
     if sub == "branch":
@@ -137,7 +151,7 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
     elif prog not in _READERS:
         return False
     for opt in _WRITING_OPTIONS.get(prog, ()):
-        if any(a == opt or a.startswith(opt + "=") for a in args):
+        if any(_names_option(a, opt) for a in args):
             return False
     if prog == "ps":
         bsd = [a for a in args if not a.startswith("-")]
@@ -151,9 +165,8 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
             if a.startswith("-") and "=" not in a:
                 continue
             value = a.split("=", 1)[1] if a.startswith("-") else a
-            if value.startswith(("/", "~", "..")) or "/../" in value:
-                if not _inside(value, dirs, cwd):
-                    return False
+            if value and not _inside(value, dirs, cwd):
+                return False  # outside, or a symlink inside the folder that points outside
     return True
 
 
@@ -203,7 +216,8 @@ def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str 
             if up == p:
                 break
             p = up
-    for m in _RM.finditer(line):
+    unquoted = line.replace('"', "").replace("'", "")  # "rm" -rf / and r''m -rf / are rm too
+    for m in [*_RM.finditer(line), *(_RM.finditer(unquoted) if unquoted != line else ())]:
         try:
             targets = [t for t in shlex.split(m.group(2), posix=True) if not t.startswith("-")]
         except ValueError:
