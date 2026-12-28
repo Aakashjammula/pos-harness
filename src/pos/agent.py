@@ -793,10 +793,19 @@ HEADLESS_NOTE = (
     "questions or offering further work."
 )
 _FINISH_NUDGE = (
-    "No one can answer questions in this run. If any part of the task is still undone, do it now with your "
-    "tools, choosing the most reasonable option and saying which you chose. Then give your final answer "
-    "without asking anything."
+    "No one will reply in this run. If any part of the task is still undone, including steps you just described, "
+    "do it now with your tools, choosing the most reasonable option and saying which you chose. Then give your "
+    "final answer without asking anything."
 )
+# A reply that only announces work ("Here's how I'll apply...") and ends the turn. Small models do this after
+# reading the inputs; nothing will come back to them in a headless run.
+_ANNOUNCES = re.compile(
+    r"\b(here'?s (how|what) i'?ll|here is (how|what) i will|i'?ll (now|start|begin|proceed|go ahead)|"
+    r"i will (now|start|begin|proceed)|next,? i'?ll|now i'?ll|i'?m going to|let me (now )?(start|begin|proceed))\b",
+    re.I,
+)
+_FINISHED = re.compile(
+    r"\b(done|wrote|written|created|saved|updated|fixed|completed|finished|all \d* ?tests? pass|tests pass)\b", re.I)
 _ASKS_USER = re.compile(
     r"\b(should i|shall i|would you like|do you want|want me to|could you (confirm|clarify|tell|provide|let)|"
     r"can you (confirm|clarify|tell|provide)|which (one|option|would you)|let me know (if|whether|which))\b",
@@ -811,7 +820,9 @@ def _asks_user(response: Any) -> bool:
         return False
     text = (last.text if hasattr(last, "text") else str(last.content)).strip()
     tail = text[-300:]
-    return tail.endswith("?") and bool(_ASKS_USER.search(tail))
+    if tail.endswith("?") and _ASKS_USER.search(tail):
+        return True
+    return bool(_ANNOUNCES.search(text[:600] + "\n" + tail)) and not _FINISHED.search(text)
 
 
 class FinishCheckMiddleware(AgentMiddleware):
