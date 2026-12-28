@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import logging
 import json
 import os
 import sys
@@ -134,6 +135,7 @@ def run_headless(
     resume: str | None = None,
     stdin_text: str | None = None,
     checkpointer: Any = None,
+    connectors: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Runs one headless turn through the pos agent and prints formatted output.
 
@@ -148,6 +150,9 @@ def run_headless(
         output_format: One of `text`, `json`, `stream-json`.
         max_turns: Soft turn budget converted to LangGraph `recursion_limit`.
         resume: Existing `thread_id` to continue from the checkpointer.
+        connectors: Start pos's connectors (web search, browser, mcp.json)
+            for this run, as the server does at startup. Without them a
+            headless run had no web or browser tools at all.
         stdin_text: Optional piped stdin content combined with `prompt`.
         checkpointer: Optional LangGraph checkpointer (primarily for tests).
             When omitted, opens `SqliteSaver` at `db.DB_PATH`.
@@ -222,6 +227,9 @@ def run_headless(
             cp = stack.enter_context(SqliteSaver.from_conn_string(str(db.DB_PATH)))
         else:
             cp = checkpointer
+
+        if connectors and _start_connectors():
+            stack.callback(_stop_connectors)
 
         try:
             compiled = agent_mod.build_agent(
@@ -340,6 +348,33 @@ def run_headless(
     }
     _emit_result(output_format, result, started_stream=started_stream)
     return 0, result
+
+
+def _start_connectors() -> bool:
+    """Starts the connectors (web search, browser, mcp.json) unless they run already.
+
+    True when this call started them, so the caller stops them at the end. A
+    connector that fails to start is skipped, as in the server.
+    """
+    from pos import mcp
+
+    if mcp.registry.tools():
+        return False
+    try:
+        mcp.registry.start(mcp.load_configs())
+    except Exception:  # noqa: BLE001 -- the run goes on without connectors
+        logging.getLogger(__name__).warning("connectors failed to start", exc_info=True)
+        return False
+    return True
+
+
+def _stop_connectors() -> None:
+    from pos import mcp
+
+    try:
+        mcp.registry.stop()
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).debug("connector shutdown", exc_info=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
