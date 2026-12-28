@@ -641,11 +641,75 @@ def _shell_restricts(tool: str, line: str, rules: list[PermissionRule], action: 
     return False
 
 
-def _decide_shell(tool: str, line: str, rules: list[PermissionRule]) -> Decision | None:
+# Common shell commands that read file contents: `Deny(Read(...))` / `Ask(Read(...))`
+# rules also apply when these commands (or `< file` redirections) name a matching path.
+_SHELL_READ_CMDS: frozenset[str] = frozenset({
+    "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "less", "more", "nl", "cut", "sort", "uniq", "wc",
+    "sed", "awk", "gawk", "mawk", "nawk", "jq", "diff", "cmp", "comm", "tac", "rev", "fold", "column",
+    "base64", "xxd", "od", "hexdump", "strings", "file", "stat", "md5sum", "sha1sum", "sha256sum", "source", ".", "dd",
+})
+
+
+# git subcommands that show what is in the files they name.
+_GIT_SHOWS = frozenset({"show", "diff", "log", "blame", "annotate", "grep", "cat-file", "whatchanged", "archive"})
+
+
+def _shell_read_rule_match(line: str, rules: list[PermissionRule], folder: str | None, action: str) -> bool:
+    """Whether a `Read(...)` deny/ask rule matches a file read by a common shell command or `< file`."""
+    from pos import cmd_checks
+
+    read_rules = [r for r in rules if r.action == action and r.tool == "read_file" and r.pattern]
+    if not read_rules:
+        return False
+    root = Path(folder) if folder else None
+    places = cmd_checks.folders_of(line, [root] if root else [], root)
+
+    def one(path: str) -> bool:
+        # A folder stands for what is in it: grep -r x secrets/
+        spellings = [path, os.path.join(path, "_")] if os.path.isdir(path) else [path]
+        for spelled in spellings:
+            if root is not None:
+                for base in (os.path.normpath(root), os.path.realpath(root)):
+                    if spelled.startswith(base + os.sep):
+                        spelled = os.path.relpath(spelled, base)
+                        break
+            if any(_rule_matches(r, "read_file", _normalize_file_target(spelled), {"file_path": spelled}, folder)
+                   for r in read_rules):
+                return True
+        return False
+
+    def hits(value: str, globbed: bool) -> bool:
+        for place in {*places, root}:  # git's HEAD:path starts at the top
+            full = os.path.normpath(os.path.join(place or ".", os.path.expanduser(value)))
+            if one(full):
+                return True
+            if globbed and any(ch in value for ch in "*?["):
+                matches = cmd_checks.glob_matches(value, place or ".")
+                if matches is None or any(one(os.path.normpath(m)) for m in matches):
+                    return True
+        return False
+
+    if any(hits(target, True) for target in cmd_checks.input_redirections(line)):
+        return True
+    for prog, args, globbed in cmd_checks.programs(line):
+        if prog == "git":
+            if not args or args[0] not in _GIT_SHOWS:
+                continue
+            args = args[1:]
+        elif prog in ("cp", "mv"):
+            args = args[:-1]  # the last one is written
+        elif prog not in _SHELL_READ_CMDS:
+            continue
+        if any(hits(v, globbed) for v in cmd_checks.named_paths(prog, args)):
+            return True
+    return False
+
+
+def _decide_shell(tool: str, line: str, rules: list[PermissionRule], folder: str | None = None) -> Decision | None:
     """decide() for a shell command line: deny, then ask, then allow."""
-    if _shell_restricts(tool, line, rules, "deny"):
+    if _shell_restricts(tool, line, rules, "deny") or _shell_read_rule_match(line, rules, folder, "deny"):
         return "deny"
-    if _shell_restricts(tool, line, rules, "ask"):
+    if _shell_restricts(tool, line, rules, "ask") or _shell_read_rule_match(line, rules, folder, "ask"):
         return "ask"
     allows = [r for r in rules if r.action == "allow" and r.tool in (tool, "*")
               and not (r.tool == "*" and r.syntax == "claude")]
@@ -696,7 +760,7 @@ def decide(
     target = _extract_target(normalized_tool, args)
     rules = list_rules(folder=folder, trusted=trusted)
     if normalized_tool in SHELL_TOOLS:
-        return _decide_shell(normalized_tool, target, rules)
+        return _decide_shell(normalized_tool, target, rules, folder)
     found: set[str] = set()
     for rule in rules:
         if _rule_matches(rule, normalized_tool, target, args, folder):

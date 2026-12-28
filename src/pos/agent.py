@@ -48,7 +48,7 @@ from pos import config
 from pos import hooks
 from pos import image_reader
 from pos import mcp
-from pos import auto_mode, cmd_checks, modes, perm_rules
+from pos import auto_commands, auto_mode, cmd_checks, modes, perm_rules
 from pos import pricing
 from pos.desktop import guard as desktop_guard
 from pos.desktop.order import DesktopOrderMiddleware
@@ -1207,21 +1207,29 @@ _GIT_CONFIG_WRITES = frozenset({"--add", "--unset", "--unset-all", "--replace-al
                                 "remove-section", "edit"})
 
 
-def _needs_classifier(command: str) -> bool:
+def _needs_classifier(command: str, root: str | None = None) -> bool:
     """Something in the line runs code or writes in a way auto mode's fast path can't see:
     inline interpreter code (_CLASSIFY_COMMAND), an awk program that runs commands or writes
     files, a sed script with e/w/r commands, git config that sets a value (core.fsmonitor and
-    aliases run programs)."""
+    aliases run programs), or a use of git or a package manager not known to be fine (auto_commands)."""
     import shlex
 
     from pos import shell_split
 
     if _CLASSIFY_COMMAND.search(command):
         return True
-    for c in shell_split.split(command).commands:
+    commands = shell_split.split(command).commands
+    home = [Path(root)] if root else []
+    places = cmd_checks.possible_cwds(commands, home, home[0] if home else None) or home
+    for c in commands:
         try:
             words = shlex.split(c)
         except ValueError:
+            return True
+        while words and re.fullmatch(r"[A-Za-z_]\w*\+?=.*", words[0], re.S):
+            words = words[1:]
+        config_read = words[:2] == ["git", "config"]  # judged below
+        if not config_read and not auto_commands.fine(words, places):
             return True
         for i, w in enumerate(words):
             prog, rest = os.path.basename(w), words[i + 1:]
@@ -1548,6 +1556,10 @@ def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: s
         return would_ask("it writes a protected file that runs later")
     if rule == "allow" or mode == "bypassPermissions":
         return "allow", ""
+    # Each time, "always allow" or not. The sandbox shows commands an empty file instead.
+    if (command and not (sandbox_cfg is not None and sandbox.runs_sandboxed(sandbox_cfg, command))
+            and cmd_checks.reads_secret(command, _working_dirs(root, trusted=trusted))):
+        return would_ask("it reads a file that holds secrets")
     if command and cmd_checks.is_read_only(command, _working_dirs(root, trusted=trusted)):
         return "allow", ""
     # Claude Code's sandbox auto-allow: a command that runs sandboxed needs no
@@ -1593,7 +1605,7 @@ def _auto_decision(tool: str, args: dict, command: str, root: str | None,
     if command:
         words = _first_words(command)
         if (words and all(w in _LOCAL_WORK for w in words) and not _RISKY_COMMAND.search(command)
-                and not _needs_classifier(command)
+                and not _needs_classifier(command, root)
                 and _in_folder_paths(command, root, trusted=trusted)
                 and not re.search(r"\b(curl|wget|ssh|scp|nc)\b", command)):
             return "allow", ""
@@ -1707,7 +1719,7 @@ def _must_ask(request: Any, always_allowed: set[str], mode: str = "default", roo
     return kind == "ask"
 
 
-def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str | None) -> Any:
+def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str | None, *, trusted: bool = False) -> Any:
     """The model auto mode's classifier runs on (auto_mode.classifier_model_spec)."""
     if modes.normalize(mode) != "auto":
         return None
@@ -1715,7 +1727,7 @@ def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str
 
     session = model_name or config.MODEL_NAME or ""
     try:
-        chosen = (settings_files.load(folder, trusted=True).auto_mode or {}).get("classifierModel")
+        chosen = (settings_files.load(folder, trusted=trusted).auto_mode or {}).get("classifierModel")
     except Exception:  # noqa: BLE001
         chosen = None
     spec = auto_mode.classifier_model_spec(session, chosen)
@@ -2248,7 +2260,7 @@ def build_agent(
         GuardMiddleware(folder, thread_id=thread_id),
         PermissionMiddleware(
             folder, trusted=trusted, mode=permission_mode, always_allowed=allowed, builtin_servers=builtin_servers,
-            classifier=_classifier_model(model_name, model, permission_mode, folder), thread_id=thread_id,
+            classifier=_classifier_model(model_name, model, permission_mode, folder, trusted=trusted), thread_id=thread_id,
             approved=recheck, asked=asked_ids,
             watched={*approval_tools(mcp_read_only), *ALWAYS_ASK}, sandbox_cfg=sandbox_cfg,
         ),

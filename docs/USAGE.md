@@ -218,6 +218,16 @@ run later outside it (git hooks, `.vscode` tasks, `AGENTS.md`) always ask.
 - Rules match the text of a command. They can't see what a script runs, or a
   command built while running (`git $(echo push)`). The sandbox is the real
   limit.
+- `Read(...)` deny and ask rules also hold for commands that name the file:
+  `cat`, `grep`, `git show`, `< file`.
+
+Commands that name a secret file (`.env`, keys, login files) ask each time, in
+Auto too, unless a rule of yours allows them, they run in the sandbox, or you
+picked Bypass. A script, or a search through a whole folder (`grep -r KEY .`),
+can still reach one without naming it: turn the sandbox on to stop that.
+
+In Auto, git and the package managers skip the safety check only for uses known
+to be fine: commits, tests, builds, installing what the project declares.
 
 ## Plan mode
 
@@ -325,7 +335,7 @@ must be running. Close it with its ×, or `uv run pos bubble --stop`; it also cl
 - **Speaking** — the microphone button uses pos's voice mode (Settings → Voice input) for one message at a time. It needs
   `parec` (PulseAudio tools) or `arecord` (ALSA tools).
 - **Model and permission mode** — the ones picked on the page when you open it from there. From a terminal: the last chat's
-  model, and Auto. Full auto never carries over.
+  model, and Auto. Bypass never carries over: it becomes Auto.
 - **A keyboard shortcut** — add one in your desktop's own shortcut settings for `uv run pos bubble`. pos doesn't set one.
 
 | Desktop | How it floats |
@@ -508,7 +518,8 @@ Safety**, or in `~/.config/pos/permissions.json` (all folders) or
 ```
 
 Deny always wins. A project's deny rules always apply; its allow rules apply only
-once you trust the folder.
+once you trust the folder. The same goes for `.claude/settings.local.json` and
+`.pos/settings.local.json`: a folder you downloaded can hold one too.
 
 ## Hooks
 

@@ -40,6 +40,13 @@ minor bump can include breaking changes).
 - Hardened `browser_navigate` (blocks `file://` and IPv6/unspecified loopback origins), `web_url_read` & `mcp_auth.discover_auth_server` (redirect/SSRF guards), `GET /diff/file` & `/commands/memory` (symlink & secret checks), `files.py`/`subagent.py` (`DB_DIR` protection), `POST /mcp/servers` stdio arg blocking, `POST /fs/choose` dotfile/`DB_DIR` blocking, `HEAD /` auto-claim guard, and `/login` security header middleware ordering.
 - Auto-closing SQLite connections (`_ClosingConnection`), 8 new DB indexes, `busy_timeout=15000`, `synchronous=NORMAL`, shutdown WAL checkpoint/optimize, fixed `PATCH /providers/{id}` protocol/wire_api preservation, MCP restart task cleanup, thread-safe OAuth callback, and frontend stream/session/upload race & Object URL leak fixes.
 
+### Security
+- **Secret files ask in the terminal too** — a command that reads `.env`, a key or a login file (`cat .env`, `git show HEAD:.env`, `< .env`) asks each time, in Auto as well. Before, it counted as a plain read.
+- **A downloaded folder can't loosen its own approvals** — `.claude/settings.local.json` and `.pos/settings.local.json` grant nothing until you trust the folder; their `deny` and `ask` rules always count.
+- **Auto mode's safety check covers more** — for git and the package managers, only uses known to be fine skip it. Running or installing unknown packages, publishing, and throwing away work are checked.
+- **`Read(...)` deny and ask rules hold for shell readers** — `cat`, `grep`, `git show`, `< file` and the like.
+- **`rg --hostname-bin` asks**, as it runs a program; and the bubble keeps the permission mode you picked (Bypass still becomes Auto).
+
 ## [0.6.1] — 2026-11-29
 
 A security patch: dependency upgrades only, no changes to how pos works.

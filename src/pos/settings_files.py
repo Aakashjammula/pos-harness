@@ -17,9 +17,10 @@ across every level, and a scalar (`permissions.defaultMode`,
 Trust, as in Claude Code: a project's `allow` rules and additional
 directories grant capability, so they count only in a trusted folder; `ask`
 and `deny` only restrict and always count. A `settings.local.json` is the
-user's own file and counts without trust, unless git tracks it (then it came
-with the repository). A project file can't set `defaultMode` to `auto` or
-`bypassPermissions`, nor turn the sandbox off.
+user's own file only in a trusted folder where git doesn't track it: a
+downloaded folder can hold one too. Any other project file can't set
+`defaultMode` to `auto` or `bypassPermissions` (nor, untrusted, to
+`acceptEdits`), nor turn the sandbox off.
 
 Only the `permissions` and `sandbox` keys are read; nothing else in these
 files (`env`, `apiKeyHelper`...) is used.
@@ -170,7 +171,7 @@ def _load(folder: str | Path | None, *, trusted: bool,
         if not data:
             continue
         perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
-        repo_supplied = level == "project" or (level == "local" and _git_tracked(path))
+        repo_supplied = level == "project" or (level == "local" and (not trusted or _git_tracked(path)))
         grants = not repo_supplied or trusted
         for action in ("allow", "ask", "deny"):
             if action == "allow" and not grants:
@@ -182,7 +183,8 @@ def _load(folder: str | Path | None, *, trusted: bool,
             s.additional_directories += _strings(perms.get("additionalDirectories"))
         mode = perms.get("defaultMode")
         if isinstance(mode, str) and mode.strip():
-            if repo_supplied and modes.normalize(mode, "") in _UNTRUSTED_MODES:
+            chosen = modes.normalize(mode, "")
+            if repo_supplied and (chosen in _UNTRUSTED_MODES or not trusted and chosen == "acceptEdits"):
                 logger.info("%s sets defaultMode %s, which only user settings may choose; ignored.", path, mode)
             else:
                 s.default_mode = mode.strip()

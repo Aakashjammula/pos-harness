@@ -20,7 +20,7 @@ import re
 import shlex
 from pathlib import Path
 
-from pos import shell_split
+from pos import guards, shell_split
 
 MAX_LENGTH = 10_000
 
@@ -47,7 +47,7 @@ _WRITING_OPTIONS = {
     "wc": ("--files0-from",),
     "du": ("--files0-from", "-X", "--exclude-from"),
     "which": ("-i", "--read-alias", "--read-functions"),
-    "rg": ("--pre",),
+    "rg": ("--pre", "--hostname-bin"),
     "tree": ("-o",),
 }
 # Options that follow symbolic links met while walking a folder: a link inside
@@ -211,6 +211,151 @@ def _git_read_only(words: list[str]) -> bool:
     return False
 
 
+def _is_secret_target(value: str, dirs: list[Path], cwd: Path | None) -> bool:
+    """Whether `value` (as written, or where a symlink leads) names a secret file or credentials folder."""
+    if not value:
+        return False
+    if guards.is_secret_path(value):
+        return True
+    raw = os.path.expanduser(value)
+    base = cwd or (dirs[0] if dirs else Path("."))
+    p = Path(raw) if os.path.isabs(raw) else base / raw
+    try:
+        resolved = Path(os.path.realpath(p))
+    except (OSError, ValueError):
+        return False
+    return guards.is_secret_path(str(resolved)) or guards.in_private_pos_dir(resolved)
+
+
+_INPUT_REDIR = re.compile(r"(?<![<>])<\s*(?!<|&)(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>()]+))")
+
+
+_REDIR = re.compile(r"(?<!<)(?:<|&?>>?\|?)\s*(?![<>&(])(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>()]+))")
+
+
+def redirections(line: str) -> list[str]:
+    """File targets of every redirection in `line`, in and out."""
+    return [next(g for g in m.groups() if g is not None) for m in _REDIR.finditer(line)]
+
+
+def input_redirections(line: str) -> list[str]:
+    """File targets of `< file` shell input redirections in `line`."""
+    return [next(g for g in m.groups() if g is not None) for m in _INPUT_REDIR.finditer(line)]
+
+
+# Programs that say things about a file, never what is in it.
+_NAMES_ONLY = frozenset({"ls", "test", "[", "stat", "basename", "dirname", "realpath", "readlink", "echo", "printf", "touch"})
+_GIT_NAMES_ONLY = frozenset({"status", "check-ignore", "ls-files", "rm"})
+# Programs whose first plain word is what to look for, not a file.
+_PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rg", "sed", "awk", "gawk", "mawk", "nawk", "jq"})
+_NO_VALUE = re.compile(r"-[rnRiIlLwvocHshEFPqzaxu]+|--(recursive|line-number|ignore-case|files-with-matches|count|"
+                       r"word-regexp|invert-match|hidden|no-ignore|quiet|only-matching|raw-output|null-input)")
+_RUNS_ANOTHER = frozenset({"env", "command", "builtin", "exec", "eval", "nohup", "nice", "ionice", "timeout", "stdbuf",
+                           "setsid", "sudo", "doas", "xargs", "find", "watch", "flock", "time", "sh", "bash", "zsh", "dash"})
+_INTERPRETER = re.compile(r"python[\d.]*|node|nodejs|bun|deno|perl|ruby|php|[gmn]?awk")
+
+
+def names_only(prog: str, args: list[str]) -> bool:
+    """Whether the program shows nothing of what is in the files it names."""
+    if prog == "find":
+        return not any(a.startswith(("-exec", "-ok")) for a in args)
+    if prog == "git":
+        return bool(args) and args[0] in _GIT_NAMES_ONLY
+    return prog in _NAMES_ONLY
+
+
+def file_words(prog: str, args: list[str]) -> list[str]:
+    """`args` without the text a search looks for (`grep .env README.md` reads only the README)."""
+    if prog not in _PATTERN_FIRST or any(re.match(r"-\w*[ef]|--(regexp|file|expression|from-file)", a) for a in args):
+        return args
+    for i, a in enumerate(args):
+        if not a.startswith("-"):
+            return args[:i] + args[i + 1:]
+        if not _NO_VALUE.fullmatch(a):
+            break  # the next word may be this option's value
+    return args
+
+
+def programs(line: str, _depth: int = 0) -> list[tuple[str, list[str], bool]]:
+    """Each program `line` runs, as (name, arguments, has unquoted globs), with those that
+    `env`, `timeout`, `xargs` or `sh -c '...'` start for it."""
+    out: list[tuple[str, list[str], bool]] = []
+    for command in shell_split.split(line).commands:
+        try:
+            words = shlex.split(command, posix=True)
+        except ValueError:
+            continue
+        while words and (_ASSIGNMENT.fullmatch(words[0]) or words[0] in ("if", "then", "else", "do", "while", "until", "!", "{")):
+            words = words[1:]
+        if not words:
+            continue
+        globbed = _unquoted_glob(command)
+        prog = os.path.basename(words[0])
+        out.append((prog, words[1:], globbed))
+        if prog in _RUNS_ANOTHER:
+            first = next((i + 1 for i, w in enumerate(words) if w.startswith(("-exec", "-ok"))), len(words)) if prog == "find" else 1
+            for i in range(first, min(len(words), 40)):
+                if re.search(r"\s", words[i]):
+                    if _depth < 4:
+                        out += programs(words[i], _depth + 1)
+                elif not words[i].startswith("-"):
+                    out.append((os.path.basename(words[i]), words[i + 1:], globbed))
+    return out
+
+
+def named_paths(prog: str, args: list[str]) -> list[str]:
+    """What the arguments could name as files, git's `HEAD:path` and `:(top)path` included."""
+    out: list[str] = []
+    for a in file_words(prog, args):
+        for value in path_values(a):
+            out.append(value)
+            if prog == "git" and ":" in value:
+                parts = value.split(":")  # HEAD:path, :0:path, :(top)path
+                out += [re.sub(r"^(\([^)]*\)|[/!^]+)", "", ":".join(parts[i:])) for i in range(1, len(parts))]
+            elif prog in ("dd", "curl") and "=" in value:
+                out.append(value.split("=", 1)[1].lstrip("@"))
+    return [v for v in out if v]
+
+
+def folders_of(line: str, dirs: list[Path], start: Path | None) -> list[Path | None]:
+    """Where the commands of `line` could run; the start alone when its `cd`s can't be followed."""
+    return list(possible_cwds(shell_split.split(line).commands, dirs, start) or [start])
+
+
+def reads_secret(line: str, dirs: list[str | Path] | None = None, cwd: str | Path | None = None) -> bool:
+    """Whether `line` names a file that holds secrets, in a way that could show or change what is in it."""
+    if not line.strip():
+        return False
+    folders = [Path(d) for d in (dirs or [])]
+    here = Path(cwd) if cwd else (folders[0] if folders else None)
+    places = folders_of(line, folders, here)
+
+    def secret(value: str, globbed: bool) -> bool:
+        if any(_is_secret_target(value, folders, c) for c in places):
+            return True
+        if globbed and any(ch in value for ch in "*?["):
+            for c in places:
+                matches = glob_matches(value, c or ".")
+                if matches is None or any(_is_secret_target(m, folders, c) for m in matches):
+                    return True
+        return False
+
+    if any(secret(target, True) for target in redirections(line)):
+        return True
+    found = programs(line)
+    piped_on = any(prog == "xargs" for prog, _, _ in found)  # names found are then read
+    for prog, args, globbed in found:
+        if names_only(prog, args) and not piped_on:
+            continue
+        if any(secret(v, globbed) for v in named_paths(prog, args)):
+            return True
+        if prog in _RUNS_ANOTHER or _INTERPRETER.fullmatch(prog):  # python -c "open('.env')"
+            pieces = [p for a in args if re.search(r"[\s('\"]", a) for p in re.split(r"[\s'\"`()<>=,;|&{}]+", a)]
+            if any(secret(p, False) for p in pieces if p):
+                return True
+    return False
+
+
 def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool:
     try:
         words = shlex.split(command, posix=True)
@@ -249,6 +394,9 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
         if has_expansion(command):
             return False
         glob_args = _unquoted_glob(command)
+        shows = not names_only(prog, args)
+        if shows and any(_is_secret_target(v, dirs, cwd) for v in named_paths(prog, args)):
+            return False
         for a in args:
             for value in path_values(a):
                 if value and not _inside(value, dirs, cwd):
@@ -258,8 +406,8 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
                     if matches is None:
                         return False
                     for match in matches:
-                        if not _inside(match, dirs, cwd):
-                            return False  # the glob reaches outside, e.g. through a symlink
+                        if not _inside(match, dirs, cwd) or shows and _is_secret_target(match, dirs, cwd):
+                            return False  # the glob reaches outside or into a secret file
     return True
 
 

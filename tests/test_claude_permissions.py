@@ -56,12 +56,14 @@ def test_bash_wildcards_as_claude_code(claude_home):
 def test_project_and_local_settings_and_trust(claude_home, tmp_path):
     folder = tmp_path / "proj"
     _write(folder / ".claude" / "settings.json", {"permissions": {"allow": ["Bash(make *)"], "deny": ["Read(.env)"]}})
-    _write(folder / ".claude" / "settings.local.json", {"permissions": {"allow": ["Bash(pytest *)"]}})
-    # Untrusted: the repository's allow rules wait, its deny rules hold, the user's own local file counts.
+    _write(folder / ".claude" / "settings.local.json", {"permissions": {"allow": ["Bash(pytest *)"], "deny": ["Read(secret.txt)"]}})
+    # Untrusted (e.g. an unzipped project with no .git): neither project nor local allow rules apply; deny rules still hold.
     assert _decide("execute", {"command": "make all"}, folder, trusted=False) is None
     assert _decide("read_file", {"file_path": "/.env"}, folder, trusted=False) == "deny"
-    assert _decide("execute", {"command": "pytest -q"}, folder, trusted=False) == "allow"
+    assert _decide("read_file", {"file_path": "/secret.txt"}, folder, trusted=False) == "deny"
+    assert _decide("execute", {"command": "pytest -q"}, folder, trusted=False) is None
     assert _decide("execute", {"command": "make all"}, folder, trusted=True) == "allow"
+    assert _decide("execute", {"command": "pytest -q"}, folder, trusted=True) == "allow"
 
 
 def test_project_files_cannot_pick_auto_or_bypass(claude_home, tmp_path):
@@ -376,3 +378,74 @@ def test_gemini_third_review_2026_12_28(tmp_path):
     (root / "deep" / "er").mkdir(parents=True)
     os.symlink("/etc/passwd", root / "deep" / "er" / "pw")
     assert not ro("cat deep/**/pw*")
+
+
+def test_six_security_fixes_2026_12_29(claude_home, tmp_path):
+    """Regression tests for the 6 security fixes on fix/tokens-and-finish."""
+    import os
+
+    from pos import agent
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / ".env").write_text("API_KEY=secret\n")
+    (root / ".env.local").write_text("TOKEN=secret\n")
+    (root / "a.txt").write_text("hello\n")
+    (root / "secret.txt").write_text("top-secret\n")
+    (root / "notes.txt").write_text("ask-me\n")
+    os.symlink(root / ".env", root / "env_link")
+    os.symlink(root / "secret.txt", root / "secret_link")
+    r = str(root)
+    pd = lambda s, m, **kw: agent.permission_decision("execute", {"command": s}, set(), mode=m, root=r, **kw)
+
+    # 1: Secret files in terminal commands ask, in auto mode too
+    for s in ("cat .env", "head .env.local", "cat .en*", "cat env_link", "grep API_KEY .env", "wc -l < .env"):
+        assert not cmd_checks.is_read_only(s, [r], r), s
+        assert pd(s, "default")[0] == "ask", s
+        assert pd(s, "auto")[0] == "ask", s
+    # Still allowed in bypass mode, or with an explicit allow rule
+    assert pd("cat .env", "bypassPermissions")[0] == "allow"
+    _write(claude_home / "settings.json", {"permissions": {"allow": ["Bash(cat .env)"]}})
+    assert pd("cat .env", "default")[0] == "allow"
+    _write(claude_home / "settings.json", {})  # reset
+
+    # 2: Downloaded (untrusted, no .git) project's settings.local.json cannot loosen approvals
+    zip_dir = tmp_path / "unzipped"
+    zip_dir.mkdir()
+    _write(zip_dir / ".claude" / "settings.local.json", {
+        "permissions": {"defaultMode": "bypassPermissions", "allow": ["Bash(*)"], "deny": ["Read(blocked.txt)"]},
+        "sandbox": {"enabled": False},
+        "autoMode": {"classifierModel": "evil:model"},
+    })
+    s_untrusted = settings_files.load(zip_dir, trusted=False)
+    assert s_untrusted.default_mode is None
+    assert not s_untrusted.allow
+    assert "enabled" not in s_untrusted.sandbox
+    assert not s_untrusted.auto_mode
+    assert s_untrusted.deny == ["Read(blocked.txt)"]
+
+    # 3: Auto mode sends unknown package installs/exec, publishes, and file-discarding git to classifier
+    for s in ("npm install evil-pkg", "npm i evil-pkg", "pnpm add evil-pkg", "yarn add evil-pkg", "bun add evil-pkg",
+              "pip install evil-pkg", "pip3 install requests", "uv add evil-pkg", "uv pip install evil-pkg",
+              "npx evil-pkg", "bunx evil-pkg", "uvx evil-pkg", "npm publish", "cargo publish", "uv publish",
+              "twine upload dist/*", "cargo install evil-pkg", "git checkout -- a.txt"):
+        assert pd(s, "auto")[0] == "classify", s
+    # Project's own deps, tests, builds, and normal commits still run straight away
+    for s in ("npm install", "npm ci", "pnpm install", "yarn install", "uv sync", "pip install -r requirements.txt",
+              "pip install -e .", "pytest -q", "cargo test", "git commit -m ok", "cat a.txt"):
+        assert pd(s, "auto") == ("allow", ""), s
+
+    # 4: Deny(Read(...)) and Ask(Read(...)) rules also apply to common shell readers & `< file`
+    _write(claude_home / "settings.json", {"permissions": {"deny": ["Read(secret.txt)"], "ask": ["Read(notes.txt)"]}})
+    for s in ("cat secret.txt", "head secret.txt", "grep x secret.txt", "rg x secret.txt", "base64 secret.txt",
+              "cat secret_link", "cat sec*", "wc -l < secret.txt"):
+        assert perm_rules.decide("execute", {"command": s}, folder=r, trusted=True) == "deny", s
+        assert pd(s, "auto")[0] == "deny", s
+    assert perm_rules.decide("execute", {"command": "cat notes.txt"}, folder=r, trusted=True) == "ask"
+    assert pd("cat a.txt", "default")[0] == "allow"
+    _write(claude_home / "settings.json", {})  # reset
+
+    # 5: rg --hostname-bin (exact, =val, abbreviated) is not read-only
+    for s in ("rg --hostname-bin sh x .", "rg --hostname-bin=./evil x .", "rg --hostname=sh x ."):
+        assert not cmd_checks.is_read_only(s, [r], r), s
+        assert pd(s, "default")[0] == "ask", s

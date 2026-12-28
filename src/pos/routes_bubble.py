@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from pos import db, http_headers, mcp
+from pos import db, http_headers, mcp, modes
 from pos.desktop.bubble import process
 
 router = APIRouter(prefix="/bubble", tags=["bubble"])
@@ -59,8 +59,10 @@ def start_bubble(body: StartBody, request: Request) -> dict:
             "token": http_headers.api_token(),
             "store": str(db.DB_DIR / "bubble.json"),
             "model": body.model or _last_model(),
-            # Bypass is a choice made for one chat in the page; it never carries over.
-            "permission_mode": "default" if body.permission_mode in ("manual", "default") else "auto",
+            # Keep the user's chosen mode; bypass never carries over from the page.
+            "permission_mode": (
+                "auto" if (norm_mode := modes.normalize(body.permission_mode)) == "bypassPermissions" else norm_mode
+            ),
             "notice": "" if on else _OFF,
         })
     except process.BubbleError as e:

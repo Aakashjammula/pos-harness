@@ -526,3 +526,21 @@ def test_the_command(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["pos", "bubble", "--port", "1"])
     with pytest.raises(SystemExit, match="isn't running on port 1"):
         cli.main()
+
+
+@pytest.mark.parametrize(("requested", "expected"), [
+    ("default", "default"),
+    ("manual", "default"),
+    ("acceptEdits", "acceptEdits"),
+    ("plan", "plan"),
+    ("dontAsk", "dontAsk"),
+    ("auto", "auto"),
+    ("bypassPermissions", "auto"),
+    ("full", "auto"),
+])
+def test_bubble_preserves_careful_modes_and_drops_bypass(client, stub, requested, expected):
+    r = client.post("/bubble/start", json={"model": "m1", "permission_mode": requested})
+    assert r.status_code == 200
+    client.post("/bubble/stop")
+    told = json.loads(stub.read_text().splitlines()[0])
+    assert told["permission_mode"] == expected
