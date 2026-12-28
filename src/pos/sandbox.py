@@ -86,7 +86,9 @@ class SandboxStatus:
         reason: Why not, when not ok.
         level: The default's level, for the UI: `off`, or the legacy label
             of what it opens (`strict`, `local`, `packages`, `network`).
-        network: What sandboxed commands can reach, in a few words.
+        network: What sandboxed commands can reach, in a few words; when
+            the sandbox is off by default, what they would reach once a
+            chat turns it on.
         available: bubblewrap works on this machine, whether or not the
             sandbox is on.
         enabled: The sandbox is turned on by default (it may still be
@@ -121,7 +123,10 @@ def status() -> SandboxStatus:
     if cfg.requested:
         return SandboxStatus(False, probe.reason, level="off", network=describe_network(cfg), available=False, enabled=True)
     reason = _OFF_REASON + ("" if probe.ok else f"; it also can't run here: {probe.reason}")
-    return SandboxStatus(False, reason, level="off", network=describe_network(cfg), available=probe.ok, enabled=False)
+    # Off by default: say what a chat that turns it on would reach (the UI
+    # shows `network` as "while the sandbox is on"), not "full (no sandbox)".
+    on = _build(None, settings_files.load(None), mode="default", chat_level="on", probe=probe)
+    return SandboxStatus(False, reason, level="off", network=describe_network(on), available=probe.ok, enabled=False)
 
 
 def available() -> bool:

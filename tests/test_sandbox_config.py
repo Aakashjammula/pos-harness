@@ -308,6 +308,13 @@ def test_status_reports_off_by_default_but_available(home, monkeypatch):
     try:
         st = sandbox.status()
         assert not st.ok and st.available and not st.enabled and st.level == "off" and "off" in st.reason
+        # The UI shows `network` as what commands reach once the sandbox is
+        # on, so with it off it says that, not "full (no sandbox)".
+        assert st.network == "no host until the user allows it"
+        write(home / "settings.json", {"sandbox": {"network": {"allowedDomains": ["example.com"]}}})
+        sandbox.status.cache_clear()
+        st = sandbox.status()
+        assert not st.enabled and st.network == "only example.com"
         write(home / "settings.json", {"sandbox": {"enabled": True}})
         sandbox.status.cache_clear()
         st = sandbox.status()
