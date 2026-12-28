@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine, TurnAttachment } from "@/lib/types";
 import { Dropdown } from "./Dropdown";
 import { PlusMenu } from "./PlusMenu";
-import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
+import { PermissionPicker } from "./PermissionPicker";
+import type { PermissionMode, SandboxSetting } from "@/lib/modes";
 import { SandboxPicker } from "./SandboxPicker";
-import type { Approval, ImageAttachment, SandboxLevel } from "@/lib/chatStream";
+import type { Approval, ImageAttachment } from "@/lib/chatStream";
 import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { VoiceSetup } from "./VoiceSetup";
@@ -55,11 +56,12 @@ interface ChatPanelProps {
   level: string;
   permissionMode: PermissionMode;
   onPermissionModeChange: (m: PermissionMode) => void;
-  /** The chat's sandbox level (picked, else pos's default), and whether
-   * commands are sandboxed here at all. */
-  sandboxLevel: string;
+  /** The chat's sandbox switch (picked, else pos's default), whether
+   * commands can be sandboxed here at all, and if not, why. */
+  sandbox: SandboxSetting;
   sandboxAvailable: boolean;
-  onSandboxLevelChange: (l: SandboxLevel) => void;
+  sandboxReason?: string;
+  onSandboxChange: (s: SandboxSetting) => void;
   onLevelChange: (level: string) => void;
   folderName: string | null; // null = no folder open yet -- chat is locked until then
   folderPath: string | null; // the same folder's real path, for @-mention search
@@ -206,9 +208,10 @@ export function ChatPanel({
   level,
   permissionMode,
   onPermissionModeChange,
-  sandboxLevel,
+  sandbox,
   sandboxAvailable,
-  onSandboxLevelChange,
+  sandboxReason,
+  onSandboxChange,
   onLevelChange,
   folderName,
   folderPath,
@@ -1437,7 +1440,7 @@ export function ChatPanel({
               {!chatMode && (
                 <>
                   <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
-                  <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+                  <SandboxPicker value={sandbox} available={sandboxAvailable} reason={sandboxReason} onChange={onSandboxChange} />
                 </>
               )}
               <ContextMeter

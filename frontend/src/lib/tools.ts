@@ -24,8 +24,12 @@ export interface SandboxInfo {
   reason: string;
   /** POS_REQUIRE_SANDBOX: unsandboxed commands are refused, not asked about. */
   required: boolean;
-  /** POS_SANDBOX: strict, local, packages, network or off. */
+  /** pos's default for chats: "on"/"off", or an older level name (strict,
+   * local, packages, network, off) -- see normalizeSandbox. */
   level?: string;
+  /** Whether shell commands can be sandboxed here at all. When the backend
+   * leaves it out, `ok` is used. */
+  available?: boolean;
   /** What commands can reach: "none", "only localhost", "full"… */
   network?: string;
 }

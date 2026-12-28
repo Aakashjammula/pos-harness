@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { fetchBubble, startBubble, stopBubble, type BubbleState } from "@/lib/bubble";
 import { fetchSettings, fetchTools, saveSettings } from "@/lib/tools";
+import type { PermissionMode } from "@/lib/modes";
 
 const POLL_MS = 3000;
 
@@ -8,7 +9,7 @@ const button = "shrink-0 rounded-lg px-3 py-1.5 text-[12.5px] font-medium disabl
 
 interface DesktopBarProps {
   model: string | null;
-  permissionMode: string;
+  permissionMode: PermissionMode;
   /** Desktop control was switched on here. */
   onSettingsChanged: () => void;
 }

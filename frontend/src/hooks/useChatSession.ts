@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { API_URL } from "@/lib/config";
-import { stopChat, streamChat, type Approval, type PendingPlan, type Resume, type SandboxLevel } from "@/lib/chatStream";
+import { stopChat, streamChat, type Approval, type PendingPlan, type Resume } from "@/lib/chatStream";
+import { DEFAULT_PERMISSION_MODE, type PermissionMode, type SandboxSetting } from "@/lib/modes";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
 import { latencyOf, type TranscriptLine, type TurnAttachment, type Usage } from "@/lib/types";
@@ -27,9 +28,9 @@ interface SendOptions {
   attachments?: TurnAttachment[];
   /** Thread ID allocated during pre-upload for a new chat. */
   threadIdOverride?: string;
-  permissionMode?: "manual" | "auto" | "full" | "plan";
-  /** The chat's sandbox level; null/undefined keeps the chat's saved one. */
-  sandboxLevel?: SandboxLevel | null;
+  permissionMode?: PermissionMode;
+  /** The chat's sandbox switch; null/undefined keeps the chat's saved one. */
+  sandbox?: SandboxSetting | null;
   /** A new version of this earlier message of yours (Edit or Retry): the
    * transcript drops it and everything after, and the reply starts again. */
   editOf?: number;
@@ -37,7 +38,7 @@ interface SendOptions {
   chatMode?: boolean;
   /** Desktop mode: chat mode, set up to use the apps on this computer. */
   desktopMode?: boolean;
-  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + Offline. */
+  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + sandbox on. */
   restricted?: boolean;
   /** Optional Chat Mode project id. */
   projectId?: string | null;
@@ -212,8 +213,8 @@ export function useChatSession() {
           ...(options.voiceTiming ? { voice_timing: options.voiceTiming } : {}),
           ...(images.length ? { images } : {}),
           ...(attachments.length ? { attachments } : {}),
-          permission_mode: options.permissionMode ?? "manual",
-          ...(options.sandboxLevel ? { sandbox_level: options.sandboxLevel } : {}),
+          permission_mode: options.permissionMode ?? DEFAULT_PERMISSION_MODE,
+          ...(options.sandbox ? { sandbox_level: options.sandbox } : {}),
         },
         {
           onSession: (id) => {

@@ -25,6 +25,7 @@ import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
 import { exportSessionsUrl } from "@/lib/usage";
 import { useClickOutside } from "@/hooks/useClickOutside";
+import { normalizeSandbox } from "@/lib/modes";
 
 interface SettingsPageProps {
   models: ModelInfo[];
@@ -384,6 +385,7 @@ function General({
 }
 
 function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustChanged?: () => void }) {
+  const sandboxAvailable = !!sandbox && (sandbox.available ?? sandbox.ok);
   const [trusted, setTrusted] = useState<{ folder: string; trusted_at: string }[]>([]);
   const [rules, setRules] = useState<string[]>([]);
   const [newRule, setNewRule] = useState("");
@@ -428,16 +430,31 @@ function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustCha
   return (
     <>
       <Title>Safety</Title>
-      <Row label="Shell sandbox" hint={sandbox && !sandbox.ok ? sandbox.reason : "Only the open folder is writable; secrets and other folders are hidden."}>
-        {sandbox ? sandbox.ok ? <Badge tone="ok">On · {sandbox.level ?? "strict"}</Badge> : <Badge tone="warn">{sandbox.required ? "Off · refused" : "Off · asks"}</Badge> : "—"}
+      <Row
+        label="Shell sandbox"
+        hint={
+          sandbox && !sandboxAvailable
+            ? sandbox.reason
+            : "Off by default, as in Claude Code; switch it on per chat beside the permission mode. When on, only the open folder is writable and secrets and other folders are hidden."
+        }
+      >
+        {sandbox ? (
+          sandboxAvailable ? (
+            <Badge tone="ok">Available · new chats {normalizeSandbox(sandbox.level) ?? "off"}</Badge>
+          ) : (
+            <Badge tone="warn">{sandbox.required ? "Unavailable · refused" : "Unavailable · asks"}</Badge>
+          )
+        ) : (
+          "—"
+        )}
       </Row>
-      {sandbox?.ok && (
-        <Row label="Shell network" hint="Set with POS_SANDBOX in .env: strict, local, packages, network or off.">
+      {sandboxAvailable && (
+        <Row label="Shell network" hint="What commands can reach while the sandbox is on.">
           {sandbox.network ?? "none"}
         </Row>
       )}
-      <Row label="Asks before" hint="“Always allow in this chat” skips the question for that chat.">
-        shell commands, deletes, browser actions
+      <Row label="Asks before (Manual)" hint="“Always allow in this chat” skips the question for that chat.">
+        edits, shell commands, network requests
       </Row>
       <Row label="Never reachable" hint="For file tools and shell commands alike.">
         .env, keys, ~/.ssh, pos&apos;s own data
@@ -445,7 +462,7 @@ function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustCha
       <div className="mt-6">
         <h3 className="m-0 text-[13.5px] font-semibold text-text">Trusted folders</h3>
         <p className="m-0 mt-1 text-[12px] text-text-faint">
-          Untrusted folders ignore repo AGENTS.md and stay locked to Manual + Offline until you trust them.
+          Untrusted folders ignore repo AGENTS.md and stay locked to Manual with the sandbox on until you trust them.
         </p>
         <div className="mt-2.5 divide-y divide-border rounded-xl border border-border">
           {trusted.length === 0 ? (

@@ -36,9 +36,9 @@ import { FeaturesDialog } from "@/components/FeaturesDialog";
 import { FolderChooser } from "@/components/FolderChooser";
 import { PlanCard } from "@/components/PlanCard";
 import { PlanPanel } from "@/components/PlanPanel";
-import type { ImageAttachment, SandboxLevel } from "@/lib/chatStream";
+import type { ImageAttachment } from "@/lib/chatStream";
 import type { TurnAttachment } from "@/lib/types";
-import type { PermissionMode } from "@/components/PermissionPicker";
+import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, normalizeSandbox, restrictMode, type PermissionMode, type SandboxSetting } from "@/lib/modes";
 import { DesktopBar } from "@/components/DesktopBar";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
@@ -131,17 +131,25 @@ export default function Home() {
     }
   }, [workspace.folderPath]);
 
-  // Kept across chats and reloads -- except Full auto, which is never the
-  // remembered default: a reload falls back to the last safe mode.
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>("manual");
+  // Starts in Auto, as in the Claude Code app, and is kept across chats and
+  // reloads -- except Bypass permissions, which is never the remembered
+  // default: a reload falls back to the last other mode. Older saved names
+  // (manual, auto, plan; full was never saved) are moved to the new ones.
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE);
   useEffect(() => {
-    const saved = localStorage.getItem("pos.permissionMode");
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
-    if (saved === "auto" || saved === "plan") setPermissionModeState(saved);
+    const raw = localStorage.getItem("pos.permissionMode");
+    const saved = normalizePermissionMode(raw);
+    if (saved && saved !== "bypassPermissions") {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
+      setPermissionModeState(saved);
+      if (saved !== raw) localStorage.setItem("pos.permissionMode", saved);
+    } else if (raw) {
+      localStorage.removeItem("pos.permissionMode");
+    }
   }, []);
   const setPermissionMode = (m: PermissionMode) => {
     setPermissionModeState(m);
-    if (m !== "full") localStorage.setItem("pos.permissionMode", m);
+    if (m !== "bypassPermissions") localStorage.setItem("pos.permissionMode", m);
   };
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -182,16 +190,24 @@ export default function Home() {
   const [configError, setConfigError] = useState<string | null>(null);
   // Shown when the agent's shell commands can't be sandboxed here.
   const [sandboxWarning, setSandboxWarning] = useState<string | null>(null);
-  // pos's own sandbox (POS_SANDBOX), and the level picked for this chat:
-  // null = pos's default. Each chat keeps its own (saved with the chat).
-  const [serverSandbox, setServerSandbox] = useState<{ ok: boolean; level: string }>({ ok: true, level: "strict" });
-  const [chatSandbox, setChatSandbox] = useState<SandboxLevel | null>(null);
+  // Whether shell commands can be sandboxed here, and pos's default for a
+  // chat (off, as in Claude Code, unless pos is set otherwise); then the
+  // switch picked for this chat: null = pos's default. Each chat keeps its
+  // own (saved with the chat).
+  const [serverSandbox, setServerSandbox] = useState<{ available: boolean; reason: string; setting: SandboxSetting }>({
+    available: true,
+    reason: "",
+    setting: "off",
+  });
+  const [chatSandbox, setChatSandbox] = useState<SandboxSetting | null>(null);
 
   useEffect(() => {
     fetchTools()
       .then(({ sandbox }) => {
-        if (sandbox) setServerSandbox({ ok: sandbox.ok, level: sandbox.level ?? "strict" });
-        if (sandbox && !sandbox.ok) {
+        if (!sandbox) return;
+        const available = sandbox.available ?? sandbox.ok;
+        setServerSandbox({ available, reason: sandbox.reason ?? "", setting: available ? normalizeSandbox(sandbox.level) ?? "off" : "off" });
+        if (!available) {
           setSandboxWarning(
             `Shell commands are not sandboxed: ${sandbox.reason}. ` +
               (sandbox.required ? "They are refused." : "Each one asks for your approval.")
@@ -377,8 +393,8 @@ export default function Home() {
             chatMode: false,
             reasoningEffort: effectiveLevel,
             model,
-            permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-            sandboxLevel: isRestricted ? "strict" : chatSandbox,
+            permissionMode: restrictMode(permissionMode, isRestricted),
+            sandbox: isRestricted ? "on" : chatSandbox,
             restricted: isRestricted,
           },
         );
@@ -438,8 +454,8 @@ export default function Home() {
               reasoningEffort: modelOverride ? "" : effectiveLevel,
               model: modelOverride ?? model,
               threadIdOverride,
-              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              permissionMode: restrictMode(permissionMode, isRestricted),
+              sandbox: isRestricted ? "on" : chatSandbox,
               restricted: isRestricted,
               projectId: isChatMode ? activeProject?.id ?? null : null,
             });
@@ -452,8 +468,8 @@ export default function Home() {
               reasoningEffort: modelOverride ? "" : effectiveLevel,
               model: modelOverride ?? model,
               threadIdOverride,
-              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              permissionMode: restrictMode(permissionMode, isRestricted),
+              sandbox: isRestricted ? "on" : chatSandbox,
               restricted: isRestricted,
               projectId: isChatMode ? activeProject?.id ?? null : null,
             });
@@ -469,8 +485,8 @@ export default function Home() {
         images,
         attachments,
         threadIdOverride,
-        permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-        sandboxLevel: isRestricted ? "strict" : chatSandbox,
+        permissionMode: restrictMode(permissionMode, isRestricted),
+        sandbox: isRestricted ? "on" : chatSandbox,
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
         voice,
@@ -489,8 +505,8 @@ export default function Home() {
         desktopMode: isDesktopMode,
         reasoningEffort: effectiveLevel,
         model,
-        permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-        sandboxLevel: isRestricted ? "strict" : chatSandbox,
+        permissionMode: restrictMode(permissionMode, isRestricted),
+        sandbox: isRestricted ? "on" : chatSandbox,
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
         editOf: turnId,
@@ -525,7 +541,7 @@ export default function Home() {
         if (selectSeqRef.current !== seq) return;
         setAppMode(summary.folder ? "code" : isDesktopMode ? "desktop" : "chat");
         workspace.setFolder(summary.folder);
-        setChatSandbox(sandbox_level ?? null);
+        setChatSandbox(normalizeSandbox(sandbox_level));
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setShowScheduled(false);
         setShowProjectsModal(false);
@@ -717,9 +733,10 @@ export default function Home() {
         <ChatPanel
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
-          sandboxLevel={chatSandbox ?? serverSandbox.level}
-          sandboxAvailable={serverSandbox.ok}
-          onSandboxLevelChange={setChatSandbox}
+          sandbox={chatSandbox ?? serverSandbox.setting}
+          sandboxAvailable={serverSandbox.available}
+          sandboxReason={serverSandbox.reason}
+          onSandboxChange={setChatSandbox}
           visionModels={models.filter((m) => !m.error && m.vision).map((m) => m.name)}
           vision={!!selected?.vision}
           lines={session.lines}
@@ -778,8 +795,8 @@ export default function Home() {
               chatMode: isChatMode,
               desktopMode: isDesktopMode,
               reasoningEffort: effectiveLevel,
-              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              permissionMode: restrictMode(permissionMode, isRestricted),
+              sandbox: isRestricted ? "on" : chatSandbox,
               restricted: isRestricted,
               model,
               resume: { decision, always: false },
@@ -797,9 +814,9 @@ export default function Home() {
                 }}
                 onAnswer={(answer) => {
                   // Approving switches the mode the build runs in.
-                  const picked = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "manual" : permissionMode;
-                  // An untrusted folder stays Manual + Offline, plan approved or not.
-                  const mode = isRestricted && (picked === "auto" || picked === "full") ? "manual" : picked;
+                  const picked: PermissionMode = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "default" : permissionMode;
+                  // An untrusted folder stays Manual + sandbox on, plan approved or not.
+                  const mode = restrictMode(picked, isRestricted);
                   if (mode !== permissionMode) setPermissionMode(mode);
                   session.sendText("", {
                     folder: isChatMode ? null : workspace.folderPath,
@@ -807,7 +824,7 @@ export default function Home() {
                     desktopMode: isDesktopMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode: mode,
-                    sandboxLevel: isRestricted ? "strict" : chatSandbox,
+                    sandbox: isRestricted ? "on" : chatSandbox,
                     restricted: isRestricted,
                     model,
                     resume: isRestricted && answer.plan === "approve_auto" ? { ...answer, plan: "approve_manual" } : answer,
@@ -823,8 +840,8 @@ export default function Home() {
                     chatMode: isChatMode,
                     desktopMode: isDesktopMode,
                     reasoningEffort: effectiveLevel,
-                    permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-                    sandboxLevel: isRestricted ? "strict" : chatSandbox,
+                    permissionMode: restrictMode(permissionMode, isRestricted),
+                    sandbox: isRestricted ? "on" : chatSandbox,
                     restricted: isRestricted,
                     model,
                     resume: { decision, always },
