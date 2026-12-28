@@ -236,6 +236,8 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
           <div className="min-w-0 flex-1 overflow-y-auto px-7 py-6">
             {view.tab === "general" && (
               <General
+                settings={settings}
+                onUpdate={update}
                 models={models}
                 model={model}
                 onModelChange={onModelChange}
@@ -324,6 +326,13 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
 
 // -- pages -------------------------------------------------------------------
 
+const IMAGE_MODES: Record<UiSettings["image_reader"], string> = {
+  off: "Off",
+  ocr: "Read the text (OCR)",
+  vision: "Describe with a vision model",
+};
+const TESSERACT = "Tesseract (on this computer)";
+
 function General({
   models,
   model,
@@ -331,9 +340,16 @@ function General({
   levels,
   level,
   onLevelChange,
-}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged" | "onTrustChanged">) {
+  settings,
+  onUpdate,
+}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged" | "onTrustChanged"> & {
+  settings: UiSettings | null;
+  onUpdate: (changes: Partial<UiSettings>) => void;
+}) {
   const usable = models.filter((m) => !m.error);
   const selected = models.find((m) => m.name === model);
+  const seeing = usable.filter((m) => m.vision).map((m) => m.name);
+  const mode = settings?.image_reader ?? "off";
   return (
     <>
       <Title>General</Title>
@@ -349,6 +365,42 @@ function General({
           {selected?.vision ? "Available" : "Not available"}
         </span>
       </Row>
+      <Row
+        label="Images for models that can't see"
+        hint="Off: the model is told it can't view the image. OCR: it gets the image's text. Vision model: it gets a description from a model that can see."
+      >
+        <Dropdown
+          value={mode}
+          options={Object.keys(IMAGE_MODES)}
+          labels={IMAGE_MODES}
+          onChange={(v) => onUpdate({ image_reader: v as UiSettings["image_reader"] })}
+          triggerClassName="text-text"
+        />
+      </Row>
+      {mode === "ocr" && (
+        <Row label="OCR with" hint="Tesseract reads only the characters. An OCR-tuned vision model (e.g. PaddleOCR-VL) handles harder layouts.">
+          <Dropdown
+            value={settings?.ocr_model || TESSERACT}
+            options={[TESSERACT, ...seeing]}
+            onChange={(v) => onUpdate({ ocr_model: v === TESSERACT ? "" : v })}
+            triggerClassName="text-text"
+          />
+        </Row>
+      )}
+      {mode === "vision" && (
+        <Row label="Vision model" hint={seeing.length ? "Any model that can see; small ones are enough." : "No model that can see is set up yet: add one under Providers."}>
+          {seeing.length ? (
+            <Dropdown
+              value={settings?.vision_model && seeing.includes(settings.vision_model) ? settings.vision_model : "Choose…"}
+              options={seeing}
+              onChange={(v) => onUpdate({ vision_model: v })}
+              triggerClassName="text-text"
+            />
+          ) : (
+            "—"
+          )}
+        </Row>
+      )}
       <Row label="Session data" hint="Download stored chats, turns, tool calls, and usage stats as JSON.">
         <a
           href={exportSessionsUrl()}

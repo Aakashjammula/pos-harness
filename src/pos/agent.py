@@ -44,6 +44,7 @@ from pos import bg_procs
 from pos import compaction
 from pos import config
 from pos import hooks
+from pos import image_reader
 from pos import mcp
 from pos import auto_mode, cmd_checks, modes, perm_rules
 from pos import pricing
@@ -520,24 +521,46 @@ def _is_image_block(block: Any) -> bool:
 
 
 class NoImagesMiddleware(AgentMiddleware):
-    """A model that can't see gets a note instead of an image from a tool.
+    """A model that can't see gets text instead of an image from a tool.
 
     read_file returns images (and PDF pages) as image blocks; sent to a
     text-only model, the provider rejects the whole request and the turn
-    fails. The note says what the file is and to use text tools instead.
+    fails. With an image reader set (Settings → General: OCR or a vision
+    model, see image_reader.py) the model gets the image's text or a
+    description; otherwise a note that says what the file is and to use
+    text tools instead.
     """
 
-    def __init__(self, vision: bool) -> None:
+    def __init__(self, vision: bool, reader: Any = None) -> None:
         super().__init__()
         self.vision = vision
+        self.reader = reader
+
+    def _image_text(self, block: dict, path: str) -> str:
+        data, mime = b"", block.get("mime_type") or ""
+        if block.get("base64"):
+            data = base64.b64decode(block["base64"])
+        else:
+            url = block.get("url") or (block.get("image_url") or {}).get("url") or ""
+            if url.startswith("data:") and "," in url:
+                head, b64 = url.split(",", 1)
+                mime = mime or head[5:].split(";")[0]
+                data = base64.b64decode(b64)
+        if not data:
+            return f"[{path}: an image that couldn't be read.]"
+        return image_reader.read_image(self.reader, data, mime, path)
 
     def _strip(self, request: Any, result: Any) -> Any:
         if self.vision or not isinstance(result, ToolMessage) or not isinstance(result.content, list):
             return result
         if not any(_is_image_block(b) for b in result.content):
             return result
-        kept = [b.get("text", "") if isinstance(b, dict) else str(b) for b in result.content if not _is_image_block(b)]
         path = (request.tool_call.get("args") or {}).get("file_path", "this file")
+        if self.reader is not None:
+            parts = [self._image_text(b, path) if _is_image_block(b) else (b.get("text", "") if isinstance(b, dict) else str(b))
+                     for b in result.content]
+            return result.model_copy(update={"content": "\n".join(filter(None, parts))})
+        kept = [b.get("text", "") if isinstance(b, dict) else str(b) for b in result.content if not _is_image_block(b)]
         note = (f"{path} is an image. The current model can't view images, so it isn't shown. "
                 "Use text instead: extract the text or data with the relevant skill's commands.")
         return result.model_copy(update={"content": "\n".join([*filter(None, kept), note])})
@@ -1960,7 +1983,7 @@ def build_agent(
         NetworkHintMiddleware(sandbox_cfg),
         PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
-        NoImagesMiddleware(vision),
+        NoImagesMiddleware(vision, None if vision else image_reader.reader_from(mcp.load_settings())),
         # Likewise a PDF or Word file for a model whose API doesn't take files: it gets the text.
         DocumentTextMiddleware(takes_pdf(model), max_chars=_result_token_limit(window) * 4),
         # A plan's session holds the whole chat itself; changing what it saw would restart it.

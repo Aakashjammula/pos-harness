@@ -143,7 +143,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "desktop_control": False, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "desktop_control": False, "disabled": [], "vision_model": "", "image_reader": "off", "ocr_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
