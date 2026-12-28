@@ -125,9 +125,33 @@ def _merge_sandbox(into: dict[str, Any], new: dict[str, Any]) -> None:
             into[k] = v
 
 
+_CACHE: dict[tuple, Settings] = {}
+
+
+def _stamp(path: Path) -> tuple[str, float]:
+    try:
+        return str(path), path.stat().st_mtime
+    except OSError:
+        return str(path), -1.0
+
+
 def load(folder: str | Path | None = None, *, trusted: bool = False,
          cli_allow: list[str] | None = None, cli_deny: list[str] | None = None) -> Settings:
-    """The merged settings for `folder` (user-level only when `folder` is None)."""
+    """The merged settings for `folder` (user-level only when `folder` is None).
+
+    Cached until one of the files changes: every tool call asks."""
+    files = user_files() + (project_files(folder) + local_files(folder) if folder else [])
+    key = (str(folder or ""), trusted, tuple(cli_allow or ()), tuple(cli_deny or ()), tuple(_stamp(p) for p in files))
+    hit = _CACHE.get(key)
+    if hit is None:
+        if len(_CACHE) > 64:
+            _CACHE.clear()
+        hit = _CACHE[key] = _load(folder, trusted=trusted, cli_allow=cli_allow, cli_deny=cli_deny)
+    return hit
+
+
+def _load(folder: str | Path | None, *, trusted: bool,
+          cli_allow: list[str] | None, cli_deny: list[str] | None) -> Settings:
     s = Settings()
     levels: list[tuple[str, Path]] = [("user", p) for p in user_files()]
     if folder:

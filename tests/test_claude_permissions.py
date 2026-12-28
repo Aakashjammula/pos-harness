@@ -1,0 +1,157 @@
+"""Permissions as Claude Code has them: settings files, rule syntax, read-only commands."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from pos import cmd_checks, perm_rules, settings_files
+
+
+def _write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+@pytest.fixture
+def claude_home(monkeypatch, tmp_path):
+    d = tmp_path / "claude-home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(d))
+    return d
+
+
+def _decide(tool, args, folder=None, trusted=True):
+    return perm_rules.decide(tool, args, folder=str(folder) if folder else None, trusted=trusted)
+
+
+def test_user_settings_from_claude_code_are_read(claude_home):
+    _write(claude_home / "settings.json", {"permissions": {"allow": ["Bash(npm test *)"], "deny": ["Bash(git push *)"]}})
+    assert _decide("execute", {"command": "npm test -- --watch"}) == "allow"
+    assert _decide("execute", {"command": "npm test"}) == "allow"
+    assert _decide("execute", {"command": "git push origin main"}) == "deny"
+    assert _decide("execute", {"command": "ls && git push"}) == "deny"
+    assert _decide("execute", {"command": "npm install"}) is None
+
+
+def test_deny_then_ask_then_allow(claude_home):
+    _write(claude_home / "settings.json", {"permissions": {
+        "allow": ["Bash(git *)"], "ask": ["Bash(git push *)"], "deny": ["Bash(git push --force *)"]}})
+    assert _decide("execute", {"command": "git status"}) == "allow"
+    assert _decide("execute", {"command": "git push origin x"}) == "ask"
+    assert _decide("execute", {"command": "git push --force origin x"}) == "deny"
+
+
+def test_bash_wildcards_as_claude_code(claude_home):
+    _write(claude_home / "settings.json", {"permissions": {"allow": ["Bash(ls *)", "Bash(npm run:*)", "Bash(git log * main)"]}})
+    assert _decide("execute", {"command": "ls"}) == "allow"
+    assert _decide("execute", {"command": "lsof"}) is None
+    assert _decide("execute", {"command": "npm run build"}) == "allow"
+    assert _decide("execute", {"command": "git log --oneline main"}) == "allow"
+    assert _decide("execute", {"command": "git log main"}) is None
+    assert _decide("execute", {"command": "ls && rm -rf x"}) is None  # every part must be allowed
+
+
+def test_project_and_local_settings_and_trust(claude_home, tmp_path):
+    folder = tmp_path / "proj"
+    _write(folder / ".claude" / "settings.json", {"permissions": {"allow": ["Bash(make *)"], "deny": ["Read(.env)"]}})
+    _write(folder / ".claude" / "settings.local.json", {"permissions": {"allow": ["Bash(pytest *)"]}})
+    # Untrusted: the repository's allow rules wait, its deny rules hold, the user's own local file counts.
+    assert _decide("execute", {"command": "make all"}, folder, trusted=False) is None
+    assert _decide("read_file", {"file_path": "/.env"}, folder, trusted=False) == "deny"
+    assert _decide("execute", {"command": "pytest -q"}, folder, trusted=False) == "allow"
+    assert _decide("execute", {"command": "make all"}, folder, trusted=True) == "allow"
+
+
+def test_project_files_cannot_pick_auto_or_bypass(claude_home, tmp_path):
+    folder = tmp_path / "proj"
+    _write(folder / ".claude" / "settings.json", {"permissions": {"defaultMode": "bypassPermissions"},
+                                                   "sandbox": {"enabled": False}})
+    s = settings_files.load(folder, trusted=True)
+    assert s.default_mode is None
+    assert "enabled" not in s.sandbox
+    _write(claude_home / "settings.json", {"permissions": {"defaultMode": "acceptEdits"}})
+    assert settings_files.load(folder, trusted=True).default_mode == "acceptEdits"
+
+
+def test_read_and_edit_paths_follow_claude_globs(claude_home, tmp_path):
+    folder = tmp_path / "proj"
+    _write(claude_home / "settings.json", {"permissions": {
+        "allow": ["Edit(src/**)"], "deny": ["Read(.env)", "Read(secrets/*)", "Edit(//etc/**)"]}})
+    assert _decide("edit_file", {"file_path": "/src/a/b.py"}, folder) == "allow"
+    assert _decide("write_file", {"file_path": "/src/new.py"}, folder) == "allow"  # Edit covers writing
+    assert _decide("edit_file", {"file_path": "/docs/a.md"}, folder) is None
+    assert _decide("read_file", {"file_path": "/deep/down/.env"}, folder) == "deny"  # no slash: any depth
+    assert _decide("grep", {"path": "/.env"}, folder) == "deny"  # Read covers the search tools
+    assert _decide("read_file", {"file_path": "/secrets/a.txt"}, folder) == "deny"
+    assert _decide("read_file", {"file_path": "/secrets/sub/a.txt"}, folder) is None  # * stays in one folder
+    assert _decide("delete", {"file_path": "/src/x.py"}, folder) is None  # Edit allow doesn't approve deleting
+
+
+def test_webfetch_domains_and_websearch(claude_home):
+    _write(claude_home / "settings.json", {"permissions": {
+        "allow": ["WebFetch(domain:docs.python.org)", "WebFetch(domain:*.github.com)", "WebSearch"],
+        "deny": ["WebFetch(domain:evil.example)"]}})
+    nav = "mcp__playwright__browser_navigate"
+    assert _decide(nav, {"url": "https://docs.python.org/3/"}) == "allow"
+    assert _decide(nav, {"url": "https://api.github.com/x"}) == "allow"
+    assert _decide(nav, {"url": "https://github.com/x"}) is None  # *. is subdomains only
+    assert _decide(nav, {"url": "https://evil.example/"}) == "deny"
+    assert _decide("mcp__searxng__searxng_web_search", {"query": "x"}) == "allow"
+    assert _decide("mcp__web__tavily_extract", {"urls": ["https://docs.python.org/a", "https://x.org"]}) is None
+    allow, deny = perm_rules.allowed_domains()
+    assert "docs.python.org" in allow and "evil.example" in deny
+
+
+def test_domain_wildcard_stays_in_one_label():
+    assert perm_rules.domain_matches("example.*", "example.org")
+    assert not perm_rules.domain_matches("example.*", "example.evil.com")
+    assert perm_rules.domain_matches("*", "anything.io")
+    assert perm_rules.domain_matches("Example.com.", "example.com")
+
+
+def test_mcp_tool_rules(claude_home):
+    _write(claude_home / "settings.json", {"permissions": {"allow": ["mcp__github__get_*", "mcp__*"], "deny": ["mcp__slack"]}})
+    assert _decide("mcp__github__get_issue", {}) == "allow"
+    assert _decide("mcp__github__create_issue", {}) is None  # the unanchored allow glob is skipped
+    assert _decide("mcp__slack__post", {}) == "deny"
+
+
+def test_command_line_rules(claude_home):
+    perm_rules.set_session_rules(["Bash(git diff *) Edit"], ["WebSearch"])
+    try:
+        assert _decide("execute", {"command": "git diff HEAD"}) == "allow"
+        assert _decide("edit_file", {"file_path": "/a"}) == "allow"
+        assert _decide("mcp__searxng__searxng_web_search", {"query": "q"}) == "deny"
+    finally:
+        perm_rules.set_session_rules()
+
+
+def test_save_dont_ask_again_rule(tmp_path):
+    folder = tmp_path / "proj"
+    path = settings_files.save_local_rule(folder, "Bash(npm test *)")
+    settings_files.save_local_rule(folder, "Bash(npm test *)")
+    assert path == folder / ".claude" / "settings.local.json"
+    assert json.loads(path.read_text())["permissions"]["allow"] == ["Bash(npm test *)"]
+
+
+@pytest.mark.parametrize("cmd,expected", [
+    ("ls -la", True), ("cat a.txt | grep x | wc -l", True), ("git status", True), ("git log --oneline -5", True),
+    ("find . -name '*.py'", True), ("find . -name *.py", False), ("find . -delete", False),
+    ("ls /etc", False), ("cd src && ls", True), ("cd src && git status", False), ("echo hi > f", False),
+    ("git push", False), ("git -c core.pager=x log", False), ("ps aux", True), ("ps auxe", False),
+    ("python x.py", False), ("cat $(ls)", False), ("git branch", True), ("git branch new", False),
+    ("grep -r foo . 2>/dev/null", True), ("PATH=/x ls", False), ("sort -o out f", False), ("head src/*.py", True),
+])
+def test_read_only_commands(cmd, expected):
+    assert cmd_checks.is_read_only(cmd, ["/home/u/proj"]) is expected
+
+
+@pytest.mark.parametrize("cmd,critical", [
+    ("rm -rf /", True), ("rm -rf ~", True), ("rm -rf /usr", True), ("rm -rf /home/u/proj", True),
+    ("rm -rf /home/u", True), ("rm -rf build", False), ('rm -rf "$DIR"/*', True), ('rm -rf "${DIR:?}"/*', False),
+    ("rm -rf $(pwd)", True), ("rm -f a.txt", False), ("ls; rmdir /home", True),
+])
+def test_critical_path_removals(cmd, critical):
+    assert bool(cmd_checks.critical_removal(cmd, ["/home/u/proj"], home="/home/u")) is critical

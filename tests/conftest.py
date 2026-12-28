@@ -154,6 +154,11 @@ def _no_personal_hf_login(tmp_path_factory: pytest.TempPathFactory, monkeypatch:
     monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
     monkeypatch.delenv("POS_HF_OAUTH_CLIENT_ID", raising=False)
     monkeypatch.setenv("HF_HOME", str(d / "hf-home"))
+    # Claude Code settings and command-line rules: never the real ones.
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(d / "claude-config"))
+    monkeypatch.setenv("POS_SETTINGS_FILE", str(d / "pos-settings.json"))
+    from pos import perm_rules as _pr
+    monkeypatch.setattr(_pr, "_SESSION", {"allow": [], "deny": []})
     monkeypatch.delenv("HF_TOKEN_PATH", raising=False)
 
 

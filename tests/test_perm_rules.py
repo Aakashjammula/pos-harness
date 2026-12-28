@@ -95,7 +95,7 @@ class TestParseRule:
         "bad",
         [
             "",
-            "Ask(execute)",
+            "Maybe(execute)",
             "Allow()",
             "Allow(execute",
             "Allow(execute(foo)",
