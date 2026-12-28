@@ -65,6 +65,10 @@ export interface UiSettings {
   disabled: string[];
   /** The model offered when an image goes to one that can't see. */
   vision_model: string;
+  /** What a model that can't see gets for an image: nothing (a note), its text, or a vision model's description. */
+  image_reader: "off" | "ocr" | "vision";
+  /** For "ocr": "" = Tesseract, else an OCR-tuned vision model (e.g. PaddleOCR-VL). */
+  ocr_model: string;
   /** Skills switched on/off by the user, by name (the rest use their default). */
   skills: Record<string, boolean>;
 }

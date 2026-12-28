@@ -73,6 +73,7 @@ from pos import files
 from pos import folders
 from pos import hooks
 from pos import http_headers
+from pos import image_reader
 from pos import mcp
 from pos import meter as meter_mod
 from pos import models as models_mod
@@ -1008,9 +1009,18 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         model_spec = body.model or config.MODEL_NAME
         # Once per turn: for LM Studio it is a request to the server.
         model_info = await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))
+        # A model that can't see gets the images as text when Settings → General says how to read them.
+        image_texts: list[str] | None = None
         if body.images and not model_info.vision:
-            yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
-            return
+            reader = image_reader.reader_from(mcp.load_settings())
+            if reader is None:
+                yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) "
+                                     "to send images, or have them read as text in Settings → General."})
+                return
+            image_texts = [
+                await asyncio.to_thread(image_reader.read_image, reader, base64.b64decode(im.data), im.mime, im.name or "image")
+                for im in body.images
+            ]
         # Approving a plan picks the mode the build runs in.
         permission_mode = modes.normalize(body.permission_mode)
         if unattended is not None:
@@ -1191,7 +1201,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
         else:
             agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
-            if body.images:
+            if image_texts is not None:
+                agent_input = {"messages": [{"role": "user", "content": "\n\n".join([agent_text, *image_texts])}]}
+            elif body.images:
                 # LangChain's standard blocks: the text, then each image.
                 agent_input = {"messages": [{"role": "user", "content": [
                     {"type": "text", "text": agent_text},
@@ -2040,6 +2052,8 @@ class SettingsBody(BaseModel):
     desktop_control: bool | None = None  # the agent may use the apps on this desktop
     disabled: list[str] | None = None  # connectors switched off
     vision_model: str | None = None  # offered when a model that can't see gets an image
+    image_reader: Literal["off", "ocr", "vision"] | None = None  # what a model that can't see gets for an image
+    ocr_model: str | None = None  # "" = Tesseract; else an OCR-tuned vision model
     skills: dict[str, bool] | None = None  # skills switched on/off, by name
     private_design_folders: list[str] | None = None  # plan docs kept in pos's data folder
 

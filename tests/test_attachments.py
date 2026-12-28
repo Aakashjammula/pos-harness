@@ -73,6 +73,20 @@ def test_model_without_vision_is_told_no(client, tmp_path, monkeypatch):
     assert "can't see images" in r.text
 
 
+def test_model_without_vision_gets_the_image_as_text_when_set(client, tmp_path, monkeypatch):
+    from pos import image_reader, mcp
+
+    seen = _capture(monkeypatch, vision=False)
+    monkeypatch.setattr(mcp, "load_settings", lambda: {"image_reader": "ocr", "ocr_model": ""})
+    monkeypatch.setattr(image_reader, "_tesseract", lambda data, mime: "TOTAL 42")
+    client.post("/chat/stream", headers=H, json={
+        "message": "what is this?", "folder": str(tmp_path), "model": "lmstudio:spark-x2.6-4b",
+        "images": [{"name": "shot.png", "mime": "image/png", "data": PNG}],
+    })
+    content = seen["input"]["messages"][0]["content"]
+    assert isinstance(content, str) and content.startswith("what is this?") and "TOTAL 42" in content and "shot.png" in content
+
+
 def test_non_image_type_is_refused(client, tmp_path, monkeypatch):
     _capture(monkeypatch, vision=True)
     r = client.post("/chat/stream", headers=H, json={
