@@ -191,32 +191,53 @@ MODEL_NAME = _MODEL_ENTRY[0]
 # the chat's own local model would take over its cache.
 TITLE_MODEL = os.environ.get("POS_TITLE_MODEL", "").strip()
 
-# How tightly the agent's shell commands are sandboxed (sandbox.py):
-#   strict   -- no network (the default);
-#   local    -- only this machine (localhost), through pos's proxy;
-#   packages -- package registries and localhost, through pos's proxy;
-#   network  -- full network;
-#   off      -- no sandbox; every command asks for approval.
-# A command that can reach the internet can also send your files somewhere.
-SANDBOX_LEVELS = ("strict", "local", "packages", "network", "off")
+# The agent's shell sandbox (sandbox.py), as in Claude Code: OFF unless
+# turned on. POS_SANDBOX takes
+#   on       -- commands run in the sandbox: they write only to the working
+#               folders and the chat's /tmp, and reach only allowed hosts;
+#   off      -- no sandbox (the default); your permission mode decides.
+# Older levels still work and map to the closest Claude Code behaviour:
+#   strict   -- on, no extra hosts;
+#   local    -- on, plus this machine's ports (POS_SANDBOX_PORTS);
+#   packages -- on, plus the package registries and this machine's ports;
+#   network  -- on, any host allowed.
+# Unset, `sandbox.enabled` in Claude Code's settings files decides
+# (settings_files.py). A command that can reach the internet can also send
+# your files somewhere.
+SANDBOX_VALUES = ("on", "off")
+LEGACY_SANDBOX_LEVELS = ("strict", "local", "packages", "network")
+# Every value POS_SANDBOX, --sandbox-level and a chat's level accept.
+SANDBOX_LEVELS = (*SANDBOX_VALUES, *LEGACY_SANDBOX_LEVELS)
 
 
 def sandbox_level(env: Any = os.environ) -> str:
-    """POS_SANDBOX, or `network` for the older POS_SHELL_NETWORK=1.
-    A value that isn't a level falls back to `strict`, with a warning."""
+    """POS_SANDBOX, lower-cased: `on`, `off` or an older level.
+
+    Unset, it is `off` -- as in Claude Code -- except that the older
+    POS_SHELL_NETWORK=1 still means `network`, and POS_REQUIRE_SANDBOX=1
+    means `on` (a sandbox that is required can't be off). A value that
+    isn't one of SANDBOX_LEVELS means `on`, with a warning: whoever set it
+    wanted some sandbox.
+    """
     import logging
 
     log = logging.getLogger(__name__)
     raw = (env.get("POS_SANDBOX") or "").strip().lower()
     legacy = (env.get("POS_SHELL_NETWORK") or "").strip().lower() in ("1", "true", "yes")
+    required = (env.get("POS_REQUIRE_SANDBOX") or "").strip().lower() in ("1", "true", "yes")
     if not raw:
-        return "network" if legacy else "strict"
+        return "network" if legacy else "on" if required else "off"
     if raw not in SANDBOX_LEVELS:
-        log.warning("POS_SANDBOX=%s is not one of %s; using strict.", raw, ", ".join(SANDBOX_LEVELS))
-        raw = "strict"
+        log.warning("POS_SANDBOX=%s is not one of %s; using on.", raw, ", ".join(SANDBOX_LEVELS))
+        raw = "on"
     if legacy and raw != "network":
         log.warning("POS_SHELL_NETWORK=1 is ignored: POS_SANDBOX=%s decides the shell's network.", raw)
     return raw
+
+
+def sandbox_level_from_env(env: Any = os.environ) -> bool:
+    """Whether the environment chose the sandbox (else the settings files do)."""
+    return any((env.get(name) or "").strip() for name in ("POS_SANDBOX", "POS_SHELL_NETWORK", "POS_REQUIRE_SANDBOX"))
 
 
 def _csv_env(name: str) -> tuple[str, ...]:
@@ -224,18 +245,26 @@ def _csv_env(name: str) -> tuple[str, ...]:
 
 
 SANDBOX_LEVEL = sandbox_level()
+# True when POS_SANDBOX (or an older switch) is set: it then wins over the
+# settings files' `sandbox.enabled`, as a command-line flag would.
+SANDBOX_FROM_ENV = sandbox_level_from_env()
 # Whether the agent's shell commands have the full network.
 SHELL_NETWORK = SANDBOX_LEVEL == "network"
-# More hosts the `local` and `packages` levels may reach (`*.example.com` ok).
+# More hosts sandboxed commands may reach (`*.example.com`, `host:port` ok),
+# added to `sandbox.network.allowedDomains` from the settings files.
 SANDBOX_DOMAINS = _csv_env("POS_SANDBOX_DOMAINS")
-# More folders shell commands may write to (e.g. ~/.cache/uv).
+# More folders shell commands may write to (e.g. ~/.cache/uv), added to
+# `sandbox.filesystem.allowWrite`.
 SANDBOX_WRITE = _csv_env("POS_SANDBOX_WRITE")
-# This machine's ports the `local` and `packages` levels may reach (as
-# host.pos.internal). None (unset) means LM Studio's; see sandbox.host_ports.
+# This machine's ports sandboxed commands may reach (as host.pos.internal).
+# None (unset) means LM Studio's for the `local`, `packages` and `network`
+# levels and none for `on`/`strict`; see sandbox.host_ports.
 SANDBOX_PORTS = os.environ.get("POS_SANDBOX_PORTS")
 
-# Refuse shell commands when they can't be sandboxed (bubblewrap missing or
-# blocked, or not Linux), instead of running them after an approval.
+# Refuse shell commands when the sandbox is on but can't run (bubblewrap
+# missing or blocked, or not Linux), instead of running them unsandboxed --
+# Claude Code's `sandbox.failIfUnavailable`. Also turns the sandbox on when
+# POS_SANDBOX is unset.
 REQUIRE_SANDBOX = os.environ.get("POS_REQUIRE_SANDBOX", "").strip().lower() in ("1", "true", "yes")
 
 # Host names the server answers to. Anything else is refused: a web page on

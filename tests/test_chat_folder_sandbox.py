@@ -113,8 +113,17 @@ def test_no_level_anywhere_leaves_it_to_pos_default(tmp_path: Path, isolated_db:
     assert seen["sandbox_level"] is None
 
 
-def test_the_browser_cannot_turn_the_sandbox_off(tmp_path: Path, isolated_db: Path, seen: dict):
-    r = post(TestClient(app_mod.app), folder=str(tmp_path), sandbox_level="off")
+@pytest.mark.parametrize("level", ["on", "off"])
+def test_a_chat_turns_its_sandbox_on_or_off(tmp_path: Path, isolated_db: Path, seen: dict, level: str):
+    # Claude Code's /sandbox switch, per chat; an untrusted folder stays on
+    # whatever it sends (test_folder_trust).
+    r = post(TestClient(app_mod.app), folder=str(tmp_path), sandbox_level=level)
+    sid = dict(events(r))["session"]["id"]
+    assert seen["sandbox_level"] == level and stored_level(sid) == level
+
+
+def test_an_unknown_sandbox_level_is_refused(tmp_path: Path, isolated_db: Path, seen: dict):
+    r = post(TestClient(app_mod.app), folder=str(tmp_path), sandbox_level="wide-open")
     assert r.status_code == 422
     assert seen == {}
 

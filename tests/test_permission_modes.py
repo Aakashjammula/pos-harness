@@ -277,3 +277,18 @@ def test_middleware_blocks_with_the_reason_and_keeps_going():
     assert approved.wrap_tool_call(request, lambda r: "RAN") == "RAN"
     denied = agent.PermissionMiddleware("/tmp", mode="dontAsk")
     assert "Denied" in denied.wrap_tool_call(request, lambda r: "RAN").content
+
+
+def test_sandbox_auto_allow_skips_the_prompt_but_not_in_auto():
+    cfg = SimpleNamespace(enabled=True, auto_allow=True, excluded_commands=("docker *",))
+    import pos.sandbox as sb
+
+    orig = sb.runs_sandboxed
+    sb.runs_sandboxed = lambda c, command: not command.startswith("docker")
+    try:
+        d = lambda cmd, mode: agent.permission_decision("execute", {"command": cmd}, set(), mode, "/tmp", set(), True, cfg)[0]
+        assert d("npm install", "default") == "allow"
+        assert d("docker run x", "default") == "ask"  # excluded: runs outside the sandbox
+        assert d("curl https://x.io", "auto") == "classify"
+    finally:
+        sb.runs_sandboxed = orig

@@ -34,13 +34,16 @@ HOST = netproxy.HOST_ALIAS
 
 
 @pytest.mark.parametrize(("env", "level"), [
-    ({}, "strict"),
+    ({}, "off"),  # off by default, as in Claude Code
+    ({"POS_SANDBOX": "on"}, "on"),
+    ({"POS_SANDBOX": "OFF"}, "off"),
+    ({"POS_REQUIRE_SANDBOX": "1"}, "on"),
     ({"POS_SANDBOX": "packages"}, "packages"),
     ({"POS_SANDBOX": " Local "}, "local"),
     ({"POS_SANDBOX": "off"}, "off"),
     ({"POS_SHELL_NETWORK": "1"}, "network"),
     ({"POS_SHELL_NETWORK": "true"}, "network"),
-    ({"POS_SHELL_NETWORK": "0"}, "strict"),
+    ({"POS_SHELL_NETWORK": "0"}, "off"),
     # POS_SANDBOX wins over the older switch.
     ({"POS_SANDBOX": "strict", "POS_SHELL_NETWORK": "1"}, "strict"),
 ])
@@ -48,10 +51,10 @@ def test_level_parsing(env, level):
     assert config.sandbox_level(env) == level
 
 
-def test_bad_level_falls_back_to_strict_with_a_warning(caplog):
+def test_bad_level_falls_back_to_on_with_a_warning(caplog):
     with caplog.at_level(logging.WARNING):
-        assert config.sandbox_level({"POS_SANDBOX": "wide-open"}) == "strict"
-    assert "wide-open" in caplog.text and "strict" in caplog.text
+        assert config.sandbox_level({"POS_SANDBOX": "wide-open"}) == "on"
+    assert "wide-open" in caplog.text and "using on" in caplog.text
 
 
 def test_overriding_the_old_switch_warns(caplog):
@@ -99,14 +102,14 @@ def test_strict_and_network_have_no_proxy():
         assert netproxy.allowlist_for(level) is None
 
 
-def test_packages_allows_registries_on_web_ports_only():
+def test_packages_allows_the_registries():
     allow = netproxy.allowlist_for("packages")
     for host in netproxy.PACKAGE_DOMAINS:
         assert allow.allows(host, 443) and allow.allows(host, 80)
     assert allow.allows("raw.githubusercontent.com", 443)
     assert allow.allows("PyPI.org", 443)  # case-insensitive
     assert allow.allows("pypi.org.", 443)  # trailing dot
-    assert not allow.allows("pypi.org", 22)
+    assert allow.allows("pypi.org", 22)  # as in Claude Code, an entry with no port opens every port
     assert not allow.allows("evil.com", 443)
     assert not allow.allows("pypi.org.evil.com", 443)
 
@@ -134,16 +137,20 @@ def test_ports_out_of_range_are_refused():
 
 
 def test_extra_domains_and_wildcards():
-    allow = netproxy.allowlist_for("local", ("example.com", "*.corp.test", "https://bad.test/", "x.test:8080", "10.1.2.3"))
+    allow = netproxy.allowlist_for("local", ("example.com", "*.corp.test", "https://bad.test/", "x.test:8080", "10.1.2.3",
+                                             "example.*"))
     assert allow.allows("example.com", 443)
     assert not allow.allows("www.example.com", 443)  # exact names are exact
     assert allow.allows("a.corp.test", 443) and allow.allows("a.b.corp.test", 80)
     assert not allow.allows("corp.test", 443)  # a wildcard covers names under it only
     assert not allow.allows("badcorp.test", 443)
-    assert not allow.allows("bad.test", 443) and not allow.allows("x.test", 443)  # not host names: dropped
+    assert not allow.allows("bad.test", 443)  # not a host name: dropped
+    assert allow.allows("x.test", 8080) and not allow.allows("x.test", 443)  # host:port opens that port only
+    assert "port 8080" in allow.refusal("x.test", 443)
     assert not allow.allows("10.1.2.3", 443)
+    assert not allow.allows("example.com.evil", 443)  # `example.*` matches nothing
     assert allow.allows("A.Corp.Test", 443)
-    assert "80 and 443" in allow.refusal("example.com", 22)
+    assert allow.allows("example.com", 22)  # no port: every port
 
 
 def test_network_summary_names_the_reach():
@@ -275,7 +282,7 @@ def test_off_level_is_reported_as_unsandboxed(monkeypatch):
     sandbox.status.cache_clear()
     try:
         st = sandbox.status()
-        assert not st.ok and "POS_SANDBOX=off" in st.reason and st.level == "off"
+        assert not st.ok and not st.enabled and "sandbox is off" in st.reason and st.level == "off"
         assert agent.shell_has_network()  # unsandboxed: the machine's network
     finally:
         sandbox.status.cache_clear()
@@ -399,7 +406,8 @@ def test_proxy_denies_before_connecting(proxy, host_server):
     out += _ask(proxy, b"CONNECT blocked.test:443 HTTP/1.1\r\n\r\n")
     out += _ask(proxy, f"CONNECT {HOST}:{host_server.port + 1} HTTP/1.1\r\n\r\n".encode())
     assert out.startswith(b"HTTP/1.1 403")
-    assert b"blocked.test:443" in out and b"POS_SANDBOX_DOMAINS" in out and b"POS_SANDBOX_PORTS" in out
+    assert b"blocked.test:443" in out and b"WebFetch(domain:blocked.test)" in out and b"allowedDomains" in out
+    assert b"POS_SANDBOX_PORTS" in out
     assert host_server.accepted == []  # never connected
 
 

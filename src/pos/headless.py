@@ -148,8 +148,11 @@ def run_headless(
             or `read_only`. None: `permissions.defaultMode` from the settings
             files, else `default` (Manual) -- as `claude -p`, where an action
             that would ask is refused.
-        sandbox_level: Optional sandbox level override (`strict`, `local`,
-            `packages`, `network`, `off`).
+        sandbox_level: Optional sandbox override: `on` or `off` (the older
+            `strict`, `local`, `packages`, `network` still work, as `on`
+            with some hosts open). None leaves it to POS_SANDBOX and the
+            settings files' `sandbox.enabled` -- off by default, as in
+            Claude Code.
         output_format: One of `text`, `json`, `stream-json`.
         max_turns: Soft turn budget converted to LangGraph `recursion_limit`.
         resume: Existing `thread_id` to continue from the checkpointer.
@@ -197,6 +200,8 @@ def run_headless(
             output_format=output_format,
         )
 
+    if sandbox_level is not None:
+        sandbox_level = sandbox_level.strip().lower()
     if sandbox_level is not None and sandbox_level not in config.SANDBOX_LEVELS:
         msg = f"Invalid sandbox_level {sandbox_level!r}. Expected one of: {', '.join(config.SANDBOX_LEVELS)}."
         return _error_result(
@@ -410,7 +415,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--sandbox-level",
         choices=config.SANDBOX_LEVELS,
         default=None,
-        help="Sandbox level override",
+        help="Shell sandbox: on or off (default: POS_SANDBOX, then sandbox.enabled in settings, else off); "
+        "strict/local/packages/network are older names for on",
     )
     parser.add_argument(
         "--output-format",

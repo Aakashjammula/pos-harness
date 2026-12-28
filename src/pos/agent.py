@@ -374,12 +374,15 @@ class _ReadOnlyFolder(FilesystemBackend):
         raise PermissionError("skill folders are read-only")
 
 
-def _tmp_route(folder: str, tmp: Path | None) -> dict[str, Any]:
+def _tmp_route(folder: str, tmp: Path | None, sandboxed: bool | None = None) -> dict[str, Any]:
     """The file tools' `/tmp`: the chat's shell /tmp, so a file a command
     left there can be read -- unless the folder has its own `tmp`, which
     stays the user's, or commands don't run in the sandbox (and so see the
-    machine's /tmp)."""
-    if tmp is None or not sandbox.status().ok or (Path(folder) / "tmp").exists():
+    machine's /tmp). `sandboxed` is the chat's own (SandboxConfig.enabled);
+    None asks pos's default."""
+    if sandboxed is None:
+        sandboxed = sandbox.status().ok
+    if tmp is None or not sandboxed or (Path(folder) / "tmp").exists():
         return {}
     try:
         tmp.mkdir(parents=True, exist_ok=True)
@@ -475,17 +478,21 @@ _LIMITED_HINT = (
 )
 
 
-def shell_has_network(level: str | None = None) -> bool:
+def shell_has_network(level: str | sandbox.SandboxConfig | None = None) -> bool:
     """Whether the agent's commands can reach the whole network: always when
-    they run unsandboxed (Windows, macOS, no bubblewrap, POS_SANDBOX=off),
-    else only at the `network` level. `level` is the chat's own sandbox
-    level; None means pos's default (POS_SANDBOX)."""
+    they run unsandboxed (sandbox off, Windows, macOS, no bubblewrap), else
+    only when any host is allowed. `level` is the chat's SandboxConfig (or
+    an older level string); None means pos's default."""
+    if isinstance(level, sandbox.SandboxConfig):
+        return not level.enabled or level.any_host
     return (level or config.SANDBOX_LEVEL) == "network" or not sandbox.status().ok
 
 
-def shell_network_limit(level: str | None = None) -> str:
-    """At the `local` and `packages` levels, what commands can reach
-    ("only PyPI, ..."); empty otherwise."""
+def shell_network_limit(level: str | sandbox.SandboxConfig | None = None) -> str:
+    """When sandboxed commands reach only some hosts, which ("only PyPI,
+    ..."); empty otherwise."""
+    if isinstance(level, sandbox.SandboxConfig):
+        return sandbox.describe_network(level) if level.enabled and not level.any_host else ""
     level = level or config.SANDBOX_LEVEL
     return sandbox.network_summary(level) if sandbox.status().ok and level in sandbox.PROXIED else ""
 
@@ -1100,7 +1107,7 @@ def _protected_write(tool: str, args: dict, root: str | None) -> bool:
 
 def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: str = "default",
                         root: str | None = None, builtin_servers: set[str] | None = None,
-                        trusted: bool = True) -> tuple[str, str]:
+                        trusted: bool = True, sandbox_cfg: Any = None) -> tuple[str, str]:
     """What happens to a call, in Claude Code's order: ("allow" | "ask" | "deny" | "classify", reason).
 
     1. Rules: deny, then ask, then allow (perm_rules.decide) -- except that no
@@ -1150,6 +1157,11 @@ def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: s
     if rule == "allow" or mode == "bypassPermissions":
         return "allow", ""
     if command and cmd_checks.is_read_only(command, _working_dirs(root)):
+        return "allow", ""
+    # Claude Code's sandbox auto-allow: a command that runs sandboxed needs no
+    # approval (never in auto mode, where the classifier still reviews it).
+    if (command and sandbox_cfg is not None and getattr(sandbox_cfg, "auto_allow", False) and mode != "auto"
+            and sandbox.runs_sandboxed(sandbox_cfg, command)):
         return "allow", ""
     urls = perm_rules.fetch_urls(tool, args)
     if urls and all(perm_rules.url_host(u) in PREAPPROVED_DOMAINS for u in urls):
@@ -1223,7 +1235,8 @@ class PermissionMiddleware(AgentMiddleware):
                  always_allowed: set[str] | None = None, builtin_servers: set[str] | None = None,
                  classifier: Any = None, thread_id: str | None = None,
                  approved: dict[str, bool] | None = None, asked: set[str] | None = None,
-                 watched: set[str] | None = None) -> None:
+                 watched: set[str] | None = None, sandbox_cfg: Any = None) -> None:
+        self._sandbox_cfg = sandbox_cfg
         self._watched = watched  # tools that can ask; the rest only meet deny rules
         self._root = root
         self._trusted = trusted
@@ -1247,7 +1260,7 @@ class PermissionMiddleware(AgentMiddleware):
                 return "deny", "a permission rule denies it", tool, args
             return "allow", "", tool, args
         kind, reason = permission_decision(tool, args, self._allowed, self._mode, self._root,
-                                           self._builtin, self._trusted)
+                                           self._builtin, self._trusted, self._sandbox_cfg)
         return kind, reason, tool, args
 
     def _refusal(self, request: Any, text: str) -> ToolMessage:
@@ -1283,14 +1296,14 @@ class PermissionMiddleware(AgentMiddleware):
 
 def _must_ask(request: Any, always_allowed: set[str], mode: str = "default", root: str | None = None,
               builtin_servers: set[str] | None = None, trusted: bool = True,
-              thread_id: str | None = None, asked: set[str] | None = None) -> bool:
+              thread_id: str | None = None, asked: set[str] | None = None, sandbox_cfg: Any = None) -> bool:
     """Whether a call waits for the user's approval (permission_decision says "ask").
 
     In auto mode, a call for the classifier asks instead once auto mode has
     paused after repeated blocks."""
     call = request.tool_call
     kind, _ = permission_decision(call.get("name", ""), call.get("args") or {}, always_allowed, mode, root,
-                                  builtin_servers, trusted)
+                                  builtin_servers, trusted, sandbox_cfg)
     if kind == "classify" and thread_id and auto_mode.state_for(thread_id).paused:
         kind = "ask"
     if kind == "ask" and asked is not None and call.get("id"):
@@ -1703,9 +1716,10 @@ def build_agent(
             ALWAYS_ASK wait for approval.
         allow_browser: False leaves the browser connector's tools out (a
             scheduled task that wasn't allowed to browse).
-        sandbox_level: The chat's sandbox level (strict, local, packages
-            or network); None uses POS_SANDBOX. Applies only where the
-            sandbox works (sandbox.status().ok).
+        sandbox_level: The chat's sandbox level (`on`, `off`, or an older
+            strict/local/packages/network); None leaves it to POS_SANDBOX
+            and the settings files (sandbox.config_for). Applies only where
+            bubblewrap works.
 
     Returns:
         A compiled LangGraph agent, ready to `.stream_events(...)`.
@@ -1762,16 +1776,19 @@ def build_agent(
                 uploads_route[f"{prefix}/"] = uploads_backend
 
     chat_tmp = sandbox.chat_tmp(thread_id or cache_key)
-    # The chat's own sandbox level (picked in the composer), else POS_SANDBOX.
-    level = sandbox_level or config.SANDBOX_LEVEL
+    # What the sandbox does for this chat, as in Claude Code: off unless the
+    # chat, POS_SANDBOX or the settings files turn it on; then its hosts
+    # and folders come from the settings and the permission mode.
+    sandbox_cfg = sandbox.config_for(root_dir or config.DEFAULT_ROOT_DIR, trusted=trusted,
+                                     mode=permission_mode, chat_level=sandbox_level)
     project = SandboxedShellBackend(
         root_dir=root_dir or config.DEFAULT_ROOT_DIR,
         env=_shell_env(),
         max_output_bytes=_shell_limit(window),
-        level=level,
+        config=sandbox_cfg,
         # A read-only scheduled task may run commands (tests, say), but
         # not change the folder: it is mounted read-only.
-        write=[] if permission_mode == "read_only" else sandbox.write_dirs(),
+        write=[] if permission_mode == "read_only" else list(sandbox_cfg.write),
         folder_writable=permission_mode != "read_only",
         # Its own /tmp, kept between commands (else each starts empty).
         tmp_dir=str(chat_tmp) if chat_tmp else None,
@@ -1807,7 +1824,7 @@ def build_agent(
     extra_tools = list(extra_tools or [])
     # The file tools' view: the folder, plus the chat's own scratch space
     # (saved long results, the compacted transcript).
-    tmp_route = _tmp_route(folder, chat_tmp)
+    tmp_route = _tmp_route(folder, chat_tmp, sandboxed=sandbox_cfg.enabled)
     files_backend = _FolderWithScratch(
         default=project,
         routes={**skill_routes(), **uploads_route, **tmp_route, _SCRATCH: StateBackend()},
@@ -1836,10 +1853,10 @@ def build_agent(
             folder, trusted=trusted, mode=permission_mode, always_allowed=allowed, builtin_servers=builtin_servers,
             classifier=_classifier_model(model_name, model, permission_mode, folder), thread_id=thread_id,
             approved=recheck, asked=asked_ids,
-            watched={*approval_tools(mcp_read_only), *ALWAYS_ASK},
+            watched={*approval_tools(mcp_read_only), *ALWAYS_ASK}, sandbox_cfg=sandbox_cfg,
         ),
         hooks.HooksMiddleware(folder, trusted=trusted, thread_id=thread_id),
-        NetworkHintMiddleware(level),
+        NetworkHintMiddleware(sandbox_cfg),
         PathHintMiddleware(folder),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision),
@@ -1872,7 +1889,8 @@ def build_agent(
                 tool: {
                     "allowed_decisions": ["approve", "reject"],
                     "when": lambda req: _ask_or_recheck(
-                        req, recheck, allowed, permission_mode, folder, builtin_servers, trusted, thread_id, asked_ids
+                        req, recheck, allowed, permission_mode, folder, builtin_servers, trusted, thread_id, asked_ids,
+                        sandbox_cfg,
                     ),
                 }
                 for tool in [*approval_tools(mcp_read_only), *(t.name for t in extra_tools if t.name in ALWAYS_ASK)]
@@ -1940,8 +1958,8 @@ def build_agent(
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
         system_prompt=DESKTOP_PROMPT if desktop_mode else system_prompt(
-            shell=permission_mode != "plan", network=shell_has_network(level), sandboxed=sandbox.status().ok,
-            limited=sandbox.prompt_note(level if sandbox.status().ok else "off"),
+            shell=permission_mode != "plan", network=shell_has_network(sandbox_cfg), sandboxed=sandbox_cfg.enabled,
+            limited=sandbox.prompt_note(sandbox_cfg),
             # The connectors this chat is offered (plan mode: read-only ones).
             connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},
             builtin=builtin_servers,

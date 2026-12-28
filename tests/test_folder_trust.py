@@ -80,7 +80,7 @@ def test_server_restricts_untrusted_folder_whatever_the_client_sends(tmp_path, m
 
     assert seen["trusted"] is False
     assert seen["permission_mode"] == "default"
-    assert seen["sandbox_level"] == "strict"
+    assert seen["sandbox_level"] == "on"
 
     # Once trusted, the same request runs as asked.
     folders.trust_folder(str(proj))
