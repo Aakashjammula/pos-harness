@@ -27,12 +27,18 @@ APP_DEFAULT = "auto"
 HEADLESS_DEFAULT = "default"
 
 
+_CANONICAL_LOWER = {m.lower(): m for m in (*MODES, *INTERNAL)}
+
+
 def normalize(mode: str | None, fallback: str = "default") -> str:
     """A mode's canonical name; unknown or empty values give `fallback`."""
     raw = (mode or "").strip()
     if raw in MODES or raw in INTERNAL:
         return raw
-    return ALIASES.get(raw, ALIASES.get(raw.lower(), fallback))
+    low = raw.lower()
+    if low in _CANONICAL_LOWER:
+        return _CANONICAL_LOWER[low]
+    return ALIASES.get(raw, ALIASES.get(low, fallback))
 
 
 def accepted() -> tuple[str, ...]:

@@ -369,3 +369,33 @@ def test_headless_runs_start_and_stop_the_connectors(tmp_path: Path, monkeypatch
     events.clear()
     headless.run_headless("hi", folder=str(tmp_path), model="lmstudio:m", checkpointer=InMemorySaver(), connectors=False)
     assert events == []
+
+
+def test_run_headless_respects_folder_trust(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Untrusted folders must not be blindly trusted in headless mode."""
+    from pos import folders
+
+    proj = tmp_path / "untrusted_repo"
+    proj.mkdir()
+    seen: dict[str, Any] = {}
+    orig_build = headless.agent_mod.build_agent
+
+    def spy_build(*args, **kwargs):
+        seen.update(kwargs)
+        return orig_build(*args, **kwargs)
+
+    monkeypatch.setattr(headless.agent_mod, "build_agent", spy_build)
+    _install_model(monkeypatch, AIMessage(content="ok"))
+
+    code, _ = headless.run_headless("hi", folder=str(proj), model="lmstudio:m", checkpointer=InMemorySaver())
+    assert code == 0
+    assert seen["trusted"] is False
+
+    # Once the folder is trusted, run_headless passes trusted=True.
+    folders.remember(str(proj))
+    folders.trust_folder(str(proj))
+    seen.clear()
+    _install_model(monkeypatch, AIMessage(content="ok"))
+    code, _ = headless.run_headless("hi", folder=str(proj), model="lmstudio:m", checkpointer=InMemorySaver())
+    assert code == 0
+    assert seen["trusted"] is True

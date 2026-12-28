@@ -93,7 +93,7 @@ def _inside(path: str, dirs: list[Path], cwd: Path | None) -> bool:
 def _git_read_only(words: list[str]) -> bool:
     i = 1
     while i < len(words) and words[i].startswith("-"):
-        if words[i] in ("-c", "--exec-path", "--git-dir", "--work-tree", "-C", "--config-env"):
+        if words[i].startswith(("-c", "-C", "--exec-path", "--git-dir", "--work-tree", "--config-env")):
             return False  # -c runs programs; another repository runs its hooks
         i += 1
     if i >= len(words):
@@ -187,7 +187,7 @@ def is_read_only(line: str, dirs: list[str | Path] | None = None, cwd: str | Pat
     return not (has_cd and has_git)  # git in another folder runs that folder's hooks
 
 
-_RM = re.compile(r"(?:^|[\s;&|(`{])(?:sudo\s+)?(?:/(?:usr/)?bin/)?(rm|rmdir)\s+([^;&|\n`)]*)")
+_RM = re.compile(r"(?:^|[\s;&|(`{])(?:sudo\s+)?(?:/(?:usr/)?bin/)?\\*(rm|rmdir)\s+([^;&|\n`)]*)")
 
 
 def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str | None = None) -> str:

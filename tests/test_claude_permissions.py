@@ -152,6 +152,43 @@ def test_read_only_commands(cmd, expected):
     ("rm -rf /", True), ("rm -rf ~", True), ("rm -rf /usr", True), ("rm -rf /home/u/proj", True),
     ("rm -rf /home/u", True), ("rm -rf build", False), ('rm -rf "$DIR"/*', True), ('rm -rf "${DIR:?}"/*', False),
     ("rm -rf $(pwd)", True), ("rm -f a.txt", False), ("ls; rmdir /home", True),
+    (r"\rm -rf /", True), (r"sudo \rm -rf /", True), (r"ls; \rmdir /home", True), (r"\\rm -rf ~", True),
 ])
 def test_critical_path_removals(cmd, critical):
     assert bool(cmd_checks.critical_removal(cmd, ["/home/u/proj"], home="/home/u")) is critical
+
+
+@pytest.mark.parametrize("cmd", [
+    "git --git-dir=evil status",
+    "git --exec-path=. status",
+    "git --work-tree=/etc status",
+    "git --config-env=core.fsmonitor=X status",
+    "git -c=core.pager=x log",
+    "git -C/etc status",
+])
+def test_git_attached_global_flags_are_not_read_only(cmd):
+    assert cmd_checks.is_read_only(cmd, ["/home/u/proj"]) is False
+
+
+@pytest.mark.parametrize("bad_mode", ["bypass", "FULL", "Auto", "AUTO", "BYPASSPERMISSIONS", "bypassPermissions"])
+def test_project_files_cannot_bypass_untrusted_modes_via_aliases_or_case(claude_home, tmp_path, bad_mode):
+    folder = tmp_path / f"proj-{bad_mode}"
+    _write(folder / ".claude" / "settings.json", {"permissions": {"defaultMode": bad_mode}})
+    assert settings_files.load(folder, trusted=True).default_mode is None
+
+
+def test_path_matches_normalizes_dotdot_and_preserves_host_abs_paths(claude_home, tmp_path):
+    folder = tmp_path / "proj"
+    _write(claude_home / "settings.json", {"permissions": {
+        "deny": ["Read(secrets/**)", "Read(//etc/**)"]}})
+    assert _decide("read_file", {"file_path": "sub/../secrets/key.txt"}, folder) == "deny"
+    assert _decide("read_file", {"file_path": "/sub/../secrets/key.txt"}, folder) == "deny"
+    assert _decide("read_file", {"file_path": "/etc/passwd"}, folder) == "deny"
+    assert _decide("read_file", {"file_path": "/etc/../etc/passwd"}, folder) == "deny"
+    assert _decide("read_file", {"file_path": "etc/passwd"}, folder) is None
+
+
+def test_merge_sandbox_dict_overrides_non_dict():
+    into = {"network": True, "enabled": True}
+    settings_files._merge_sandbox(into, {"network": {"allowLocalBinding": True}})
+    assert into == {"network": {"allowLocalBinding": True}, "enabled": True}

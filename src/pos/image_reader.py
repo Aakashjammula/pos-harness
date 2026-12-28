@@ -22,6 +22,8 @@ import hashlib
 import logging
 import shutil
 import subprocess
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -35,7 +37,9 @@ VISION_PROMPT = (
     "and complete; don't guess at what isn't visible."
 )
 MAX_CHARS = 8000
-_CACHE: dict[str, str] = {}
+_MAX_CACHE = 128
+_CACHE: OrderedDict[str, str] = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 
 Reader = Callable[[bytes, str], str]
 
@@ -90,14 +94,22 @@ def read_image(reader: tuple[str, Reader], data: bytes, mime: str, name: str) ->
     """The text a non-vision model gets for one image; says so when reading fails."""
     label, fn = reader
     key = hashlib.sha256(label.encode() + data).hexdigest()
-    if key not in _CACHE:
+    with _CACHE_LOCK:
+        text = _CACHE.get(key)
+        if text is not None:
+            _CACHE.move_to_end(key)
+    if text is None:
         try:
-            text = fn(data, mime)
+            raw = fn(data, mime)
         except Exception as e:  # noqa: BLE001 -- the model gets told, the turn goes on
             log.warning("image reader failed for %s: %s", name, e)
             return f"[{name}: an image. Reading it failed ({e}), so its content isn't available.]"
-        _CACHE[key] = text[:MAX_CHARS] + (" …[cut]" if len(text) > MAX_CHARS else "")
-    text = _CACHE[key]
+        text = raw[:MAX_CHARS] + (" …[cut]" if len(raw) > MAX_CHARS else "")
+        with _CACHE_LOCK:
+            _CACHE[key] = text
+            _CACHE.move_to_end(key)
+            while len(_CACHE) > _MAX_CACHE:
+                _CACHE.popitem(last=False)
     if not text:
         return f"[{name}: an image; {label} found nothing.]"
     return f"[{name}: an image the current model can't view; {label}:]\n{text}"

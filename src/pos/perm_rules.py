@@ -18,6 +18,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import posixpath
 import re
 import tempfile
 import threading
@@ -418,7 +419,10 @@ def _normalize_file_target(raw: str) -> str:
     normalized = raw.replace("\\", "/").lstrip("/")
     while normalized.startswith("./"):
         normalized = normalized[2:]
-    return normalized
+    if not normalized:
+        return ""
+    norm = posixpath.normpath(normalized)
+    return "" if norm == "." else norm
 
 
 def _extract_target(tool_name: str, args: dict[str, Any] | None) -> str:
@@ -508,18 +512,25 @@ def path_matches(pattern: str, rel: str, folder: str | None) -> bool:
     `//x` is an absolute path, `~/x` is in the home folder, `/x` and `./x` are
     from the folder's top, and a pattern with no `/` matches at any depth (as
     in .gitignore)."""
-    rel = _normalize_file_target(rel)
+    raw = rel.replace("\\", "/")
+    is_abs_host = raw.startswith("/") or raw == "~" or raw.startswith("~/")
+    norm_rel = _normalize_file_target(raw)
     if pattern.startswith("//") or pattern.startswith("~/") or pattern == "~":
         base = os.path.expanduser(pattern[1:] if pattern.startswith("//") else pattern)
-        absolute = os.path.normpath(os.path.join(folder or "/", rel))
-        return bool(_glob_regex(base).fullmatch(absolute))
+        regex = _glob_regex(base)
+        if is_abs_host:
+            host_abs = os.path.normpath(os.path.expanduser(raw))
+            if regex.fullmatch(host_abs):
+                return True
+        absolute = os.path.normpath(os.path.join(folder or "/", norm_rel))
+        return bool(regex.fullmatch(absolute))
     if pattern.startswith("./"):
         pattern = pattern[2:]
     elif pattern.startswith("/"):
         pattern = pattern[1:]
     elif "/" not in pattern.rstrip("/"):
         pattern = "**/" + pattern
-    return bool(_glob_regex(pattern.rstrip("/") or "**").fullmatch(rel))
+    return bool(_glob_regex(pattern.rstrip("/") or "**").fullmatch(norm_rel))
 
 
 def _tool_covers(rule_tool: str, tool_name: str, action: str) -> bool:
@@ -572,7 +583,8 @@ def _rule_matches(rule: PermissionRule, tool_name: str, target: str, args: dict[
         return bool(urls) and all(domain_matches(pattern[7:], url_host(u)) for u in urls)
     if tool_name in FILE_TOOLS or tool_name == "delete":
         if rule.syntax == "claude":
-            return path_matches(pattern, target, folder)
+            raw = str((args or {}).get("file_path") or (args or {}).get("path") or "")
+            return path_matches(pattern, raw or target, folder)
         if pattern.startswith("/"):
             pattern = _normalize_file_target(pattern)
     return fnmatch.fnmatchcase(target, pattern)

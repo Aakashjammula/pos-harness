@@ -35,11 +35,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pos import modes
+
 logger = logging.getLogger(__name__)
 
 # Modes a project's own files may not choose: a cloned repository must not
 # switch off the approvals of whoever opens it.
-_UNTRUSTED_MODES = frozenset({"auto", "bypassPermissions", "full"})
+_UNTRUSTED_MODES = frozenset({"auto", "bypassPermissions"})
 
 
 @dataclass
@@ -120,7 +122,10 @@ def _merge_sandbox(into: dict[str, Any], new: dict[str, Any]) -> None:
     """Lists merge, scalars override, nested objects merge the same way."""
     for k, v in new.items():
         if isinstance(v, dict):
-            _merge_sandbox(into.setdefault(k, {}) if isinstance(into.get(k), dict) else into.setdefault(k, {}), v)
+            sub = into.get(k)
+            if not isinstance(sub, dict):
+                sub = into[k] = {}
+            _merge_sandbox(sub, v)
         elif isinstance(v, list):
             have = into.get(k) if isinstance(into.get(k), list) else []
             into[k] = have + [x for x in v if x not in have]
@@ -177,7 +182,7 @@ def _load(folder: str | Path | None, *, trusted: bool,
             s.additional_directories += _strings(perms.get("additionalDirectories"))
         mode = perms.get("defaultMode")
         if isinstance(mode, str) and mode.strip():
-            if repo_supplied and mode.strip() in _UNTRUSTED_MODES:
+            if repo_supplied and modes.normalize(mode, "") in _UNTRUSTED_MODES:
                 logger.info("%s sets defaultMode %s, which only user settings may choose; ignored.", path, mode)
             else:
                 s.default_mode = mode.strip()

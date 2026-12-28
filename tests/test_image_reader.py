@@ -80,3 +80,47 @@ def test_tesseract_reads_real_text_when_installed():
     img.save(buf, "PNG")
     out = image_reader.read_image(image_reader.reader_from({"image_reader": "ocr"}), buf.getvalue(), "image/png", "scan.png")
     assert "1397" in out and "Tesseract" in out
+
+
+def test_awrap_tool_call_runs_strip_in_worker_thread():
+    import asyncio
+    import threading
+
+    image_reader._CACHE.clear()
+    seen_threads: list[int] = []
+
+    def fake(data, mime):
+        seen_threads.append(threading.get_ident())
+        return "async text"
+
+    mw = NoImagesMiddleware(vision=False, reader=("description by async test", fake))
+    main_tid = threading.get_ident()
+
+    async def handler(request):
+        return _tool_result()
+
+    out = asyncio.run(mw.awrap_tool_call(Req(), handler))
+    assert "async text" in out.content
+    assert seen_threads and seen_threads[0] != main_tid
+
+
+def test_image_reader_cache_is_bounded_lru():
+    image_reader._CACHE.clear()
+    calls = 0
+
+    def fake(data, mime):
+        nonlocal calls
+        calls += 1
+        return f"img-{data.decode()}"
+
+    reader = ("lru-test", fake)
+    limit = image_reader._MAX_CACHE
+    for i in range(limit + 10):
+        image_reader.read_image(reader, f"{i}".encode(), "image/png", f"{i}.png")
+    assert len(image_reader._CACHE) == limit
+    # Most recent entry is still cached; oldest entry was evicted.
+    before = calls
+    image_reader.read_image(reader, f"{limit + 9}".encode(), "image/png", "latest.png")
+    assert calls == before
+    image_reader.read_image(reader, b"0", "image/png", "oldest.png")
+    assert calls == before + 1

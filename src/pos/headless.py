@@ -22,7 +22,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from pos import agent as agent_mod
-from pos import config, db, errors, modes, perm_rules, settings_files
+from pos import config, db, errors, folders, modes, perm_rules, settings_files
 
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 PERMISSION_MODES = (*agent_mod.PERMISSION_MODES, "read_only")
@@ -136,6 +136,7 @@ def run_headless(
     stdin_text: str | None = None,
     checkpointer: Any = None,
     connectors: bool = True,
+    trusted: bool | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Runs one headless turn through the pos agent and prints formatted output.
 
@@ -188,8 +189,11 @@ def run_headless(
             output_format=output_format,
         )
 
+    folder_path = Path(folder).expanduser().resolve() if folder else Path(os.getcwd()).resolve()
+    is_trusted = folders.is_trusted(str(folder_path)) if trusted is None else bool(trusted)
+
     if permission_mode is None:
-        chosen = settings_files.load(folder or os.getcwd(), trusted=True).default_mode
+        chosen = settings_files.load(folder_path, trusted=is_trusted).default_mode
         permission_mode = modes.normalize(chosen, modes.HEADLESS_DEFAULT) if chosen else modes.HEADLESS_DEFAULT
     if permission_mode not in PERMISSION_MODES:
         msg = f"Invalid permission_mode {permission_mode!r}. Expected one of: {', '.join(PERMISSION_MODES)}."
@@ -211,7 +215,6 @@ def run_headless(
             output_format=output_format,
         )
 
-    folder_path = Path(folder).expanduser().resolve() if folder else Path(os.getcwd()).resolve()
     if not folder_path.is_dir():
         return _error_result(
             thread_id=thread_id,
@@ -251,6 +254,7 @@ def run_headless(
                 thread_id=thread_id,
                 sandbox_level=sandbox_level,
                 headless=True,
+                trusted=is_trusted,
                 extra_instructions=agent_mod.HEADLESS_NOTE,
             )
         except Exception as exc:  # noqa: BLE001 -- config/model build failure

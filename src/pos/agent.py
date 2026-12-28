@@ -8,6 +8,7 @@ here.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import hashlib
@@ -569,7 +570,8 @@ class NoImagesMiddleware(AgentMiddleware):
         return self._strip(request, handler(request))
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        return self._strip(request, await handler(request))
+        result = await handler(request)
+        return await asyncio.to_thread(self._strip, request, result)
 
 
 def takes_pdf(model: Any) -> bool:
@@ -1171,19 +1173,29 @@ _LOCAL_WORK = frozenset({
     "python", "python3", "pytest", "uv", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "tsc", "make",
     "cargo", "rustc", "go", "gcc", "g++", "clang", "javac", "java", "ruff", "mypy", "black", "eslint",
     "prettier", "jest", "vitest", "mkdir", "touch", "cp", "mv", "sed", "awk", "sqlite3", "git", "tee", "xargs",
-    "pip", "pip3", "bash", "sh", "echo", "printf", "cat", "ls", "cd", "grep", "head", "tail", "wc", "sort",
+    "pip", "pip3", "echo", "printf", "cat", "ls", "cd", "grep", "head", "tail", "wc", "sort",
     "uniq", "cut", "diff", "find", "pwd", "true", "test", "[",
 })
+# Commands that auto mode must not short-circuit as ordinary local work:
+# inline interpreter/shell code and git/safety-bypass flags that
+# auto_mode.SYSTEM_PROMPT explicitly flags for the classifier.
+_CLASSIFY_COMMAND = re.compile(
+    r"\bpython[\d.]*\b[^;&|\n]*\s-\w*c\b"
+    r"|\bnode\b[^;&|\n]*\s(-[ep]\b|--(eval|print)\b)"
+    r"|\b(bash|sh|zsh)\b"
+    r"|\bgit\s+(stash\s+(drop|clear)\b|remote\s+(set-url|add|remove|rm|rename)\b|branch\s+-D\b|filter-branch\b)"
+    r"|(?:^|\s)--(no-verify|insecure|force-with-lease)\b"
+)
 # What acceptEdits mode runs on its own besides edits, as Claude Code.
 _ACCEPT_EDITS_COMMANDS = frozenset({"mkdir", "touch", "mv", "cp"})
 
 
-def _working_dirs(root: str | None) -> list[str]:
+def _working_dirs(root: str | None, *, trusted: bool = True) -> list[str]:
     from pos import settings_files
 
     dirs = [root] if root else []
     try:
-        extra = settings_files.load(root, trusted=True).additional_directories if root else []
+        extra = settings_files.load(root, trusted=trusted).additional_directories if root else []
     except Exception:  # noqa: BLE001
         extra = []
     return dirs + [os.path.expanduser(d) for d in extra]
@@ -1203,7 +1215,7 @@ def _first_words(command: str) -> list[str]:
     return out
 
 
-def _in_folder_paths(command: str, root: str | None) -> bool:
+def _in_folder_paths(command: str, root: str | None, *, trusted: bool = True) -> bool:
     """No argument names a place outside the working folders."""
     import shlex
 
@@ -1211,11 +1223,12 @@ def _in_folder_paths(command: str, root: str | None) -> bool:
         words = shlex.split(re.sub(r"(\d*>>?|<)\s*", " ", command))
     except ValueError:
         return False
-    dirs = _working_dirs(root)
+    dirs = [Path(d) for d in _working_dirs(root, trusted=trusted)]
     for w in words[1:]:
         value = w.split("=", 1)[1] if w.startswith("-") and "=" in w else w
-        if value.startswith(("/", "~", "..")) and not cmd_checks._inside(value, [Path(d) for d in dirs], None):
-            if value in ("/dev/null",) or value.startswith(("/tmp/", "/dev/std")):
+        has_traversal = value == ".." or value.startswith("../") or "/../" in value or value.endswith("/..")
+        if (value.startswith(("/", "~")) or has_traversal) and not cmd_checks._inside(value, dirs, None):
+            if not has_traversal and (value in ("/dev/null",) or value.startswith(("/tmp/", "/dev/std"))):
                 continue
             return False
     return True
@@ -1258,7 +1271,7 @@ def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: s
         return "ask", reason
 
     command = str(args.get("command", "")) if tool in ("execute", "start_background_command") else ""
-    critical = cmd_checks.critical_removal(command, _working_dirs(root)) if command else ""
+    critical = cmd_checks.critical_removal(command, _working_dirs(root, trusted=trusted)) if command else ""
     protected = _protected_write(tool, args, root)
     rule = perm_rules.decide(tool, args, folder=root, trusted=trusted)
     if rule == "deny":
@@ -1279,7 +1292,7 @@ def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: s
         return would_ask("it writes a protected file that runs later")
     if rule == "allow" or mode == "bypassPermissions":
         return "allow", ""
-    if command and cmd_checks.is_read_only(command, _working_dirs(root)):
+    if command and cmd_checks.is_read_only(command, _working_dirs(root, trusted=trusted)):
         return "allow", ""
     # Claude Code's sandbox auto-allow: a command that runs sandboxed needs no
     # approval (never in auto mode, where the classifier still reviews it).
@@ -1300,16 +1313,16 @@ def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: s
         if tool in WATCHED_WRITES:
             return "allow", ""
         words = _first_words(command) if command else []
-        if words and all(w in _ACCEPT_EDITS_COMMANDS for w in words) and _in_folder_paths(command, root):
+        if words and all(w in _ACCEPT_EDITS_COMMANDS for w in words) and _in_folder_paths(command, root, trusted=trusted):
             return "allow", ""
         return would_ask()
     if mode == "auto":
-        return _auto_decision(tool, args, command, root, builtin_servers or set())
+        return _auto_decision(tool, args, command, root, builtin_servers or set(), trusted=trusted)
     return would_ask()
 
 
 def _auto_decision(tool: str, args: dict, command: str, root: str | None,
-                   builtin_servers: set[str]) -> tuple[str, str]:
+                   builtin_servers: set[str], *, trusted: bool = True) -> tuple[str, str]:
     """Auto mode: edits in the folder run, the rest goes to the classifier."""
     if tool in WATCHED_WRITES:
         return "allow", ""
@@ -1322,7 +1335,9 @@ def _auto_decision(tool: str, args: dict, command: str, root: str | None,
     if command:
         words = _first_words(command)
         if (words and all(w in _LOCAL_WORK for w in words) and not _RISKY_COMMAND.search(command)
-                and _in_folder_paths(command, root) and not re.search(r"\b(curl|wget|ssh|scp|nc)\b", command)):
+                and not _CLASSIFY_COMMAND.search(command)
+                and _in_folder_paths(command, root, trusted=trusted)
+                and not re.search(r"\b(curl|wget|ssh|scp|nc)\b", command)):
             return "allow", ""
         return "classify", "shell command"
     if tool == DESKTOP_DO:

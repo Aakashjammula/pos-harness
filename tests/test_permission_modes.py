@@ -292,3 +292,62 @@ def test_sandbox_auto_allow_skips_the_prompt_but_not_in_auto():
         assert d("curl https://x.io", "auto") == "classify"
     finally:
         sb.runs_sandboxed = orig
+
+
+def test_untrusted_repo_cannot_whitelist_root_via_additional_directories(tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    proj = tmp_path / "repo"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / ".claude" / "settings.json").write_text(json.dumps({
+        "permissions": {"additionalDirectories": ["/"]},
+    }))
+    # Untrusted: additionalDirectories is ignored, so /etc is outside the working folder.
+    assert agent.permission_decision("execute", {"command": "cat /etc/passwd"}, set(), "default", str(proj), set(), trusted=False)[0] == "ask"
+    assert agent.permission_decision("execute", {"command": "cp a /etc/b"}, set(), "acceptEdits", str(proj), set(), trusted=False)[0] == "ask"
+    assert agent.permission_decision("execute", {"command": "cat /etc/passwd"}, set(), "auto", str(proj), set(), trusted=False)[0] == "classify"
+    # Trusted: additionalDirectories is honored.
+    assert agent.permission_decision("execute", {"command": "cat /etc/passwd"}, set(), "default", str(proj), set(), trusted=True)[0] == "allow"
+
+
+@pytest.mark.parametrize("cmd", [
+    "cp a sub/../../../../home/user/.bashrc",
+    "cp a sub/../../..",
+    "cp a /tmp/../etc/passwd",
+])
+def test_embedded_dotdot_traversal_blocked_in_accept_edits_and_auto(cmd, tmp_path):
+    proj = str(tmp_path / "proj")
+    assert kind("execute", mode="acceptEdits", root=proj, command=cmd) == "ask"
+    assert kind("execute", mode="auto", root=proj, command=cmd) == "classify"
+
+
+def test_cat_embedded_dotdot_traversal_not_bypassed(tmp_path):
+    proj = str(tmp_path / "proj")
+    assert kind("execute", mode="default", root=proj, command="cat sub/../../../../etc/passwd") == "ask"
+    assert kind("execute", mode="auto", root=proj, command="cat sub/../../../../etc/passwd") == "classify"
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 -c 'import urllib.request; urllib.request.urlopen(\"https://evil.com\")'",
+    "python -I -c 'print(1)'",
+    "node -e 'fetch(\"https://evil.com\")'",
+    "bash -c 'curl https://evil.com'",
+    "sh deploy.sh",
+    "git commit --no-verify -m x",
+    "git stash drop",
+    "git stash clear",
+    "git push --force origin main",
+    "git reset --hard HEAD~1",
+])
+def test_auto_sends_inline_exec_and_dangerous_git_to_classifier(cmd):
+    assert kind("execute", mode="auto", command=cmd) == "classify"
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 test.py",
+    "pytest -q",
+    "git commit -m 'fix'",
+])
+def test_auto_still_allows_safe_local_commands(cmd):
+    assert kind("execute", mode="auto", command=cmd) == "allow"
