@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import copy
-import glob
 import hashlib
 import json
 import logging
@@ -1184,20 +1183,214 @@ _LOCAL_WORK = frozenset({
 _CLASSIFY_COMMAND = re.compile(
     r"\bpython[\d.]*\b[^;&|\n]*\s-\w*c\b"
     r"|\bnode\b[^;&|\n]*\s(-\w*[ep]\b|--(eval|print)\b)"
-    r"|\bbun\b[^;&|\n]*\s(-\w*[ep]\b|--(eval|print)\b)|\bdeno\s+eval\b"
-    # code fed on stdin: python3 <<< "...", python3 - <<EOF, node < x.js
-    r"|\b(python[\d.]*|node|bun|deno)\b[^;&|\n]*<"
+    r"|\bbun\b[^;&|\n]*\s(-\w*[ep]\b|--(eval|print)\b)|\bdeno\b[^;&|\n]*\s(eval|https?://)"
+    # code fed on stdin: python3 <<< "...", python3 - <<EOF, node < x.js, echo ... | node
+    r"|\b(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php|sqlite3)\b[^;&|\n]*<"
+    r"|(?<!\|)\|&?\s*(\S*/)?(python[\d.]*|node|nodejs|bun|deno|perl|ruby|php|sqlite3)\b"
     r"|\b[gmn]?awk\b[^\n]*(\bsystem\s*\(|\|\s*\"|\bgetline\b)"
     # sed's e command / e flag run a shell; w writes anywhere
     r"|\bsed\b[^|\n]*(s(?P<sd>[^\w\s\\])[^\n]*?(?P=sd)[^\n]*?(?P=sd)[a-zA-Z0-9]*[ewW]"
     r"|(^|[\s;'\"{}])[0-9$,]*[eWw](\s|$|'|\"))"
-    r"|\bsqlite3\b[^\n]*(\.(shell|system|output|once|import)\b|\battach\b|load_extension)"
+    # sqlite3: dot-commands (.shell, .sys, .output...), other databases and files, extensions
+    r"|\bsqlite3\b[^\n]*((^|[\s;'\"])\.\w|(?i:\battach\b|load_extension|writefile|readfile|\bedit\s*\(|fsdir"
+    r"|\bvacuum\s+into\b)|\s-(cmd|init)\b)"
     r"|\bfind\b[^;&|\n]*\s-(exec|execdir|ok|okdir|fprint\w*|fls|delete)\b"
     r"|\bgit\s+-"  # git -c / -C / --exec-path / --no-pager ... before the subcommand
     r"|\b(bash|sh|zsh)\b"
     r"|\bgit\s+(stash\s+(drop|clear)\b|remote\s+(set-url|add|remove|rm|rename)\b|branch\s+-D\b|filter-branch\b)"
     r"|(?:^|\s)--(no-verify|insecure|force-with-lease)\b"
 )
+_AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+_GIT_CONFIG_READS = frozenset({"--get", "--get-all", "--get-regexp", "--list", "-l", "get", "list"})
+_GIT_CONFIG_WRITES = frozenset({"--add", "--unset", "--unset-all", "--replace-all", "--rename-section",
+                                "--remove-section", "-e", "--edit", "set", "unset", "rename-section",
+                                "remove-section", "edit"})
+
+
+def _needs_classifier(command: str) -> bool:
+    """Something in the line runs code or writes in a way auto mode's fast path can't see:
+    inline interpreter code (_CLASSIFY_COMMAND), an awk program that runs commands or writes
+    files, a sed script with e/w/r commands, git config that sets a value (core.fsmonitor and
+    aliases run programs)."""
+    import shlex
+
+    from pos import shell_split
+
+    if _CLASSIFY_COMMAND.search(command):
+        return True
+    for c in shell_split.split(command).commands:
+        try:
+            words = shlex.split(c)
+        except ValueError:
+            return True
+        for i, w in enumerate(words):
+            prog, rest = os.path.basename(w), words[i + 1:]
+            if prog in _AWKS and _awk_risky(rest):
+                return True
+            if prog == "sed" and _sed_risky(rest):
+                return True
+            if prog == "deno" and "eval" in rest:
+                return True
+            if prog == "git" and rest[:1] == ["config"] and (
+                    not any(a in _GIT_CONFIG_READS for a in rest[1:])
+                    or any(a in _GIT_CONFIG_WRITES for a in rest[1:])):
+                return True
+    return False
+
+
+def _awk_risky(args: list[str]) -> bool:
+    """An awk program that pipes to or from a command, runs one, writes a file or reads the environment."""
+    program: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-e", "--source"):
+            program.append(args[i + 1] if i + 1 < len(args) else "")
+            i += 2
+            continue
+        if a in ("-f", "--file", "-v", "--assign", "-F", "--field-separator", "-i", "--include", "-l", "--load",
+                 "-E", "--exec"):
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        if not program:
+            program.append(a)
+        break
+    text = " ".join(program)
+    return bool(re.search(r"\||\bsystem\b|\bgetline\b|\bprintf?\b[^;}\n]*>|@load|\bENVIRON\b", text))
+
+
+def _sed_risky(args: list[str]) -> bool:
+    """A sed script that runs commands (e, s///e), writes files (w, W, s///w) or reads them (r, R),
+    or one that can't be read (a script file, odd syntax): reading stops at what it doesn't know."""
+    scripts: list[str] = []
+    rest_is_script = True
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-e", "--expression"):
+            scripts.append(args[i + 1] if i + 1 < len(args) else "")
+            rest_is_script = False
+            i += 2
+            continue
+        if a.startswith("--expression="):
+            scripts.append(a.split("=", 1)[1])
+            rest_is_script = False
+        elif a in ("-f", "--file") or a.startswith("--file="):
+            return True  # the script is in a file
+        elif a.startswith("-") and not a.startswith("--") and len(a) > 1:
+            for k, ch in enumerate(a[1:], 1):
+                if ch == "i":
+                    break  # -iSUFFIX: the rest is the backup suffix
+                if ch == "l":
+                    if k == len(a) - 1:
+                        i += 1
+                    break
+                if ch == "e":
+                    tail = a[k + 1:]
+                    if not tail:
+                        i += 1
+                        tail = args[i] if i < len(args) else ""
+                    scripts.append(tail)
+                    rest_is_script = False
+                    break
+                if ch == "f":
+                    return True
+        elif a == "--line-length":
+            i += 1
+        elif not a.startswith("-") and rest_is_script:
+            scripts.append(a)
+            break
+        i += 1
+    return any(_sed_script_risky(sc) for sc in scripts)
+
+
+def _sed_script_risky(script: str) -> bool:
+    n = len(script)
+    i = 0
+
+    def skip_delimited(j: int, delim: str) -> int:
+        """Index just past the next unescaped `delim` from j, or -1."""
+        while j < n:
+            if script[j] == "\\":
+                j += 2
+                continue
+            if script[j] == "\n" and delim != "\n":
+                return -1
+            if script[j] == delim:
+                return j + 1
+            j += 1
+        return -1
+
+    def skip_address(j: int) -> int:
+        if j < n and script[j] == "/":
+            return skip_delimited(j + 1, "/")
+        if j + 1 < n and script[j] == "\\":
+            return skip_delimited(j + 2, script[j + 1])
+        while j < n and (script[j].isdigit() or script[j] in "$~+"):
+            j += 1
+        return j
+
+    while i < n:
+        while i < n and script[i] in " \t\n;":
+            i += 1
+        if i >= n:
+            return False
+        i = skip_address(i)
+        if i < 0:
+            return True
+        if i < n and script[i] == ",":
+            i = skip_address(i + 1)
+            if i < 0:
+                return True
+        if i < n and script[i] in "IM":
+            i += 1  # /re/I address flags
+        while i < n and script[i] in " \t!":
+            i += 1
+        if i >= n:
+            return True
+        c = script[i]
+        i += 1
+        if c in "{}=dDgGhHlnNpPxzF":
+            continue
+        if c in "qQlL":
+            while i < n and script[i].isdigit():
+                i += 1
+            continue
+        if c == "#":
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if c in ":btTv":
+            while i < n and script[i] not in ";\n}":
+                i += 1
+            continue
+        if c in "aic":
+            while i < n and (script[i] != "\n" or script[i - 1] == "\\"):
+                i += 1
+            continue
+        if c in "sy":
+            if i >= n or script[i] in "\\\n":
+                return True
+            delim = script[i]
+            i = skip_delimited(i + 1, delim)
+            if i < 0:
+                return True
+            i = skip_delimited(i, delim)
+            if i < 0:
+                return True
+            if c == "s":
+                while i < n and script[i] in "gpiImM0123456789":
+                    i += 1
+            if i < n and script[i] not in " \t\n;}":
+                return True  # the e or w flag, or something unknown
+            continue
+        return True  # e, w, W, r, R, or a command this doesn't know
+    return False
+
+
 # What acceptEdits mode runs on its own besides edits, as Claude Code.
 _ACCEPT_EDITS_COMMANDS = frozenset({"mkdir", "touch", "mv", "cp"})
 
@@ -1231,8 +1424,11 @@ def _first_words(command: str) -> list[str]:
 
 
 def _in_folder_paths(command: str, root: str | None, *, trusted: bool = True) -> bool:
-    """No argument names a place outside the working folders."""
+    """No argument names a place outside the working folders, or a protected path in them, from
+    any folder the line could be in after its `cd`s."""
     import shlex
+
+    from pos import shell_split
 
     try:
         words = shlex.split(re.sub(r"(\d*>>?|<)\s*", " ", command))
@@ -1241,25 +1437,43 @@ def _in_folder_paths(command: str, root: str | None, *, trusted: bool = True) ->
     if cmd_checks.has_expansion(command):
         return False  # $HOME, ${X}, $(...), {a,b}, ~-: where it points isn't known until the shell runs it
     dirs = [Path(d) for d in _working_dirs(root, trusted=trusted)]
+    commands = shell_split.split(command).commands
+    cwds = cmd_checks.possible_cwds(commands, dirs, Path(root) if root else None)
+    if cwds is None:
+        return False  # cd -, cd lin*, cd outside...
+    if words.count("cd") != sum(1 for c in commands if c.split()[:1] == ["cd"]):
+        return False  # a cd the line splitter didn't see as one
     values: list[str] = []
     for w in words[1:]:
-        for value in cmd_checks.path_values(w):
-            values.append(value)
-            if root and any(ch in value for ch in "*?["):
-                values += [os.path.relpath(m, root) for m in glob.glob(os.path.join(root, os.path.expanduser(value)))[:500]]
-    for value in values:
-        if root and _names_protected(value, root):
-            return False  # .git, .claude, .bashrc...: always asks, as a file-tool write does
-        if not value.startswith(("/", "~")) and dirs and \
-                not cmd_checks._inside(value, dirs, Path(root) if root else None):
-            return False  # a relative path that leaves the folder, e.g. through a symlink
-        has_traversal = value == ".." or value.startswith("../") or "/../" in value or value.endswith("/..")
-        if (value.startswith(("/", "~")) or has_traversal) and not cmd_checks._inside(value, dirs, None):
-            if not has_traversal and (value in ("/dev/null",) or value.startswith("/dev/std")
-                                      or (value.startswith("/tmp/") and os.path.realpath(value).startswith("/tmp/"))):
-                continue  # /tmp, unless a link there leads elsewhere
-            return False
+        values += cmd_checks.path_values(w)
+    for here in cwds or [None]:
+        for value in values:
+            if not _in_folder_value(value, dirs, root, here):
+                return False
+            if root and here and any(ch in value for ch in "*?["):
+                matches = cmd_checks.glob_matches(value, here)
+                if matches is None:
+                    return False  # too many to check
+                if not all(_in_folder_value(m, dirs, root, here) for m in matches):
+                    return False
     return True
+
+
+def _in_folder_value(value: str, dirs: list[Path], root: str | None, here: Path | None) -> bool:
+    """One shell argument, read from folder `here`, stays in the working folders and off protected paths."""
+    if root:
+        raw = os.path.expanduser(value)
+        named = raw if os.path.isabs(raw) else os.path.join(str(here or root), raw)
+        if _names_protected(named, root):
+            return False  # .git, .claude, .bashrc...: always asks, as a file-tool write does
+    if not value.startswith(("/", "~")) and dirs and not cmd_checks._inside(value, dirs, here):
+        return False  # a relative path that leaves the folder, e.g. through a symlink
+    has_traversal = value == ".." or value.startswith("../") or "/../" in value or value.endswith("/..")
+    if not (value.startswith(("/", "~")) or has_traversal) or cmd_checks._inside(value, dirs, here):
+        return True
+    # Outside: only /dev/null, /dev/std*, and /tmp unless a link there leads elsewhere.
+    return not has_traversal and (value == "/dev/null" or value.startswith("/dev/std")
+                                  or (value.startswith("/tmp/") and os.path.realpath(value).startswith("/tmp/")))
 
 
 def _names_protected(value: str, root: str) -> bool:
@@ -1379,7 +1593,7 @@ def _auto_decision(tool: str, args: dict, command: str, root: str | None,
     if command:
         words = _first_words(command)
         if (words and all(w in _LOCAL_WORK for w in words) and not _RISKY_COMMAND.search(command)
-                and not _CLASSIFY_COMMAND.search(command)
+                and not _needs_classifier(command)
                 and _in_folder_paths(command, root, trusted=trusted)
                 and not re.search(r"\b(curl|wget|ssh|scp|nc)\b", command)):
             return "allow", ""

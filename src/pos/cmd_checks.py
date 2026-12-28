@@ -14,6 +14,7 @@ the end, it is not read-only, and the caller asks.
 from __future__ import annotations
 
 import glob
+import itertools
 import os
 import re
 import shlex
@@ -49,6 +50,27 @@ _WRITING_OPTIONS = {
     "rg": ("--pre",),
     "tree": ("-o",),
 }
+# Options that follow symbolic links met while walking a folder: a link inside
+# the folder that points outside would be read through.
+_FOLLOWING_OPTIONS = {
+    "find": ("-L", "-follow"),
+    "grep": ("-R", "--dereference-recursive"),
+    "egrep": ("-R", "--dereference-recursive"),
+    "fgrep": ("-R", "--dereference-recursive"),
+    "rg": ("-L", "--follow"),
+    "tree": ("-l",),
+    "du": ("-L", "--dereference"),
+}
+# git options before the subcommand that take no value and only change output
+# or pathspec reading. Any other (--namespace X, --attr-source X, -C dir, -c
+# key=value...) is not read-only: one taking a value would also make the next
+# word look like the subcommand.
+_GIT_PLAIN_GLOBALS = frozenset({
+    "--no-pager", "-p", "--paginate", "-P", "--no-replace-objects", "--literal-pathspecs", "--glob-pathspecs",
+    "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks", "--no-advice",
+})
+# How many glob matches are looked at; more than that and the line asks.
+GLOB_LIMIT = 500
 # Programs where an unquoted glob could expand into an option such as -delete.
 _GLOB_SENSITIVE = frozenset({"find", "sort", "sed", "git", "rg"})
 _SPECIAL_VARS = re.compile(r"(^|[\s;&|(])(export\s+|unset\s+|for\s+)?(PATH|IFS|LD_PRELOAD|LD_LIBRARY_PATH|PS4|BASH_ENV|ENV)\b(=|\s|;|$)")
@@ -89,14 +111,22 @@ def has_expansion(command: str) -> bool:
 
 
 def path_values(arg: str) -> list[str]:
-    """What an argument could name as a path: itself, the value of `--opt=value`, or a path attached
-    to a short option (`-f/etc/x`, `-ft/etc`)."""
+    """What an argument could name as a path: itself, the value of `--opt=value`, or a value attached
+    to a short option. Which letters of `-fpasswd_link` or `-ft.git` are flags isn't known without
+    knowing the program, so every tail after the first letter counts (`passwd_link`, `t.git`,
+    `.git`...): a wrong guess only costs a question."""
     if arg.startswith("--"):
         return [arg.split("=", 1)[1]] if "=" in arg else []
     if arg.startswith("-") and len(arg) > 1:
-        m = re.search(r"[/~]|\.\.", arg[2:])
-        return [arg[2 + m.start():]] if m else []
+        return [arg[k:] for k in range(2, len(arg))]
     return [arg]
+
+
+def glob_matches(pattern: str, base: str | Path) -> list[str] | None:
+    """What an unquoted glob names, from `base`; None when there are too many to check (ask then)."""
+    full = os.path.join(str(base), os.path.expanduser(pattern))
+    matches = list(itertools.islice(glob.iglob(full, recursive="**" in pattern), GLOB_LIMIT + 1))
+    return None if len(matches) > GLOB_LIMIT else matches
 
 
 def _unquoted_glob(command: str) -> bool:
@@ -153,8 +183,8 @@ def _names_option(arg: str, opt: str) -> bool:
 def _git_read_only(words: list[str]) -> bool:
     i = 1
     while i < len(words) and words[i].startswith("-"):
-        if words[i].startswith(("-c", "-C", "--exec-path", "--git-dir", "--work-tree", "--config-env")):
-            return False  # -c runs programs; another repository runs its hooks
+        if words[i] not in _GIT_PLAIN_GLOBALS:
+            return False  # -c runs programs, -C runs another repository's hooks, --namespace X moves the subcommand
         i += 1
     if i >= len(words):
         return False
@@ -199,9 +229,15 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
             return False
     elif prog not in _READERS:
         return False
-    for opt in _WRITING_OPTIONS.get(prog, ()):
+    for opt in _WRITING_OPTIONS.get(prog, ()) + _FOLLOWING_OPTIONS.get(prog, ()):
         if any(_names_option(a, opt) for a in args):
             return False
+    if prog == "ls" and any(_names_option(a, o) for a in args for o in ("-L", "--dereference")) \
+            and any(_names_option(a, o) for a in args for o in ("-R", "--recursive")):
+        return False  # ls -RL lists what links lead to
+    if prog == "diff" and any(_names_option(a, o) for a in args for o in ("-r", "--recursive")) \
+            and "--no-dereference" not in args:
+        return False  # diff -r follows links met on the way
     if prog == "ps":
         bsd = [a for a in args if not a.startswith("-")]
         if any("e" in a for a in bsd) or (bsd and any(a == "-e" for a in args)):
@@ -218,11 +254,53 @@ def _command_read_only(command: str, dirs: list[Path], cwd: Path | None) -> bool
                 if value and not _inside(value, dirs, cwd):
                     return False  # outside, or a symlink inside the folder that points outside
                 if glob_args and any(ch in value for ch in "*?["):
-                    base = str(cwd or (dirs[0] if dirs else "."))
-                    for match in glob.glob(os.path.join(base, os.path.expanduser(value)))[:500]:
+                    matches = glob_matches(value, cwd or (dirs[0] if dirs else "."))
+                    if matches is None:
+                        return False
+                    for match in matches:
                         if not _inside(match, dirs, cwd):
                             return False  # the glob reaches outside, e.g. through a symlink
     return True
+
+
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=.*")
+# Most places a line could be working in before it stops being worth following.
+_MAX_CWDS = 16
+
+
+def possible_cwds(commands: list[str], dirs: list[Path], start: Path | None) -> list[Path] | None:
+    """Every folder the commands of one line could run in, following its `cd`s; None when one can't
+    be followed (`cd -`, `cd -P x`, `cd a*`, `cd $X`, pushd, a target outside `dirs`).
+
+    Each `cd` is taken from every place reached before it, and the start stays possible: a `cd` in
+    `( ... )` doesn't last, and in `cd a || cd ..` either one may be the one that ran."""
+    cwds: list[Path] = [Path(os.path.realpath(start))] if start else []
+    for command in commands:
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return None
+        while words and _ASSIGNMENT.fullmatch(words[0]):
+            words = words[1:]
+        first = os.path.basename(words[0]) if words else ""
+        if first in ("pushd", "popd"):
+            return None
+        if first != "cd":
+            continue
+        if (len(words) > 2 or has_expansion(command) or _unquoted_glob(command)
+                or (len(words) == 2 and (words[1].startswith("-") or any(ch in words[1] for ch in "*?[")))):
+            return None  # cd -, cd -P, cd a b, cd lin*: where it ends up isn't plain
+        target = words[1] if len(words) == 2 else "~"
+        for here in list(cwds) or [None]:
+            if not _inside(target, dirs, here):
+                return None
+            raw = os.path.expanduser(target)
+            new = Path(os.path.realpath(raw if os.path.isabs(raw) else (here or Path(".")) / raw))
+            if new not in cwds:
+                cwds.append(new)
+        if len(cwds) > _MAX_CWDS:
+            return None
+    return cwds
 
 
 def is_read_only(line: str, dirs: list[str | Path] | None = None, cwd: str | Path | None = None) -> bool:
@@ -236,7 +314,10 @@ def is_read_only(line: str, dirs: list[str | Path] | None = None, cwd: str | Pat
     parsed = shell_split.split(line)
     if not parsed.plain or not parsed.commands:
         return False
-    has_cd = False
+    cwds = possible_cwds(parsed.commands, folders, here)
+    if cwds is None:
+        return False
+    has_cd = len(cwds) > 1
     has_git = False
     for command in parsed.commands:
         try:
@@ -244,22 +325,10 @@ def is_read_only(line: str, dirs: list[str | Path] | None = None, cwd: str | Pat
         except (ValueError, IndexError):
             return False
         if first == "cd":
-            try:
-                cd_words = shlex.split(command)
-            except ValueError:
-                return False
-            if len(cd_words) > 2 or has_expansion(command) or (len(cd_words) == 2 and cd_words[1].startswith("-")):
-                return False  # cd -, cd -P, cd a b: where it ends up isn't plain
-            target = cd_words[1] if len(cd_words) == 2 else "~"
-            if not _inside(target, folders, here):
-                return False
-            if os.path.normpath(target) not in (".", ""):
-                has_cd = True
-            raw = os.path.expanduser(target)
-            here = Path(os.path.realpath(raw if os.path.isabs(raw) else (here or Path(".")) / raw))
-            continue
+            continue  # checked by possible_cwds
         has_git = has_git or first == "git"
-        if not _command_read_only(command, folders, here):
+        # A path is checked from every folder the command could run in.
+        if not all(_command_read_only(command, folders, c) for c in (cwds or [None])):
             return False
     return not (has_cd and has_git)  # git in another folder runs that folder's hooks
 
@@ -283,12 +352,14 @@ def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str 
     unquoted = line.replace('"', "").replace("'", "")  # "rm" -rf / and r''m -rf / are rm too
     plain = unquoted.replace("\\", "")  # and so is r\m
     variants = dict.fromkeys((line, unquoted, plain))
-    for m in [m for v in variants for m in _RM.finditer(v)]:
+    for text, m in [(v, m) for v in variants for m in _RM.finditer(v)]:
+        recursive = bool(re.search(r"(^|\s)-\w*[rR]|--recursive", m.group(2)))
+        if recursive and text[m.end():m.end() + 1] == "`" and text[:m.end()].count("`") % 2 == 0:
+            return "`"  # rm -rf `pwd`: a target only the shell knows
         try:
             targets = [t for t in shlex.split(m.group(2), posix=True) if not t.startswith("-")]
         except ValueError:
             targets = m.group(2).split()
-        recursive = bool(re.search(r"(^|\s)-\w*[rR]|--recursive", m.group(2)))
         for raw in targets:
             if re.fullmatch(r"\\+", raw):
                 return raw
@@ -297,12 +368,19 @@ def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str 
                     return raw  # empty variable: a removal from the root
             if raw.startswith("$(") and recursive:
                 return raw
+            if raw == "~-" or raw.startswith("~-/"):
+                return raw  # the previous folder: unknown here
             expanded = raw.replace("${HOME}", home_dir).replace("$HOME", home_dir)
+            if folders and (expanded == "~+" or expanded.startswith("~+/")):
+                expanded = folders[0] + expanded[2:]  # ~+ is $PWD
+            if folders:
+                expanded = re.sub(r"\$\{?PWD\}?(?=/|$)", lambda _: folders[0], expanded)
             if expanded == "~" or expanded.startswith("~/"):
                 expanded = home_dir + expanded[1:]
             stripped = re.sub(r"\$\([^)]*\)$", "", expanded)
-            g = re.fullmatch(r"(.*?)(/\*+)+", stripped)  # dir/*, dir/**, /*
-            glob_parent = (g.group(1) or "/") if g else None
+            # dir/*, dir/**, /*, and a bare * or .* (everything in the folder)
+            g = re.fullmatch(r"(.*?)(/(\*+|\.\*))+", stripped) or re.fullmatch(r"()(\*+|\.\*)", stripped)
+            glob_parent = (g.group(1) or ("/" if stripped.startswith("/") else ".")) if g else None
             target = os.path.normpath(glob_parent if glob_parent is not None else stripped) if stripped else ""
             if not target:
                 continue

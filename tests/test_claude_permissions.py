@@ -278,3 +278,101 @@ def test_gemini_second_review_2026_12_28(tmp_path):
     assert perm_rules.path_matches("config/prod.yaml", f"{r}/config/prod.yaml", r)
     # 8: deleting outside the folder isn't auto-approved
     assert pd("delete", {"file_path": "../outside.txt"}, "auto")[0] != "allow"
+
+
+def test_gemini_third_review_2026_12_28(tmp_path):
+    """Every repro from the third review of fix/tokens-and-finish, plus everyday commands that must still pass."""
+    import os
+
+    from deepagents.backends import FilesystemBackend, StateBackend
+
+    from pos import agent, cmd_checks, guards, perm_rules
+
+    root = tmp_path / "r"
+    other = tmp_path / "other"
+    (root / "sub").mkdir(parents=True)
+    (root / "src").mkdir()
+    (root / "config").mkdir()
+    (root / ".git" / "hooks").mkdir(parents=True)
+    (other / ".git" / "hooks").mkdir(parents=True)
+    r = str(root)
+    (root / "a.txt").write_text("x\n")
+    (root / "src" / "x.py").write_text("")
+    (root / "config" / "prod.yaml").write_text("")
+    os.symlink("/etc/passwd", root / "passwd_link")
+    os.symlink("/etc/passwd", root / "rootlink")
+    os.symlink("/etc", root / "link")
+    os.symlink("/etc/passwd", root / "sub" / "only_in_sub_link")
+    os.symlink("/etc/passwd", root / "sub" / "passwd_link")
+    os.symlink("../.git/hooks/pre-commit", root / "sub" / "hook_link")
+    os.symlink("config/prod.yaml", root / "alias.yaml")
+    os.symlink(other / ".git" / "hooks" / "pre-commit", root / "other_hook")
+    ro = lambda s: cmd_checks.is_read_only(s, [r], r)
+    pd = lambda s, m: agent.permission_decision("execute", {"command": s}, set(), mode=m, root=r)
+
+    # 1: a git option before the subcommand that takes a value shifts the subcommand
+    for s in ("git --namespace status push", "git --attr-source status push", "git --super-prefix x status",
+              "git --bare log"):
+        assert not cmd_checks.is_read_only(s, ["/tmp"], "/tmp"), s
+    for s in ("git --no-pager log -3", "git -P diff", "git --no-optional-locks status"):
+        assert ro(s), s
+    # 2: a value attached to a short option, with no / in it
+    assert not ro("date -fpasswd_link") and not ro("grep -fpasswd_link a.txt")
+    assert pd("cp a.txt -tlink", "acceptEdits")[0] == "ask"
+    for s in ("cp a.txt -t.git", "cp a.txt -t.claude"):
+        assert pd(s, "auto")[0] != "allow", s
+    # 3, 4: cd is followed, from every place the line could be (a subshell's cd doesn't last)
+    for s in ("cd lin* && cat passwd", "cd 'lin*' && cat passwd", "(cd sub); cat rootlink",
+              "cd sub && cat only_in_sub_link"):
+        assert not ro(s), s
+    assert not cmd_checks.is_read_only("cd nosuch || cd .. ; cat x", [f"{r}/sub"], f"{r}/sub")
+    for s in ("cd sub && cat only_in_sub_link", "cd sub && echo evil > hook_link", "(cd sub); echo x > rootlink",
+              "cd lin* && touch x"):
+        assert pd(s, "auto")[0] != "allow", s
+    assert pd("cd sub && cp only_in_sub_link x", "acceptEdits")[0] == "ask"
+    # 5: auto mode's fast path leaves these to the classifier
+    for s in ('echo "1" | node', 'echo "1" | bun -', "cat x.sql | sqlite3 db", "git config core.fsmonitor ./evil.py",
+              "git config alias.x '!id'", """awk 'BEGIN{c="id"; print "" | c}'""", "awk '{print > \"/tmp/x\"}' a.txt",
+              "sed '1!e id' a.txt", "sed 'w.git' a.txt", "sed '1r /etc/passwd' a.txt", "sed -ne '1e id' a.txt",
+              "sed -f s.sed a.txt", "sqlite3 db 'ATTACH DATABASE x AS y'", "sqlite3 db '.sys id'",
+              "sqlite3 db \"select writefile('x', 1)\"", "deno -q eval '1'"):
+        assert pd(s, "auto")[0] == "classify", s
+    for s in ("sed -i 's/a/b/g' a.txt", "sed -n '1,5p' a.txt", "sed -ie 's/a/b/' a.txt", "sed '$!N;P;D' a.txt",
+              "awk '{print $1}' a.txt | sort", "awk 'NR>1' a.txt", "git config --get user.name",
+              "git config --list", "python3 src/x.py | sort", "cd src && ls", "cd src && python3 x.py"):
+        assert pd(s, "auto") == ("allow", ""), s
+    # 6: a rule covers a relative tool path through a symlink (deny: either path; allow: both)
+    assert perm_rules.path_matches("config/prod.yaml", "alias.yaml", r)
+    assert perm_rules.path_matches("//etc/passwd", "sub/passwd_link", r)
+    assert not perm_rules.path_matches("sub/**", "sub/passwd_link", r, "allow")
+    assert perm_rules.path_matches("src/**", "src/x.py", r, "allow")
+    # 7 (not a hole): a backslash scratch path is routed to the chat's state, not the disk
+    backend = agent._FolderWithScratch(default=FilesystemBackend(root_dir=r, virtual_mode=True),
+                                       routes={agent._SCRATCH: StateBackend()})
+    assert isinstance(backend._get_backend_and_key(r"\.pos\settings.local.json")[0], StateBackend)
+    assert not agent._protected_write("write_file", {"file_path": r"\.pos\settings.local.json"}, r)
+    assert agent._protected_write("write_file", {"file_path": ".pos/settings.local.json"}, r)
+    # 8: critical removals
+    for s in ("rm -rf *", "rm -rf ./*", "rm -rf .*", "rm -rf `pwd`", "rm -rf ~+", "rm -rf ~-", "rm -rf $PWD"):
+        assert cmd_checks.critical_removal(s, [r], "/home/u"), s
+    for s in ("rm -rf *.pyc", "rm -rf build/*", "rm -rf ~+/build", "echo `rm -rf build`", "rm -rf src/.*"):
+        assert not cmd_checks.critical_removal(s, [r], "/home/u"), s
+    # 9: a link in the folder to another repository's hook
+    assert guards.is_autorun_path("other_hook", r)
+    assert not guards.is_autorun_path("sub/passwd_link", r)
+    # 10: options that follow links while walking
+    for s in ("find -L .", "find . -follow", "grep -R root .", "rg -L x .", "rg --follow x .", "tree -l",
+              "du -L .", "ls -RL", "diff -r src sub"):
+        assert not ro(s), s
+    for s in ("grep -rn foo src", "tree -L 2", "find . -name '*.py'", "ls -la", "diff a.txt src/x.py"):
+        assert ro(s), s
+    # 11: too many glob matches to check: ask
+    many = tmp_path / "many"
+    many.mkdir()
+    for i in range(cmd_checks.GLOB_LIMIT + 1):
+        (many / f"f{i}").write_text("")
+    assert not cmd_checks.is_read_only("cat *", [str(many)], str(many))
+    assert cmd_checks.is_read_only("cat f1*", [str(many)], str(many))
+    (root / "deep" / "er").mkdir(parents=True)
+    os.symlink("/etc/passwd", root / "deep" / "er" / "pw")
+    assert not ro("cat deep/**/pw*")

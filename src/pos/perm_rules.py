@@ -506,39 +506,58 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(out if "*" in last or "?" in last else out + "(?:/.*)?")
 
 
-def path_matches(pattern: str, rel: str, folder: str | None) -> bool:
+def path_matches(pattern: str, rel: str, folder: str | None, action: str = "deny") -> bool:
     """Whether a Read/Edit rule's path covers `rel` (a path inside `folder`).
 
     `//x` is an absolute path, `~/x` is in the home folder, `/x` and `./x` are
     from the folder's top, and a pattern with no `/` matches at any depth (as
-    in .gitignore)."""
+    in .gitignore).
+
+    Through a symlink, as Claude Code: an allow rule must cover both the path
+    asked for and the file it leads to; a deny or ask rule covers either."""
     raw = rel.replace("\\", "/")
     is_abs_host = raw.startswith("/") or raw == "~" or raw.startswith("~/")
     norm_rel = _normalize_file_target(raw)
+    host = os.path.normpath(os.path.expanduser(raw)) if is_abs_host else None
+    # The path asked for, as an absolute path: in the folder, or (for an absolute path) on the host.
+    asked = [os.path.normpath(os.path.join(folder or "/", norm_rel))] + ([host] if host else [])
+    # Where it leads: absolute, and also spelled through the folder's own name.
+    led: list[str] = []
+    if folder:
+        bases = list(dict.fromkeys((os.path.normpath(folder), os.path.realpath(folder))))
+        for real in dict.fromkeys(os.path.realpath(p) for p in asked):
+            led.append(real)
+            if real == bases[-1] or real.startswith(bases[-1] + os.sep):
+                led.append(os.path.normpath(os.path.join(bases[0], os.path.relpath(real, bases[-1]))))
+
+    def relative(paths: list[str]) -> list[str]:
+        out = []
+        for path in paths:
+            for base in dict.fromkeys((os.path.normpath(folder), os.path.realpath(folder))) if folder else ():
+                if path.startswith(base + os.sep):
+                    out.append(os.path.relpath(path, base).replace(os.sep, "/"))
+        return out
+
     if pattern.startswith("//") or pattern.startswith("~/") or pattern == "~":
         base = os.path.expanduser(pattern[1:] if pattern.startswith("//") else pattern)
         regex = _glob_regex(base)
-        if is_abs_host:
-            host_abs = os.path.normpath(os.path.expanduser(raw))
-            if regex.fullmatch(host_abs):
-                return True
-        absolute = os.path.normpath(os.path.join(folder or "/", norm_rel))
-        return bool(regex.fullmatch(absolute))
-    if pattern.startswith("./"):
-        pattern = pattern[2:]
-    elif pattern.startswith("/"):
-        pattern = pattern[1:]
-    elif "/" not in pattern.rstrip("/"):
-        pattern = "**/" + pattern
-    candidates = [norm_rel]
-    if is_abs_host and folder:  # a real path inside the folder, also through a symlink
-        host = os.path.normpath(os.path.expanduser(raw))
-        for path in dict.fromkeys((host, os.path.realpath(host))):
-            for base in dict.fromkeys((os.path.normpath(folder), os.path.realpath(folder))):
-                if path.startswith(base + os.sep):
-                    candidates.append(os.path.relpath(path, base).replace(os.sep, "/"))
-    regex = _glob_regex(pattern.rstrip("/") or "**")
-    return any(regex.fullmatch(c) for c in candidates)
+        asked_forms, led_forms = asked, led
+    else:
+        if pattern.startswith("./"):
+            pattern = pattern[2:]
+        elif pattern.startswith("/"):
+            pattern = pattern[1:]
+        elif "/" not in pattern.rstrip("/"):
+            pattern = "**/" + pattern
+        regex = _glob_regex(pattern.rstrip("/") or "**")
+        asked_forms = [norm_rel] + relative([host] if host else []) + relative(
+            [os.path.realpath(host)] if host else [])
+        led_forms = relative(led)
+    hit_asked = any(regex.fullmatch(f) for f in asked_forms)
+    hit_led = any(regex.fullmatch(f) for f in led_forms)
+    if action == "allow" and folder:
+        return hit_asked and hit_led
+    return hit_asked or hit_led
 
 
 def _tool_covers(rule_tool: str, tool_name: str, action: str) -> bool:
@@ -592,7 +611,7 @@ def _rule_matches(rule: PermissionRule, tool_name: str, target: str, args: dict[
     if tool_name in FILE_TOOLS or tool_name == "delete":
         if rule.syntax == "claude":
             raw = str((args or {}).get("file_path") or (args or {}).get("path") or "")
-            return path_matches(pattern, raw or target, folder)
+            return path_matches(pattern, raw or target, folder, rule.action)
         if pattern.startswith("/"):
             pattern = _normalize_file_target(pattern)
     return fnmatch.fnmatchcase(target, pattern)

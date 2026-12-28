@@ -145,7 +145,10 @@ def is_autorun_path(path: str, root: str | None = None) -> bool:
     except (OSError, RuntimeError):
         return True
     if not real.is_relative_to(base):
-        return False  # outside the folder: the tools refuse it anyway
+        # Outside the folder (a link in it leading out): the tools refuse
+        # writing there, but a shell command follows the link -- judge the
+        # real path by its names (another repository's .git/hooks).
+        return _is_autorun_parts(list(real.parts))
     return _is_autorun_parts(list(real.relative_to(base).parts))
 
 
