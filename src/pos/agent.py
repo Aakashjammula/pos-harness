@@ -870,20 +870,55 @@ class FolderMiddleware(AgentMiddleware):
 # Auto mode stops for these shell commands: hard to undo, or reach past the
 # folder (privileges, git remotes, piping a download into a shell). A speed
 # bump, not a sandbox -- the sandbox is what keeps commands in the folder.
-_RISKY_COMMAND = re.compile("|".join((
+# Shell commands auto mode still stops for, each with what it does (said to
+# the model when no one can answer, so it can do the job another way).
+_RISKY_RULES = (
     # rm with -r/-f/-R in any spelling or position (rm src -rf, --recursive)
-    r"\brm\b[^;&|\n]*\s(-\w*[rRf]|--(recursive|force)\b)",
-    r"\bxargs\b[^;&|\n]*\brm\b",                    # ... | xargs rm
-    r"\bfind\b[^;&|\n]*\s(-delete\b|-exec(dir)?\s+rm\b)",
-    r"\b(truncate|shred)\s",
+    (r"\brm\b[^;&|\n]*\s(-\w*[rRf]|--(recursive|force)\b)", "recursive or forced delete (rm -r/-f)"),
+    (r"\bxargs\b[^;&|\n]*\brm\b", "delete through xargs"),
+    (r"\bfind\b[^;&|\n]*\s(-delete\b|-exec(dir)?\s+rm\b)", "delete with find"),
+    (r"\b(truncate|shred)\s", "truncate or shred files"),
     # one-liners that delete: python -c, perl -e, node -e ...
-    r"\b(python[\d.]*|perl|ruby|node)\b[^;&|\n]*\s-\w*[ce]\b.*\b(rmtree|remove|unlink|rmdir|rmSync|rm_rf)\b",
-    r"\bsudo\b|\bsu\s",
-    r"\bgit\s+(push|reset\s+--hard|clean\b[^;&|\n]*\s(-\w*f|--force\b)|checkout\s+(--\s+)?\.(\s|$)|restore\s)",
-    r"\|\s*(sh|bash|zsh|python3?)\b",
-    r"\bdd\s+if=|\bmkfs|\b(chmod|chown)\s+-R",
-    r"\bkill\s+-9|\b(shutdown|reboot|poweroff)\b|>\s*/dev/sd",
-)))
+    (r"\b(python[\d.]*|perl|ruby|node)\b[^;&|\n]*\s-\w*[ce]\b.*\b(rmtree|remove|unlink|rmdir|rmSync|rm_rf)\b",
+     "a one-liner that deletes files"),
+    (r"\bsudo\b|\bsu\s", "run as another user (sudo/su)"),
+    (r"\bgit\s+(push|reset\s+--hard|clean\b[^;&|\n]*\s(-\w*f|--force\b)|checkout\s+(--\s+)?\.(\s|$)|restore\s)",
+     "a git command that publishes or discards work"),
+    # a pipe into a shell or interpreter; `a || b` is "or else", not a pipe
+    (r"(?<!\|)\|(?!\|)\s*(sh|bash|zsh|python3?)\b", "pipe text into a shell or interpreter"),
+    (r"\bdd\s+if=|\bmkfs|\b(chmod|chown)\s+-R", "low-level disk or recursive permission change"),
+    (r"\bkill\s+-9|\b(shutdown|reboot|poweroff)\b|>\s*/dev/sd", "kill processes or power off"),
+)
+_RISKY_COMMAND = re.compile("|".join(p for p, _ in _RISKY_RULES))
+
+
+def risky_reason(command: str) -> str:
+    """What makes a shell command one auto mode stops for, or ""."""
+    return next((why for p, why in _RISKY_RULES if re.search(p, command)), "")
+
+
+def headless_reject_message(action: dict) -> str:
+    """The answer to an approval no one is present to give (headless runs).
+
+    Says what stopped the call and how to get the job done without it, so the
+    model carries on instead of ending the task with "approve this and I'll
+    continue".
+    """
+    tool, args = action.get("name", ""), action.get("args") or {}
+    lead = "No one is present to approve actions in this headless run, so this call was not run."
+    if tool == "execute":
+        why = risky_reason(str(args.get("command", "")))
+        if why:
+            return (f"{lead} The command needs approval because it does this: {why}. Commands without it run "
+                    "on their own: split it up and leave that part out (delete specific files with the delete "
+                    "tool, write to a new name instead of deleting, skip cleaning up temporary files). Keep "
+                    "working toward the task.")
+        return f"{lead} Shell commands need approval here. Use the file tools (read_file, write_file, edit_file) instead."
+    if tool == "delete":
+        return f"{lead} Deleting a folder needs approval; delete the files inside one by one instead, or leave it."
+    return f"{lead} Do the task without `{tool}` if you can, or explain what is left to do."
+
+
 # Typing that looks like a credential: a known key shape, or a long run of
 # letters and digits with no spaces.
 _SECRET_TEXT = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")

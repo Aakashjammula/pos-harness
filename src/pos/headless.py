@@ -305,7 +305,8 @@ def run_headless(
                 waiting = interrupts[0].value
                 if isinstance(waiting, dict) and waiting.get("action_requests"):
                     pending = waiting["action_requests"]
-                    decisions = [{"type": "reject", "message": _HEADLESS_REJECT_MSG}] * len(pending)
+                    decisions = [{"type": "reject", "message": agent_mod.headless_reject_message(a)
+                                  if isinstance(a, dict) else _HEADLESS_REJECT_MSG} for a in pending]
                     agent_input = Command(resume={"decisions": decisions})
                     rounds += 1
                     continue
