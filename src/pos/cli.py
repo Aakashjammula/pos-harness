@@ -233,13 +233,22 @@ def _build_parser() -> argparse.ArgumentParser:
         default="text",
         help="output format for headless mode (-p)",
     )
+    from pos import modes
+
     parser.add_argument(
+        "--permission-mode",
         "--mode",
         dest="permission_mode",
-        choices=("manual", "auto", "full", "plan"),
-        default="auto",
-        help="permission mode for headless mode (default: auto)",
+        choices=(*modes.MODES, "manual", "full"),
+        default=None,
+        help="permission mode for headless mode, as in Claude Code (default: permissions.defaultMode, else default)",
     )
+    parser.add_argument("--allowedTools", "--allowed-tools", dest="allowed_tools", nargs="+", action="extend",
+                        default=[], help='rules that run without asking, e.g. "Bash(git log *)" Edit')
+    parser.add_argument("--disallowedTools", "--disallowed-tools", dest="disallowed_tools", nargs="+",
+                        action="extend", default=[], help='rules that are refused, e.g. "Bash(git push *)"')
+    parser.add_argument("--dangerously-skip-permissions", dest="skip_permissions", action="store_true",
+                        help="same as --permission-mode bypassPermissions")
     parser.add_argument(
         "--sandbox-level",
         choices=("strict", "local", "packages", "network"),

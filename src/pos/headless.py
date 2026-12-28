@@ -22,7 +22,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from pos import agent as agent_mod
-from pos import config, db, errors
+from pos import config, db, errors, modes, perm_rules, settings_files
 
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 PERMISSION_MODES = (*agent_mod.PERMISSION_MODES, "read_only")
@@ -128,7 +128,7 @@ def run_headless(
     *,
     folder: str | None = None,
     model: str | None = None,
-    permission_mode: str = "auto",
+    permission_mode: str | None = None,
     sandbox_level: str | None = None,
     output_format: str = "text",
     max_turns: int = 25,
@@ -144,7 +144,10 @@ def run_headless(
         folder: Working project folder. Defaults to `os.getcwd()`.
         model: Model spec (e.g. `openai:gpt-5`, `lmstudio:qwen3`). Defaults to
             `config.MODEL_NAME`.
-        permission_mode: One of `manual`, `auto`, `full`, `plan`, `read_only`.
+        permission_mode: One of Claude Code's modes (modes.py), `manual`/`full`,
+            or `read_only`. None: `permissions.defaultMode` from the settings
+            files, else `default` (Manual) -- as `claude -p`, where an action
+            that would ask is refused.
         sandbox_level: Optional sandbox level override (`strict`, `local`,
             `packages`, `network`, `off`).
         output_format: One of `text`, `json`, `stream-json`.
@@ -182,6 +185,9 @@ def run_headless(
             output_format=output_format,
         )
 
+    if permission_mode is None:
+        chosen = settings_files.load(folder or os.getcwd(), trusted=True).default_mode
+        permission_mode = modes.normalize(chosen, modes.HEADLESS_DEFAULT) if chosen else modes.HEADLESS_DEFAULT
     if permission_mode not in PERMISSION_MODES:
         msg = f"Invalid permission_mode {permission_mode!r}. Expected one of: {', '.join(PERMISSION_MODES)}."
         return _error_result(
@@ -388,10 +394,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-m", "--model", default=None, help="Model spec (e.g. openai:gpt-5, lmstudio:qwen3)")
     parser.add_argument(
         "--permission-mode",
+        "--mode",
+        dest="permission_mode",
         choices=PERMISSION_MODES,
-        default="auto",
-        help="Permission mode (default: auto)",
+        default=None,
+        help="Permission mode, as in Claude Code (default: permissions.defaultMode, else default)",
     )
+    parser.add_argument("--allowedTools", "--allowed-tools", dest="allowed_tools", nargs="+", action="extend",
+                        default=[], help='Rules that run without asking, e.g. "Bash(git log *)" Edit')
+    parser.add_argument("--disallowedTools", "--disallowed-tools", dest="disallowed_tools", nargs="+",
+                        action="extend", default=[], help='Rules that are refused, e.g. "Bash(git push *)"')
+    parser.add_argument("--dangerously-skip-permissions", dest="skip_permissions", action="store_true",
+                        help="Same as --permission-mode bypassPermissions")
     parser.add_argument(
         "--sandbox-level",
         choices=config.SANDBOX_LEVELS,
@@ -435,6 +449,8 @@ def main_from_args(args: argparse.Namespace) -> int:
         )
         return 1
 
+    perm_rules.set_session_rules(list(getattr(args, "allowed_tools", None) or []),
+                                 list(getattr(args, "disallowed_tools", None) or []))
     max_turns_raw = getattr(args, "max_turns", 25)
     max_turns = 25 if max_turns_raw is None else int(max_turns_raw)
 
@@ -442,7 +458,8 @@ def main_from_args(args: argparse.Namespace) -> int:
         prompt,
         folder=getattr(args, "folder", None),
         model=getattr(args, "model", None),
-        permission_mode=getattr(args, "permission_mode", None) or "auto",
+        permission_mode="bypassPermissions" if getattr(args, "skip_permissions", False)
+        else getattr(args, "permission_mode", None),
         sandbox_level=getattr(args, "sandbox_level", None),
         output_format=output_format,
         max_turns=max_turns,

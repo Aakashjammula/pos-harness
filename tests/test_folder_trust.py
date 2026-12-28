@@ -79,7 +79,7 @@ def test_server_restricts_untrusted_folder_whatever_the_client_sends(tmp_path, m
             r.read()
 
     assert seen["trusted"] is False
-    assert seen["permission_mode"] == "manual"
+    assert seen["permission_mode"] == "default"
     assert seen["sandbox_level"] == "strict"
 
     # Once trusted, the same request runs as asked.
@@ -89,4 +89,4 @@ def test_server_restricts_untrusted_folder_whatever_the_client_sends(tmp_path, m
         with client.stream("POST", "/chat/stream", json=body) as r:
             r.read()
     assert seen["trusted"] is True
-    assert seen["permission_mode"] == "full"
+    assert seen["permission_mode"] == "bypassPermissions"  # `full` is its older name

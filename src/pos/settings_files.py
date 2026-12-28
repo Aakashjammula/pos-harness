@@ -52,6 +52,9 @@ class Settings:
     default_mode: str | None = None
     additional_directories: list[str] = field(default_factory=list)
     sandbox: dict[str, Any] = field(default_factory=dict)
+    # `autoMode` (classifierModel...): user and local files only, as a
+    # repository must not pick the model that judges its own actions.
+    auto_mode: dict[str, Any] = field(default_factory=dict)
     # Where each rule came from, for the permissions dialog: (rule, action, file).
     sources: list[tuple[str, str, str]] = field(default_factory=list)
 
@@ -178,6 +181,9 @@ def _load(folder: str | Path | None, *, trusted: bool,
                 logger.info("%s sets defaultMode %s, which only user settings may choose; ignored.", path, mode)
             else:
                 s.default_mode = mode.strip()
+        am = data.get("autoMode")
+        if isinstance(am, dict) and not repo_supplied:
+            s.auto_mode.update(am)
         sb = data.get("sandbox")
         if isinstance(sb, dict):
             sb = dict(sb)

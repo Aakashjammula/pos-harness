@@ -69,11 +69,11 @@ def content(tmp_path, monkeypatch: pytest.MonkeyPatch):
     return {"skills": skills_dir, "pdf": pdf, "folder": folder, "outside": outside}
 
 
-def run(folder, call: dict | None = None) -> tuple[str, str]:
+def run(folder, call: dict | None = None, mode: str = "default") -> tuple[str, str]:
     """One turn; returns (system prompt, the tool's result or "")."""
     Scripted.call = call or {}
     Scripted.seen = []
-    graph = agent.build_agent(InMemorySaver(), root_dir=str(folder), model_name="lmstudio:x")
+    graph = agent.build_agent(InMemorySaver(), root_dir=str(folder), model_name="lmstudio:x", permission_mode=mode)
     out = graph.invoke({"messages": [{"role": "user", "content": "hi"}]}, {"configurable": {"thread_id": "t"}})
     system = Scripted.seen[0][0]
     results = [m for m in out["messages"] if isinstance(m, ToolMessage)]
@@ -142,7 +142,8 @@ def test_unknown_skill_names_the_real_ones(content):
 
 def test_the_user_may_write_their_own_skills_folder(content):
     # Nothing is mounted there any more, so a project's own skills/ is just theirs.
-    _, result = run(content["folder"], {"name": "write_file", "args": {"file_path": "/skills/notes.md", "content": "mine"}})
+    _, result = run(content["folder"], {"name": "write_file", "args": {"file_path": "/skills/notes.md", "content": "mine"}},
+                    mode="acceptEdits")  # Manual asks before edits, as in Claude Code
     assert not result.startswith("Refused")
     assert (content["folder"] / "skills" / "notes.md").read_text() == "mine"
 

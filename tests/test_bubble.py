@@ -472,7 +472,7 @@ def test_start_twice_then_stop(client, stub, monkeypatch):
     assert first["token"] == http_headers.api_token()
     assert first["permission_mode"] == "auto"  # Full never carries over
     assert "Desktop control is off" in first["notice"]
-    assert (again["model"], again["permission_mode"]) == ("m2", "manual") and "token" not in again
+    assert (again["model"], again["permission_mode"]) == ("m2", "default") and "token" not in again
     assert end == "closed"
     assert client.post("/bubble/stop").json() == {"stopped": False}
 

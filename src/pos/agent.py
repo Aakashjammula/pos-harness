@@ -12,6 +12,7 @@ import base64
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -44,7 +45,7 @@ from pos import compaction
 from pos import config
 from pos import hooks
 from pos import mcp
-from pos import perm_rules
+from pos import auto_mode, cmd_checks, modes, perm_rules
 from pos import pricing
 from pos.desktop import guard as desktop_guard
 from pos.desktop.order import DesktopOrderMiddleware
@@ -923,7 +924,7 @@ def headless_reject_message(action: dict) -> str:
 # letters and digits with no spaces.
 _SECRET_TEXT = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
 _SECRET_FIELD = re.compile(r"pass|secret|token|api.?key|otp|pin\b|cvv|card", re.I)
-PERMISSION_MODES = ("manual", "auto", "full", "plan")
+PERMISSION_MODES = modes.MODES + ("manual", "full")
 # Tools that ask in every mode, "always allow" or not: setting up a task that
 # later runs on its own is the user's call each time (schedules.py).
 ALWAYS_ASK = ("schedule_task",)
@@ -1017,81 +1018,305 @@ def _looks_unsafe(tool: str, args: dict, root: str | None, builtin_servers: set[
     return True
 
 
-class PermRulesDenyMiddleware(AgentMiddleware):
-    """Enforces persistent `Deny(...)` rules before approval or execution in every mode."""
+# Documentation sites a fetch reaches without asking in every mode (Claude
+# Code has a built-in set like this; its list isn't published, so this one is
+# pos's own). An `ask` or `deny` rule for a domain still applies.
+PREAPPROVED_DOMAINS = (
+    "docs.python.org", "peps.python.org", "pypi.org", "developer.mozilla.org", "nodejs.org", "docs.npmjs.com",
+    "www.npmjs.com", "react.dev", "nextjs.org", "vuejs.org", "angular.dev", "svelte.dev", "typescriptlang.org",
+    "www.typescriptlang.org", "doc.rust-lang.org", "docs.rs", "crates.io", "go.dev", "pkg.go.dev",
+    "docs.oracle.com", "learn.microsoft.com", "docs.github.com", "git-scm.com", "docs.docker.com",
+    "kubernetes.io", "www.postgresql.org", "sqlite.org", "www.sqlite.org", "dev.mysql.com", "redis.io",
+    "numpy.org", "pandas.pydata.org", "docs.scipy.org", "matplotlib.org", "scikit-learn.org", "pytorch.org",
+    "docs.pytest.org", "fastapi.tiangolo.com", "docs.djangoproject.com", "flask.palletsprojects.com",
+    "docs.astral.sh", "en.cppreference.com", "cppreference.com", "www.rfc-editor.org", "datatracker.ietf.org",
+    "tc39.es", "html.spec.whatwg.org", "www.w3.org", "docs.anthropic.com", "docs.claude.com", "code.claude.com",
+    "platform.openai.com", "huggingface.co", "docs.langchain.com", "python.langchain.com",
+)
+# Programs whose first word marks ordinary local work: auto mode runs them in
+# the working folder without the classifier (the check would allow them; a
+# model call for each test run is time a small local model can't spare).
+# Anything risky in the line (_RISKY_COMMAND) still goes to the classifier.
+_LOCAL_WORK = frozenset({
+    "python", "python3", "pytest", "uv", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "tsc", "make",
+    "cargo", "rustc", "go", "gcc", "g++", "clang", "javac", "java", "ruff", "mypy", "black", "eslint",
+    "prettier", "jest", "vitest", "mkdir", "touch", "cp", "mv", "sed", "awk", "sqlite3", "git", "tee", "xargs",
+    "pip", "pip3", "bash", "sh", "echo", "printf", "cat", "ls", "cd", "grep", "head", "tail", "wc", "sort",
+    "uniq", "cut", "diff", "find", "pwd", "true", "test", "[",
+})
+# What acceptEdits mode runs on its own besides edits, as Claude Code.
+_ACCEPT_EDITS_COMMANDS = frozenset({"mkdir", "touch", "mv", "cp"})
 
-    def __init__(self, root: str, *, trusted: bool = False) -> None:
-        self._root = root
-        self._trusted = trusted
 
-    def _deny_message(self, request: Any) -> ToolMessage | None:
-        call = request.tool_call
-        tool, args = call.get("name", ""), call.get("args") or {}
-        if perm_rules.evaluate(tool, args, folder=self._root, trusted=self._trusted) == "deny":
-            return ToolMessage(
-                content=f"[pos] Denied by persistent permission rule for `{tool}`.",
-                tool_call_id=call.get("id") or "",
-                name=tool,
-                status="error",
-            )
-        return None
+def _working_dirs(root: str | None) -> list[str]:
+    from pos import settings_files
 
-    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
-        blocked = self._deny_message(request)
-        return blocked if blocked is not None else handler(request)
-
-    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        blocked = self._deny_message(request)
-        return blocked if blocked is not None else await handler(request)
+    dirs = [root] if root else []
+    try:
+        extra = settings_files.load(root, trusted=True).additional_directories if root else []
+    except Exception:  # noqa: BLE001
+        extra = []
+    return dirs + [os.path.expanduser(d) for d in extra]
 
 
-def _must_ask(request: Any, always_allowed: set[str], mode: str = "manual", root: str | None = None,
-              builtin_servers: set[str] | None = None, trusted: bool = True) -> bool:
-    """Whether a call waits for approval.
+def _first_words(command: str) -> list[str]:
+    from pos import shell_split
 
-    Manual asks for every action that changes things, unless "always allow"
-    was given in this chat. Auto runs them and stops only for ones that look
-    unsafe, by fixed rules (never the model's own judgement, which a web page
-    could talk round). Without a working sandbox every shell command asks,
-    in both modes.
-    """
-    call = request.tool_call
-    tool, args = call.get("name", ""), call.get("args") or {}
-    if tool in ALWAYS_ASK:
-        return True
-    if mode == "plan":  # PlanModeMiddleware refuses changes instead of asking
+    parsed = shell_split.split(command)
+    # Redirects are fine when they land in the folder (_in_folder_paths checks).
+    out = []
+    for c in parsed.commands:
+        words = c.split()
+        while words and re.fullmatch(r"[A-Za-z_]\w*=\S*", words[0]):
+            words = words[1:]
+        out.append(os.path.basename(words[0]) if words else "")
+    return out
+
+
+def _in_folder_paths(command: str, root: str | None) -> bool:
+    """No argument names a place outside the working folders."""
+    import shlex
+
+    try:
+        words = shlex.split(re.sub(r"(\d*>>?|<)\s*", " ", command))
+    except ValueError:
         return False
+    dirs = _working_dirs(root)
+    for w in words[1:]:
+        value = w.split("=", 1)[1] if w.startswith("-") and "=" in w else w
+        if value.startswith(("/", "~", "..")) and not cmd_checks._inside(value, [Path(d) for d in dirs], None):
+            if value in ("/dev/null",) or value.startswith(("/tmp/", "/dev/std")):
+                continue
+            return False
+    return True
+
+
+def _protected_write(tool: str, args: dict, root: str | None) -> bool:
+    if tool not in (*WATCHED_WRITES, "delete"):
+        return False
+    path = str(args.get("file_path") or args.get("path") or "")
+    return is_autorun_path(path, root)
+
+
+def permission_decision(tool: str, args: dict, always_allowed: set[str], mode: str = "default",
+                        root: str | None = None, builtin_servers: set[str] | None = None,
+                        trusted: bool = True) -> tuple[str, str]:
+    """What happens to a call, in Claude Code's order: ("allow" | "ask" | "deny" | "classify", reason).
+
+    1. Rules: deny, then ask, then allow (perm_rules.decide) -- except that no
+       rule approves a critical-path removal or a write to a protected path.
+    2. Reads, read-only shell commands and pre-approved documentation sites run.
+    3. The mode decides the rest: Manual (`default`) asks, `acceptEdits` also
+       runs edits and mkdir/touch/mv/cp, `auto` sends what's left to the
+       classifier, `dontAsk` refuses what would ask, `bypassPermissions` runs it.
+    """
+    mode = modes.normalize(mode)
+    if tool in ALWAYS_ASK:
+        return ("deny", "it needs the user's approval") if mode == "dontAsk" else ("ask", "")
+    if mode == "plan":  # PlanModeMiddleware refuses changes instead of asking
+        return "allow", ""
     if mode == "read_only":
         # A scheduled run that may only look: every watched call stops, and
         # the scheduler answers it (schedules.decide) -- writes included.
         # Except sandboxed shell commands: they run with the folder mounted
         # read-only (build_agent), so tests and the like still work.
-        return not (tool == "execute" and sandbox.status().ok)
-    if tool == "execute" and not sandbox.status().ok:
-        return True
-    if tool in (*WATCHED_WRITES, "delete"):
-        path = str(args.get("file_path") or args.get("path") or "")
-        # Every time, in every mode, whatever was "always allowed": these
-        # run later outside the sandbox (git hooks, editor tasks, AGENTS.md).
-        if is_autorun_path(path, root):
-            return True
+        return ("allow", "") if tool == "execute" and sandbox.status().ok else ("ask", "")
+
+    def would_ask(reason: str = "") -> tuple[str, str]:
+        if mode == "dontAsk":
+            return "deny", reason or "dontAsk mode refuses actions that would need approval"
+        return "ask", reason
+
+    command = str(args.get("command", "")) if tool in ("execute", "start_background_command") else ""
+    critical = cmd_checks.critical_removal(command, _working_dirs(root)) if command else ""
+    protected = _protected_write(tool, args, root)
+    rule = perm_rules.decide(tool, args, folder=root, trusted=trusted)
+    if rule == "deny":
+        return "deny", "a permission rule denies it"
+    if critical:
+        return would_ask(f"it removes a critical path ({critical})")
+    if rule == "ask":
+        return would_ask("a permission rule asks for it")
     if desktop_guard.needs_yes(tool, args):  # payments, credentials, terminals
-        return True
-    if mode == "full":  # the user turned approvals off; the sandbox still holds
-        return False
-    if perm_rules.evaluate(tool, args, folder=root, trusted=trusted) == "allow":
-        return False
-    if tool in (*WATCHED_WRITES, "delete"):
-        if tool in WATCHED_WRITES:
-            return False
+        return would_ask()
+    if protected:
+        # Files that run later outside any check (git hooks, editor tasks,
+        # agent instructions): as Claude Code's protected paths.
+        if mode == "bypassPermissions":
+            return "allow", ""
+        if mode == "auto":
+            return "classify", "protected path"
+        return would_ask("it writes a protected file that runs later")
+    if rule == "allow" or mode == "bypassPermissions":
+        return "allow", ""
+    if command and cmd_checks.is_read_only(command, _working_dirs(root)):
+        return "allow", ""
+    urls = perm_rules.fetch_urls(tool, args)
+    if urls and all(perm_rules.url_host(u) in PREAPPROVED_DOMAINS for u in urls):
+        return "allow", ""
     if tool in always_allowed:
         # "Always allow" clicks covers pressing buttons, not the Delete one.
-        return tool.startswith(desktop_guard.PREFIX) and desktop_guard.is_risky(tool, args)
+        if tool.startswith(desktop_guard.PREFIX) and desktop_guard.is_risky(tool, args):
+            return would_ask()
+        return "allow", ""
+    if urls and all(f"host:{perm_rules.url_host(u)}" in always_allowed for u in urls):
+        return "allow", ""
+    if mode == "acceptEdits":
+        if tool in WATCHED_WRITES:
+            return "allow", ""
+        words = _first_words(command) if command else []
+        if words and all(w in _ACCEPT_EDITS_COMMANDS for w in words) and _in_folder_paths(command, root):
+            return "allow", ""
+        return would_ask()
     if mode == "auto":
-        if tool == DESKTOP_DO:
-            return True  # once per chat: its clicks are places, with no name to judge
-        return _looks_unsafe(tool, args, root, builtin_servers or set(), always_allowed)
-    return True
+        return _auto_decision(tool, args, command, root, builtin_servers or set())
+    return would_ask()
+
+
+def _auto_decision(tool: str, args: dict, command: str, root: str | None,
+                   builtin_servers: set[str]) -> tuple[str, str]:
+    """Auto mode: edits in the folder run, the rest goes to the classifier."""
+    if tool in WATCHED_WRITES:
+        return "allow", ""
+    if tool == "delete":
+        path = str(args.get("file_path") or args.get("path") or "")
+        # A file comes back with Undo; a whole folder goes to the classifier.
+        if root and path.strip("/ ") not in ("", ".") and not (Path(root) / path.lstrip("/")).is_dir():
+            return "allow", ""
+        return "classify", "folder delete"
+    if command:
+        words = _first_words(command)
+        if (words and all(w in _LOCAL_WORK for w in words) and not _RISKY_COMMAND.search(command)
+                and _in_folder_paths(command, root) and not re.search(r"\b(curl|wget|ssh|scp|nc)\b", command)):
+            return "allow", ""
+        return "classify", "shell command"
+    if tool == DESKTOP_DO:
+        return "ask", ""  # once per chat: its clicks are places, with no name to judge
+    if tool.startswith("mcp__"):
+        server = tool.split("__")[1]
+        if perm_rules.is_search_tool(tool):
+            return "allow", ""
+        if server == DESKTOP_SERVER:
+            # pos's own desktop control (no Claude Code counterpart) keeps its
+            # fixed rules: risky clicks and pages ask.
+            return ("ask", "") if _looks_unsafe(tool, args, root, builtin_servers) else ("allow", "")
+        if server not in builtin_servers:
+            return "classify", "connector tool"
+        if perm_rules.fetch_urls(tool, args) is not None:
+            return "classify", "fetch"
+        if tool.endswith("browser_type"):
+            text = str(args.get("text", ""))
+            if _SECRET_TEXT.search(text) or _SECRET_FIELD.search(str(args.get("element", ""))):
+                return "classify", "typing what looks like a secret"
+            return "allow", ""
+        return "allow", ""
+    return "classify", tool
+
+
+class PermissionMiddleware(AgentMiddleware):
+    """Refuses what the rules or the mode deny, and runs auto mode's classifier.
+
+    Runs just before a tool: calls the approval step asked about and the user
+    approved go through; a denied call gets the reason back as its result."""
+
+    def __init__(self, root: str, *, trusted: bool = False, mode: str = "default",
+                 always_allowed: set[str] | None = None, builtin_servers: set[str] | None = None,
+                 classifier: Any = None, thread_id: str | None = None,
+                 approved: dict[str, bool] | None = None, asked: set[str] | None = None,
+                 watched: set[str] | None = None) -> None:
+        self._watched = watched  # tools that can ask; the rest only meet deny rules
+        self._root = root
+        self._trusted = trusted
+        self._mode = modes.normalize(mode)
+        self._allowed = always_allowed if always_allowed is not None else set()
+        self._builtin = builtin_servers or set()
+        self._classifier = classifier
+        self._state = auto_mode.state_for(thread_id)
+        self._approved = approved or {}
+        self._asked = asked if asked is not None else set()
+
+    def _decide(self, request: Any) -> tuple[str, str, str, dict]:
+        call = request.tool_call
+        tool, args = call.get("name", ""), call.get("args") or {}
+        call_id = call.get("id") or ""
+        if self._approved.get(call_id) or call_id in self._asked:
+            self._state.resume()  # the user said yes: auto mode picks up again
+            return "allow", "", tool, args
+        if self._watched is not None and tool not in self._watched:
+            if perm_rules.decide(tool, args, folder=self._root, trusted=self._trusted) == "deny":
+                return "deny", "a permission rule denies it", tool, args
+            return "allow", "", tool, args
+        kind, reason = permission_decision(tool, args, self._allowed, self._mode, self._root,
+                                           self._builtin, self._trusted)
+        return kind, reason, tool, args
+
+    def _refusal(self, request: Any, text: str) -> ToolMessage:
+        call = request.tool_call
+        return ToolMessage(content=text, tool_call_id=call.get("id") or "", name=call.get("name", ""), status="error")
+
+    def _messages(self, request: Any) -> list:
+        state = getattr(request, "state", None) or {}
+        return list(state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", []))
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        kind, reason, tool, args = self._decide(request)
+        if kind == "deny":
+            return self._refusal(request, f"[pos] Denied: {reason} (`{tool}`).")
+        if kind == "classify" and self._classifier is not None:
+            verdict = auto_mode.review(self._classifier, self._root, self._messages(request), tool, args)
+            self._state.record(verdict.allow)
+            if not verdict.allow:
+                return self._refusal(request, auto_mode.block_message(verdict.reason, self._state.paused))
+        return handler(request)
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        kind, reason, tool, args = self._decide(request)
+        if kind == "deny":
+            return self._refusal(request, f"[pos] Denied: {reason} (`{tool}`).")
+        if kind == "classify" and self._classifier is not None:
+            verdict = await auto_mode.areview(self._classifier, self._root, self._messages(request), tool, args)
+            self._state.record(verdict.allow)
+            if not verdict.allow:
+                return self._refusal(request, auto_mode.block_message(verdict.reason, self._state.paused))
+        return await handler(request)
+
+
+def _must_ask(request: Any, always_allowed: set[str], mode: str = "default", root: str | None = None,
+              builtin_servers: set[str] | None = None, trusted: bool = True,
+              thread_id: str | None = None, asked: set[str] | None = None) -> bool:
+    """Whether a call waits for the user's approval (permission_decision says "ask").
+
+    In auto mode, a call for the classifier asks instead once auto mode has
+    paused after repeated blocks."""
+    call = request.tool_call
+    kind, _ = permission_decision(call.get("name", ""), call.get("args") or {}, always_allowed, mode, root,
+                                  builtin_servers, trusted)
+    if kind == "classify" and thread_id and auto_mode.state_for(thread_id).paused:
+        kind = "ask"
+    if kind == "ask" and asked is not None and call.get("id"):
+        asked.add(call["id"])
+    return kind == "ask"
+
+
+def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str | None) -> Any:
+    """The model auto mode's classifier runs on (auto_mode.classifier_model_spec)."""
+    if modes.normalize(mode) != "auto":
+        return None
+    from pos import settings_files
+
+    session = model_name or config.MODEL_NAME or ""
+    try:
+        chosen = (settings_files.load(folder, trusted=True).auto_mode or {}).get("classifierModel")
+    except Exception:  # noqa: BLE001
+        chosen = None
+    spec = auto_mode.classifier_model_spec(session, chosen)
+    if spec == session:
+        return model
+    try:
+        return config.build_model(spec)
+    except Exception as exc:  # noqa: BLE001 -- unavailable: the session's model, as Claude Code falls back
+        logging.getLogger(__name__).warning("auto mode classifier %s unavailable (%s); using %s", spec, exc, session)
+        return model
 
 
 def _ask_or_recheck(request: Any, recheck: dict[str, bool] | None, *args: Any) -> bool:
@@ -1593,6 +1818,12 @@ def build_agent(
         # chat's state, which only the file tools see.
         artifacts_root="/tmp/" if tmp_route else _SCRATCH,
     )
+    # Shell commands and deletes wait for the user: the run pauses, the UI
+    # shows what the agent wants to do, and the user's answer resumes it.
+    allowed = always_allow if always_allow is not None else set()
+    # Servers pos ships -- not a user entry in mcp.json that reuses a name.
+    builtin_servers = mcp.registry.builtin_servers()
+    asked_ids: set[str] = set()
     middleware = [
         PatchToolCallsMiddleware(),
         DesktopOrderMiddleware(stop),
@@ -1601,7 +1832,12 @@ def build_agent(
         *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),
         # After path rewriting, so it judges the tool paths the backend will use.
         GuardMiddleware(folder, thread_id=thread_id),
-        PermRulesDenyMiddleware(folder, trusted=trusted),
+        PermissionMiddleware(
+            folder, trusted=trusted, mode=permission_mode, always_allowed=allowed, builtin_servers=builtin_servers,
+            classifier=_classifier_model(model_name, model, permission_mode, folder), thread_id=thread_id,
+            approved=recheck, asked=asked_ids,
+            watched={*approval_tools(mcp_read_only), *ALWAYS_ASK},
+        ),
         hooks.HooksMiddleware(folder, trusted=trusted, thread_id=thread_id),
         NetworkHintMiddleware(level),
         PathHintMiddleware(folder),
@@ -1626,9 +1862,6 @@ def build_agent(
     )
     # Shell commands and deletes wait for the user: the run pauses, the UI
     # shows what the agent wants to do, and the user's answer resumes it.
-    allowed = always_allow if always_allow is not None else set()
-    # Servers pos ships -- not a user entry in mcp.json that reuses a name.
-    builtin_servers = mcp.registry.builtin_servers()
     if permission_mode == "plan":
         # Plan mode refuses the rest anyway; their descriptions would only
         # crowd a small model's context.
@@ -1639,7 +1872,7 @@ def build_agent(
                 tool: {
                     "allowed_decisions": ["approve", "reject"],
                     "when": lambda req: _ask_or_recheck(
-                        req, recheck, allowed, permission_mode, folder, builtin_servers, trusted
+                        req, recheck, allowed, permission_mode, folder, builtin_servers, trusted, thread_id, asked_ids
                     ),
                 }
                 for tool in [*approval_tools(mcp_read_only), *(t.name for t in extra_tools if t.name in ALWAYS_ASK)]

@@ -62,6 +62,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pos import modes
 from pos import agent as agent_mod
 from pos import bg_procs
 from pos import config
@@ -188,9 +189,10 @@ class ChatBody(BaseModel):
     model: str | None = None
     images: list[ImageIn] = Field(default_factory=list, max_length=8)
     attachments: list[AttachmentIn] = Field(default_factory=list, max_length=16)
-    # "manual": ask before every action that changes things; "auto": run them
-    # and stop only for unsafe-looking ones (agent._looks_unsafe).
-    permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
+    # Claude Code's modes (modes.py); `manual` and `full` are the older names
+    # for `default` and `bypassPermissions`.
+    permission_mode: Literal["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions",
+                             "manual", "full"] = "default"
     # The chat's sandbox level, picked in the composer; None keeps the
     # chat's saved one, else POS_SANDBOX. `off` is never accepted here:
     # turning isolation off stays a setting in pos's .env.
@@ -1006,11 +1008,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
             return
         # Approving a plan picks the mode the build runs in.
-        permission_mode = body.permission_mode
+        permission_mode = modes.normalize(body.permission_mode)
         if unattended is not None:
             permission_mode = unattended.mode
         elif body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
-            permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
+            permission_mode = "auto" if body.resume.plan == "approve_auto" else "default"
         # An approval card is waiting. The run resumes by re-checking which
         # of the model's calls need asking -- under a mode switched meanwhile
         # the answer could differ, and the user's answer would be dropped (a
@@ -1031,8 +1033,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             and (body.restricted or not await asyncio.to_thread(_folder_trusted, body.folder))
         )
         if restricted:
-            if permission_mode in ("auto", "full"):
-                permission_mode = "manual"
+            # An untrusted folder runs in Manual: its files can't be what decides.
+            if permission_mode in ("auto", "bypassPermissions", "acceptEdits"):
+                permission_mode = "default"
             chat_level = "strict"
         project_ctx = ""
         if is_chat_mode:
