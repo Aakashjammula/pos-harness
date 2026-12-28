@@ -13,15 +13,20 @@ Inside the sandbox a command sees:
 - `.env` files and other secrets in the folder blanked out, the folder's
   git hooks and config read-only, and pos's own data folder hidden;
 - its own process list, so other processes' environments can't be read;
-- the network its level allows (POS_SANDBOX): none (`strict`, the
-  default), some of this machine's ports (`local`), package registries
-  too (`packages`), or everything (`network`). `local` and `packages`
-  go through an allowlisting proxy (netproxy.py). `off` turns the sandbox
-  off: every command then asks for approval, as on Windows.
+- the network through an allowlisting proxy (netproxy.py): the hosts in
+  `sandbox.network.allowedDomains` and `WebFetch(domain:...)` allow rules,
+  any host in bypassPermissions mode, nothing a deny rule names.
+
+As in Claude Code the sandbox is OFF unless turned on: POS_SANDBOX=on,
+`"sandbox": {"enabled": true}` in Claude Code's settings files
+(settings_files.py), or a chat's own level. config_for() works out what it
+does for one chat -- the permission engine asks it, and runs_sandboxed(),
+whether a command runs inside. The older levels (strict, local, packages,
+network) are aliases for `on` with some hosts open.
 
 This is the mechanism Claude Code uses on Linux. Needs `bwrap` (the
-`bubblewrap` package); without it commands run unsandboxed and a warning
-is logged once.
+`bubblewrap` package); without it commands run unsandboxed (or are refused
+with POS_REQUIRE_SANDBOX / `sandbox.failIfUnavailable`).
 """
 
 from __future__ import annotations
@@ -49,7 +54,7 @@ from deepagents.backends import LocalShellBackend
 from deepagents.backends.protocol import EditResult, ExecuteResponse, WriteResult
 from deepagents.backends.utils import perform_string_replacement
 
-from pos import config, netproxy, procs, winshell
+from pos import config, modes, netproxy, procs, settings_files, shell_split, winshell
 from pos.guards import SECRET_DIRS, is_secret_dir, is_secret_path
 
 logger = logging.getLogger(__name__)
@@ -72,31 +77,65 @@ PROXIED = ("local", "packages")
 
 @dataclasses.dataclass(frozen=True)
 class SandboxStatus:
-    """Whether shell commands can be sandboxed here, and if not, why."""
+    """Whether shell commands are sandboxed by default here, and if not, why.
+
+    Attributes:
+        ok: Commands run sandboxed by default: the sandbox is on (POS_SANDBOX
+            or the user's settings) and bubblewrap works. A chat can still
+            turn it on or off for itself (config_for).
+        reason: Why not, when not ok.
+        level: The default's level, for the UI: `off`, or the legacy label
+            of what it opens (`strict`, `local`, `packages`, `network`).
+        network: What sandboxed commands can reach, in a few words.
+        available: bubblewrap works on this machine, whether or not the
+            sandbox is on.
+        enabled: The sandbox is turned on by default (it may still be
+            unavailable).
+    """
 
     ok: bool
     reason: str
-    # POS_SANDBOX, and what commands can reach at it, for the UI.
-    level: str = "strict"
+    level: str = "off"
     network: str = "none"
+    available: bool = False
+    enabled: bool = False
+
+
+_OFF_REASON = ("the sandbox is off (as in Claude Code; turn it on with POS_SANDBOX=on, "
+               '"sandbox": {"enabled": true} in ~/.claude/settings.json, or for one chat)')
 
 
 @functools.cache
 def status() -> SandboxStatus:
-    """Checks once whether bubblewrap actually works on this machine.
+    """Checks once whether bubblewrap actually works on this machine, and
+    whether the sandbox is on by default (POS_SANDBOX, the user's settings).
 
     Installed isn't enough: some systems (Ubuntu 24.04's AppArmor rules,
     containers) forbid the user namespaces it needs, and every command
     would then fail. So this runs a real, empty sandbox.
     """
-    st = _probe()
-    level = config.SANDBOX_LEVEL if st.ok else "off"
-    return dataclasses.replace(st, level=level, network=network_summary(level))
+    probe = _probe()
+    cfg = _build(None, settings_files.load(None), mode="default", chat_level=None, probe=probe)
+    if cfg.enabled:
+        return SandboxStatus(True, "", level=cfg.level, network=describe_network(cfg), available=True, enabled=True)
+    if cfg.requested:
+        return SandboxStatus(False, probe.reason, level="off", network=describe_network(cfg), available=False, enabled=True)
+    reason = _OFF_REASON + ("" if probe.ok else f"; it also can't run here: {probe.reason}")
+    return SandboxStatus(False, reason, level="off", network=describe_network(cfg), available=probe.ok, enabled=False)
+
+
+def available() -> bool:
+    """Whether bubblewrap works here (whether or not the sandbox is on)."""
+    st = status()
+    return st.ok or st.available
+
+
+def unavailable_reason() -> str:
+    """Why bubblewrap can't sandbox commands here; empty when it can."""
+    return "" if available() else _probe().reason
 
 
 def _probe() -> SandboxStatus:
-    if config.SANDBOX_LEVEL == "off":
-        return SandboxStatus(False, "the sandbox is turned off (POS_SANDBOX=off)")
     if not sys.platform.startswith("linux"):
         hint = " (on Windows, run pos with `docker compose up` for it)" if sys.platform == "win32" else ""
         return SandboxStatus(False, f"shell sandboxing is only available on Linux{hint}; "
@@ -165,9 +204,33 @@ def network_summary(level: str, extra: tuple[str, ...] | None = None,
     return "only " + ", ".join(reach) if reach else "nothing outside the sandbox"
 
 
-def prompt_note(level: str) -> str:
+def describe_network(cfg: SandboxConfig) -> str:
+    """What a chat's sandboxed commands can reach, in a few words."""
+    if not cfg.enabled:
+        return "full (no sandbox)"
+    denied = f" except {', '.join(cfg.denied_domains)}" if cfg.denied_domains else ""
+    if cfg.any_host:
+        return f"any public host{denied}"
+    names = list(cfg.allowed_domains)
+    if set(netproxy.PACKAGE_DOMAINS) <= set(names):
+        names = ["PyPI", "npm", "crates.io", "GitHub"] + [n for n in names if n not in netproxy.PACKAGE_DOMAINS]
+    ports = cfg.ports - closed_ports()
+    if ports:
+        names.append(f"{netproxy.HOST_ALIAS} (this machine) on port{'s' if len(ports) > 1 else ''} "
+                     + ", ".join(map(str, sorted(ports))))
+    return "only " + ", ".join(names) if names else "no host until the user allows it"
+
+
+def prompt_note(level: str | SandboxConfig) -> str:
     """The shell network for the system prompt, in one short clause; empty
-    for the levels the prompt already words (strict, network, off)."""
+    when the prompt already words it (no sandbox, any host, the older
+    strict level)."""
+    if isinstance(level, SandboxConfig):
+        if not level.enabled or level.any_host:
+            return ""
+        return (f"its network reaches {describe_network(level)} (localhost is the sandbox's own); other hosts are "
+                "refused with a 403 saying how to allow them, so for those tell the user the exact command to run "
+                "themselves, or the host to allow")
     if level not in PROXIED:
         return ""
     return (f"its network reaches {network_summary(level)} ({level} level; localhost is the sandbox's own); "
@@ -208,7 +271,7 @@ def _warn_once(key: str, message: str, *args: Any) -> None:
 
 
 def host_ports(raw: str | None = None, lmstudio_url: str | None = None) -> frozenset[int]:
-    """This machine's ports open to `local` and `packages`: POS_SANDBOX_PORTS
+    """This machine's ports open to sandboxed commands: POS_SANDBOX_PORTS
     (`none` for none), or by default LM Studio's -- 1234 and the port of a
     loopback LMSTUDIO_BASE_URL. pos's own ports are never among them."""
     from urllib.parse import urlsplit
@@ -235,9 +298,12 @@ def host_ports(raw: str | None = None, lmstudio_url: str | None = None) -> froze
     return frozenset(ports - closed_ports())
 
 
-def proxy_for(level: str) -> netproxy.SandboxProxy | None:
-    """The proxy for `level`, started on first use; None when the level
-    has none. pos's own port stays closed: the API is not for commands."""
+def proxy_for(level: str | SandboxConfig) -> netproxy.SandboxProxy | None:
+    """The proxy for an older level or a chat's SandboxConfig, started on
+    first use; None when an older level has none. pos's own port stays
+    closed: the API is not for commands."""
+    if isinstance(level, SandboxConfig):
+        return netproxy.shared(level.allowlist(), f"on, {level.mode}")
     allow = netproxy.allowlist_for(level, config.SANDBOX_DOMAINS, host_ports(), closed_ports())
     return netproxy.shared(allow, level) if allow else None
 
@@ -281,15 +347,18 @@ def check_write_dir(raw: str) -> tuple[Path | None, str]:
 
 
 def write_dirs(raw: tuple[str, ...] | None = None) -> list[str]:
-    """POS_SANDBOX_WRITE's folders that pass check_write_dir. Each refused
+    """Folders (POS_SANDBOX_WRITE, `sandbox.filesystem.allowWrite`, the
+    additional working directories) that pass check_write_dir. Each refused
     one is logged once."""
     kept = []
     for entry in config.SANDBOX_WRITE if raw is None else raw:
         path, why = check_write_dir(entry)
         if path is not None:
-            kept.append(str(path))
+            if str(path) not in kept:
+                kept.append(str(path))
         else:
-            _warn_once(f"write:{entry}", "POS_SANDBOX_WRITE: %s is not made writable: %s.", entry, why)
+            _warn_once(f"write:{entry}", "POS_SANDBOX_WRITE / sandbox.filesystem.allowWrite: %s is not made "
+                       "writable: %s.", entry, why)
     return kept
 
 
@@ -374,6 +443,8 @@ def bwrap_args(
     proxy_dir: str | None = None,
     tmp: str | None = None,
     folder_writable: bool = True,
+    deny_read: list[str] | tuple[str, ...] = (),
+    deny_write: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     """The bubblewrap command line that confines a shell command to `folder`.
 
@@ -392,6 +463,10 @@ def bwrap_args(
         folder_writable: False mounts the open folder read-only, with no
             extra writable folders (a read-only scheduled task); /tmp stays
             writable.
+        deny_read: Paths hidden from commands (`sandbox.filesystem.denyRead`,
+            `Read(...)` deny rules): a file reads as empty, a folder as empty.
+        deny_write: Paths kept read-only (`sandbox.filesystem.denyWrite`,
+            `Edit(...)` deny rules).
     """
     network = level == "network"
     root = Path(folder).resolve()
@@ -477,8 +552,27 @@ def bwrap_args(
     cargo_credentials = home / ".cargo" / "credentials.toml"
     if cargo_credentials.is_file():
         args += ["--ro-bind", "/dev/null", str(cargo_credentials)]
+    shown = [root, *extra_write, *(Path(p).resolve() for p in read_only or [])]
+    for raw in deny_write:
+        path = Path(raw)
+        if path.exists() and not path.is_symlink() and _shown(path, shown, home):
+            args += ["--ro-bind", str(path), str(path)]
+    for raw in deny_read:
+        path = Path(raw)
+        if path.is_symlink() or not path.exists() or not _shown(path, shown, home):
+            continue
+        args += ["--tmpfs", str(path)] if path.is_dir() else ["--ro-bind", "/dev/null", str(path)]
     args += ["--chdir", str(root)]
     return args
+
+
+def _shown(path: Path, shown: list[Path], home: Path) -> bool:
+    """Whether `path` is visible in the sandbox at all (the hidden home
+    folder needs no further hiding, and a mount there would fail)."""
+    hidden = home.parent if home.parent == Path("/home") else home
+    if home in (Path("/"),) or not (path == hidden or hidden in path.parents):
+        return True
+    return any(path == s or s in path.parents for s in shown)
 
 
 def _git_protection(root: Path) -> list[str]:
@@ -519,6 +613,7 @@ class SandboxedShellBackend(LocalShellBackend):
         *args: Any,
         network: bool = False,
         level: str | None = None,
+        config: SandboxConfig | None = None,
         read_only: list[str] | None = None,
         write: list[str] | None = None,
         stop: threading.Event | None = None,
@@ -527,9 +622,12 @@ class SandboxedShellBackend(LocalShellBackend):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
-        # The sandbox level; network=True is the older way to say "network".
-        self.level = level or ("network" if network else "strict")
-        self.writable = list(write or [])
+        # What the sandbox does for this chat (config_for). Without one, an
+        # explicit level -- `on`, `off` or an older one, no settings files;
+        # network=True is the older way to say "network".
+        self.config = config or level_config(level or ("network" if network else "strict"))
+        self.level = self.config.level
+        self.writable = list(self.config.write if write is None else write)
         self.read_only = list(read_only or [])
         # The reply's stop switch: set, it kills the command that is running.
         self.stop = stop
@@ -540,23 +638,28 @@ class SandboxedShellBackend(LocalShellBackend):
     def execute(self, command: str, *, timeout: int | None = None) -> Any:
         if not command or not isinstance(command, str):
             return ExecuteResponse(output="Error: Command must be a non-empty string.", exit_code=1, truncated=False)
-        st = status()
-        if st.ok:
-            proxy = proxy_for(self.level) if self.level in PROXIED else None
-            args = bwrap_args(str(self.cwd), self.level, self.read_only, write=self.writable,
+        cfg = self.config
+        works = available()
+        if cfg.requested and works and not is_excluded(cfg.excluded_commands, command):
+            # Every network connection goes through the proxy, which refuses
+            # hosts that aren't allowed with a 403 that says how to allow them.
+            proxy = proxy_for(cfg)
+            args = bwrap_args(str(self.cwd), "strict", self.read_only, write=self.writable,
                               proxy_dir=str(proxy.dir) if proxy else None, tmp=self._tmp(),
-                              folder_writable=self.folder_writable)
+                              folder_writable=self.folder_writable,
+                              deny_read=cfg.deny_read, deny_write=cfg.deny_write)
             inner = relay_command(command) if proxy else ["/bin/sh", "-c", command]
             return self._run(shlex.join([*args, *inner]), timeout=timeout)
-        if config.REQUIRE_SANDBOX:
+        if cfg.requested and not works and (config.REQUIRE_SANDBOX or cfg.fail_if_unavailable):
+            setting = "POS_REQUIRE_SANDBOX" if config.REQUIRE_SANDBOX else "sandbox.failIfUnavailable"
             return ExecuteResponse(
-                output=f"Refused: shell commands are not sandboxed here ({st.reason}), "
-                "and POS_REQUIRE_SANDBOX is set.",
+                output=f"Refused: shell commands are not sandboxed here ({unavailable_reason() or status().reason}), "
+                f"and {setting} is set.",
                 exit_code=1,
                 truncated=False,
             )
-        # Reached only after the user approved this exact command (the
-        # approval card always asks when there is no sandbox).
+        # No sandbox (it is off, can't run here, or the command is one of
+        # `sandbox.excludedCommands`): the permission mode decided to run it.
         return self._run(winshell.argv(command) if winshell.IS_WINDOWS else command, timeout=timeout)
 
     def _tmp(self) -> str | None:
@@ -733,3 +836,343 @@ def prune_tmp(days: int = TMP_KEEP_DAYS) -> None:
                 shutil.rmtree(tmp, ignore_errors=True)
         except OSError:
             continue
+
+
+# -- what the sandbox does for one chat (Claude Code's settings) ---------------
+
+# The modes that don't let sandboxed commands skip their approval
+# (autoAllowBashIfSandboxed): auto mode's classifier and plan mode still see
+# every command, as in Claude Code.
+_NO_AUTO_ALLOW = frozenset({"auto", "plan", "read_only"})
+_WEBFETCH_DOMAIN = re.compile(r"^WebFetch\(\s*domain:\s*([^)\s]+)\s*\)$")
+_PATH_RULE = re.compile(r"^(Read|Edit|Write)\((.+)\)$")
+# Words that keep a command inside the sandbox even when excludedCommands
+# names it (Claude Code's list): they change folder, or run something else.
+_STAYS_IN = frozenset({"sudo", "doas", "eval", "xargs", "unshare", "cd", "pushd", "popd", "exec", "env",
+                       "sh", "bash", "zsh", "dash"})
+_CONTROL = re.compile(r"(?:^|[\s;&|(])(?:if|then|for|while|until|case|select|function|do)(?=$|[\s;&|()])")
+_ASSIGNMENT = re.compile(r"^\s*[A-Za-z_]\w*=")
+_GIT_PLACES = (("clone",), ("init",), ("worktree", "add"), ("worktree", "move"), ("bundle", "create"))
+
+
+@dataclasses.dataclass(frozen=True)
+class SandboxConfig:
+    """What the shell sandbox does for one chat, from POS_SANDBOX, the
+    settings files (settings_files.py), the chat's own level and the
+    permission mode.
+
+    Attributes:
+        enabled: Commands run in the sandbox (it is on, and bubblewrap
+            works). False when off or unavailable; `reason` says which.
+        auto_allow: `sandbox.autoAllowBashIfSandboxed` is in effect, so a
+            sandboxed command needs no approval (ask/deny rules still
+            apply). Never in auto or plan mode, as in Claude Code.
+        excluded_commands: `sandbox.excludedCommands` patterns (Bash rule
+            syntax); see runs_sandboxed().
+        allowed_domains: The hosts sandboxed commands reach:
+            `sandbox.network.allowedDomains`, `WebFetch(domain:...)` allow
+            rules, POS_SANDBOX_DOMAINS and an older level's hosts, minus the
+            denied ones. Entries are `host`, `*.host`, each with an optional
+            `:port`.
+        level: The older level string that best describes it, for the UI
+            and older callers: `off`, `strict` (no host), `local` (only this
+            machine's ports), `packages` (some hosts), `network` (any host).
+        reason: Why it is off or unavailable; empty when enabled.
+        requested: The sandbox is turned on, whether or not it can run.
+        available: bubblewrap works on this machine.
+        mode: The permission mode it was worked out for (modes.normalize).
+        source: What turned it on or off: `chat`, `POS_SANDBOX`,
+            `settings` or `default`.
+        denied_domains: Hosts refused whatever allows them
+            (`sandbox.network.deniedDomains`, `WebFetch(domain:...)` deny rules).
+        any_host: Every public host is allowed apart from the denied ones:
+            bypassPermissions mode (unless `sandbox.network.strictAllowlist`),
+            `WebFetch(domain:*)`, or the older `network` level.
+        ports: This machine's ports reached as host.pos.internal.
+        write: Further writable folders: the additional working
+            directories, `sandbox.filesystem.allowWrite`, `Edit(...)` allow
+            rules for folders, POS_SANDBOX_WRITE (each checked by check_write_dir).
+        deny_read: Paths hidden from commands.
+        deny_write: Paths kept read-only.
+        allow_unsandboxed: `sandbox.allowUnsandboxedCommands`: whether a
+            command may be retried outside the sandbox (with approval).
+        fail_if_unavailable: `sandbox.failIfUnavailable`: refuse commands
+            when the sandbox is on but can't run, instead of running them
+            unsandboxed.
+    """
+
+    enabled: bool
+    auto_allow: bool = False
+    excluded_commands: tuple[str, ...] = ()
+    allowed_domains: tuple[str, ...] = ()
+    level: str = "off"
+    reason: str = ""
+    requested: bool = False
+    available: bool = False
+    mode: str = "default"
+    source: str = "default"
+    denied_domains: tuple[str, ...] = ()
+    any_host: bool = False
+    ports: frozenset[int] = frozenset()
+    write: tuple[str, ...] = ()
+    deny_read: tuple[str, ...] = ()
+    deny_write: tuple[str, ...] = ()
+    allow_unsandboxed: bool = True
+    fail_if_unavailable: bool = False
+
+    def allowlist(self) -> netproxy.Allowlist:
+        """The proxy's allowlist for these commands."""
+        closed = closed_ports()
+        return netproxy.Allowlist(self.allowed_domains, frozenset(self.ports) - closed, closed,
+                                  any_host=self.any_host, denied=self.denied_domains, note=_mode_note(self.mode))
+
+
+def _mode_note(mode: str) -> str:
+    """Why an unlisted host was refused rather than asked about (Claude
+    Code's "hosts outside your allowed domains" table)."""
+    if mode in ("default", "acceptEdits"):
+        return ("(Claude Code would ask here; pos can't ask in the middle of a command, so the host must be "
+                "allowed ahead of time.)")
+    if mode == "auto":
+        return "(In auto mode a host must be allowed ahead of time.)"
+    if mode == "plan":
+        return "(Plan mode doesn't open new hosts.)"
+    if mode == "dontAsk":
+        return "(dontAsk mode blocks hosts that aren't allowed.)"
+    return ""
+
+
+def normalize_level(value: str | None) -> str | None:
+    """A chat's or the command line's sandbox level, lower-cased: `on`,
+    `off` or an older level; None when empty. Anything else is `on`."""
+    raw = (value or "").strip().lower()
+    if not raw:
+        return None
+    if raw not in config.SANDBOX_LEVELS:
+        _warn_once(f"level:{raw}", "Sandbox level %r is not one of %s; using on.", raw, ", ".join(config.SANDBOX_LEVELS))
+        return "on"
+    return raw
+
+
+def _strings(value: Any) -> list[str]:
+    return [str(v).strip() for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else []
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _webfetch_hosts(rules: list[str]) -> list[str]:
+    """The hosts of `WebFetch(domain:...)` rules; a bare `WebFetch` adds none."""
+    return [m.group(1) for r in rules if (m := _WEBFETCH_DOMAIN.match(r.strip()))]
+
+
+def _rule_path(raw: str, folder: str | None) -> Path | None:
+    """A permission rule's or sandbox setting's path, as Claude Code reads
+    it: `//abs`, `~/home`, `/folder-relative` and `relative` (to the
+    folder). Only literal paths, or ones ending in `/**`; other globs give None."""
+    path = raw.strip()
+    for tail in ("/**", "/*"):
+        if path.endswith(tail):
+            path = path[: -len(tail)] or "/"
+    if not path or any(c in path for c in "*?[]{}"):
+        return None
+    if path.startswith("//"):
+        return Path(path[1:])
+    if path.startswith("~"):
+        return Path(os.path.expanduser(path))
+    if path.startswith("/") and Path(path).is_absolute() and folder is None:
+        return Path(path)
+    base = Path(folder) if folder else Path.cwd()
+    return base / path.lstrip("/").removeprefix("./")
+
+
+def _settings_path(raw: str, folder: str | None) -> Path | None:
+    """A `sandbox.filesystem` path: absolute, `~/...`, or relative to the folder."""
+    path = raw.strip()
+    if not path or any(c in path for c in "*?[]{}"):
+        return None
+    if path.startswith("~"):
+        return Path(os.path.expanduser(path))
+    if Path(path).is_absolute():
+        return Path(path)
+    return (Path(folder) if folder else Path.cwd()) / path.removeprefix("./")
+
+
+def _path_rules(rules: list[str], tool: str, folder: str | None) -> list[str]:
+    out = []
+    for rule in rules:
+        m = _PATH_RULE.match(rule.strip())
+        if m and (m.group(1) == tool or (tool == "Edit" and m.group(1) == "Write")):
+            path = _rule_path(m.group(2), folder)
+            if path is not None:
+                out.append(str(path))
+    return out
+
+
+def _requested(chat_level: str | None, sb: dict[str, Any]) -> tuple[bool, str, str]:
+    """(on, the level asked for, what decided it): the chat's own level,
+    else POS_SANDBOX when set, else `sandbox.enabled`, else off."""
+    level = normalize_level(chat_level)
+    if level:
+        return level != "off", level, "chat"
+    if config.SANDBOX_FROM_ENV:
+        level = normalize_level(config.SANDBOX_LEVEL) or "off"
+        return level != "off", level, "POS_SANDBOX"
+    enabled = sb.get("enabled")
+    if isinstance(enabled, bool):
+        return enabled, "on" if enabled else "off", "settings"
+    return False, "off", "default"
+
+
+def _build(folder: str | None, s: settings_files.Settings, *, mode: str, chat_level: str | None,
+           probe: SandboxStatus, user: settings_files.Settings | None = None,
+           trusted: bool = True) -> SandboxConfig:
+    """config_for() from already-read settings and a bubblewrap check."""
+    mode = modes.normalize(mode)
+    sb = _dict(s.sandbox)
+    # An untrusted project's files may restrict (turn the sandbox on, deny
+    # hosts and paths) but not widen: what lets commands out of the sandbox
+    # or skip approval comes from the user's own settings only.
+    grants = sb if trusted or user is None else _dict(user.sandbox)
+    requested, level, source = _requested(chat_level, sb)
+    works = probe.ok or probe.available
+    net, fs = _dict(sb.get("network")), _dict(sb.get("filesystem"))
+    user_net = _dict(_dict(user.sandbox).get("network")) if user is not None else {}
+    strict = net.get("strictAllowlist") is True or user_net.get("strictAllowlist") is True
+
+    allow_hosts = _strings(net.get("allowedDomains")) + _webfetch_hosts(s.allow) + list(config.SANDBOX_DOMAINS)
+    any_host = "*" in allow_hosts or level == "network" or (mode == "bypassPermissions" and not strict)
+    allow_hosts = [h for h in allow_hosts if h != "*"]
+    if level == "packages":
+        allow_hosts = list(netproxy.PACKAGE_DOMAINS) + allow_hosts
+    denied = netproxy.clean_domains(_strings(net.get("deniedDomains")) + [h for h in _webfetch_hosts(s.deny) if h != "*"],
+                                    "sandbox.network.deniedDomains")
+    if "*" in _webfetch_hosts(s.deny):
+        any_host, allow_hosts = False, []
+    allowed = tuple(
+        d for d in netproxy.clean_domains(allow_hosts, "sandbox.network.allowedDomains")
+        if not (not d.startswith("*.") and netproxy.matches(*netproxy.split_entry(d), denied)) and d not in denied
+    )
+    if level in ("local", "packages", "network") or config.SANDBOX_PORTS is not None:
+        ports = host_ports()
+    else:
+        ports = frozenset()
+
+    write_raw = list(config.SANDBOX_WRITE)
+    write_raw += [str(p) for r in _strings(_dict(grants.get("filesystem")).get("allowWrite"))
+                  if (p := _settings_path(r, folder)) is not None]
+    write_raw += [str(_settings_path(d, folder)) for d in s.additional_directories if _settings_path(d, folder)]
+    root = Path(folder).resolve() if folder else None
+    for path in _path_rules(s.allow, "Edit", folder):
+        p = Path(path).resolve()
+        if root is None or not (p == root or root in p.parents):
+            write_raw.append(str(p))
+    deny_read = [str(p) for r in _strings(fs.get("denyRead")) if (p := _settings_path(r, folder)) is not None]
+    deny_read += _path_rules(s.deny, "Read", folder)
+    for entry in _dict(sb.get("credentials")).get("files") or []:
+        if isinstance(entry, dict) and entry.get("mode", "deny") == "deny" and isinstance(entry.get("path"), str):
+            p = _settings_path(entry["path"], folder)
+            if p is not None:
+                deny_read.append(str(p))
+    deny_write = [str(p) for r in _strings(fs.get("denyWrite")) if (p := _settings_path(r, folder)) is not None]
+    deny_write += _path_rules(s.deny, "Edit", folder)
+
+    enabled = requested and works
+    if enabled:
+        reason = ""
+        label = "network" if any_host else "packages" if allowed else "local" if ports - closed_ports() else "strict"
+    elif requested:
+        reason, label = probe.reason or "the sandbox can't run here", "off"
+    else:
+        reason, label = _OFF_REASON, "off"
+    return SandboxConfig(
+        enabled=enabled,
+        auto_allow=enabled and grants.get("autoAllowBashIfSandboxed") is True and mode not in _NO_AUTO_ALLOW,
+        excluded_commands=tuple(dict.fromkeys(_strings(grants.get("excludedCommands")))),
+        allowed_domains=allowed,
+        level=label,
+        reason=reason,
+        requested=requested,
+        available=works,
+        mode=mode,
+        source=source,
+        denied_domains=denied,
+        any_host=any_host,
+        ports=ports,
+        write=tuple(write_dirs(tuple(write_raw))) if enabled else (),
+        deny_read=tuple(dict.fromkeys(deny_read)),
+        deny_write=tuple(dict.fromkeys(deny_write)),
+        allow_unsandboxed=not (sb.get("allowUnsandboxedCommands") is False
+                               or _dict(user.sandbox if user else {}).get("allowUnsandboxedCommands") is False),
+        fail_if_unavailable=sb.get("failIfUnavailable") is True or config.REQUIRE_SANDBOX,
+    )
+
+
+def config_for(folder: str | None, *, trusted: bool, mode: str, chat_level: str | None) -> SandboxConfig:
+    """What the sandbox does for a chat in `folder` (None: no folder, only
+    the user's settings), in permission `mode`, with the chat's own level
+    (`on`, `off`, an older level, or None for the default).
+
+    On when the chat says so, else when POS_SANDBOX says so, else when the
+    settings files' `sandbox.enabled` is true; off otherwise, as in Claude
+    Code. A project's files can turn it on but never off, and add hosts or
+    folders only in a trusted folder (settings_files.load).
+    """
+    s = settings_files.load(folder, trusted=trusted) if folder else settings_files.load(None)
+    user = settings_files.load(None) if folder else s
+    return _build(folder, s, mode=mode, chat_level=chat_level, probe=status(), user=user, trusted=trusted)
+
+
+def level_config(level: str | None, mode: str = "default") -> SandboxConfig:
+    """A SandboxConfig from a level alone (`on`, `off`, an older level), with
+    no settings files: for callers that name the level themselves."""
+    return _build(None, settings_files.Settings(), mode=mode, chat_level=level or "off", probe=status())
+
+
+def is_excluded(patterns: tuple[str, ...] | list[str], command: str) -> bool:
+    """Whether `sandbox.excludedCommands` takes this command line out of the
+    sandbox: the patterns must cover every command in it, and some shapes
+    stay inside anyway (Claude Code's list): a `cd`, `sudo`, `eval`,
+    `xargs`; a substitution, subshell, control-flow block or redirection
+    (other than `2>&1`-style); a leading variable assignment or a command
+    name from a variable; a git clone/init/worktree into an absolute, `~`
+    or `..` path."""
+    if not patterns or not command or not command.strip():
+        return False
+    line = command.strip()
+    parsed = shell_split.split(line)
+    if not parsed.plain or not parsed.commands or _CONTROL.search(line) or _ASSIGNMENT.match(line):
+        return False
+    if any(c in line for c in "()`\n"):
+        return False
+    for cmd in parsed.commands:
+        try:
+            words = shlex.split(cmd)
+        except ValueError:
+            return False
+        if not words or words[0] in _STAYS_IN or "$" in words[0] or _ASSIGNMENT.match(words[0]):
+            return False
+        if words[0] == "git" and any(tuple(words[1:1 + len(sub)]) == sub for sub in _GIT_PLACES):
+            if any(w.startswith(("/", "~")) or ".." in Path(w).parts for w in words[2:] if not w.startswith("-")):
+                return False
+        if not any(_command_matches(cmd, p) for p in patterns):
+            return False
+    return True
+
+
+def _command_matches(command: str, pattern: str) -> bool:
+    """Bash rule matching, as perm_rules does: `docker *` covers a bare
+    `docker` too; no wildcard is an exact match."""
+    import fnmatch
+
+    command, pattern = command.strip(), pattern.strip()
+    if fnmatch.fnmatchcase(command, pattern):
+        return True
+    return pattern.endswith(" *") and command == pattern[:-2].rstrip()
+
+
+def runs_sandboxed(cfg: SandboxConfig, command: str) -> bool:
+    """Whether `command` runs inside the sandbox: False when the sandbox is
+    off or can't run here, or `sandbox.excludedCommands` covers it."""
+    return cfg.enabled and not is_excluded(cfg.excluded_commands, command)

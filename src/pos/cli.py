@@ -242,9 +242,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--sandbox-level",
-        choices=("strict", "local", "packages", "network"),
+        # config.SANDBOX_LEVELS, spelled out: config isn't imported this early.
+        choices=("on", "off", "strict", "local", "packages", "network"),
         default=None,
-        help="sandbox network level for headless mode",
+        help="shell sandbox for headless mode: on or off (default: POS_SANDBOX, then sandbox.enabled in "
+        "settings, else off); strict/local/packages/network are older names for on",
     )
     parser.add_argument(
         "--max-turns",

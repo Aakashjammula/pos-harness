@@ -191,10 +191,11 @@ class ChatBody(BaseModel):
     # "manual": ask before every action that changes things; "auto": run them
     # and stop only for unsafe-looking ones (agent._looks_unsafe).
     permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
-    # The chat's sandbox level, picked in the composer; None keeps the
-    # chat's saved one, else POS_SANDBOX. `off` is never accepted here:
-    # turning isolation off stays a setting in pos's .env.
-    sandbox_level: Literal["strict", "local", "packages", "network"] | None = None
+    # The chat's sandbox, picked in the composer: "on" or "off" (the older
+    # strict/local/packages/network levels still work, as `on` with some
+    # hosts open). None keeps the chat's saved one, else pos's default
+    # (POS_SANDBOX, then `sandbox.enabled` in the settings files: off).
+    sandbox_level: Literal["on", "off", "strict", "local", "packages", "network"] | None = None
     # A new version of that earlier message of yours (Edit, or Retry with
     # the same text): the chat goes back to just before it (branches.py).
     edit_of: int | None = None
@@ -604,14 +605,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # gets it, any other browser needs this link.
     logger.info("Open pos in another browser with %s", http_headers.startup_link(port=os.environ.get("POS_PORT", "8000")))
     st = await asyncio.to_thread(sandbox.status)
-    if not st.ok:
+    if st.ok:
+        logger.info("Shell sandbox: on (%s), network: %s.", st.level, st.network)
+    elif st.enabled:
         logger.warning(
-            "Shell commands are NOT sandboxed: %s. %s",
+            "The shell sandbox is on but can't run: %s. %s",
             st.reason,
-            "They are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Each one asks for approval.",
+            "Commands are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Commands run unsandboxed.",
         )
     else:
-        logger.info("Shell sandbox: %s level, network: %s.", st.level, st.network)
+        logger.info("Shell sandbox: off by default, as in Claude Code (%s).",
+                    "a chat can turn it on" if st.available else st.reason)
     # Chats' shell /tmp folders nothing has used for a week.
     await asyncio.to_thread(sandbox.prune_tmp)
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
@@ -1033,7 +1037,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         if restricted:
             if permission_mode in ("auto", "full"):
                 permission_mode = "manual"
-            chat_level = "strict"
+            # An untrusted folder's commands always run sandboxed (no host
+            # added: its settings can't open any).
+            chat_level = "on"
         project_ctx = ""
         if is_chat_mode:
             try:
@@ -2061,6 +2067,22 @@ async def put_settings(body: SettingsBody):
     return saved
 
 
+def sandbox_info() -> dict[str, Any]:
+    """The shell sandbox as GET /tools reports it."""
+    st = sandbox.status()
+    usable = st.ok or st.available
+    return {
+        "ok": usable,
+        "available": usable,
+        "level": "on" if st.enabled else "off",
+        "reason": "" if usable else st.reason,
+        # The default's older level label and what it reaches, for display.
+        "detail": st.level,
+        "network": st.network,
+        "required": config.REQUIRE_SANDBOX,
+    }
+
+
 @app.get("/tools")
 def list_tools():
     """What the agent can currently do, for the settings UI."""
@@ -2068,8 +2090,10 @@ def list_tools():
         "tools": agent_mod.active_tools(),
         "skills": agent_mod.available_skills(),
         "model": config.MODEL_NAME,
-        # Shown as a warning banner when shell commands aren't sandboxed.
-        "sandbox": {**dataclasses.asdict(sandbox.status()), "required": config.REQUIRE_SANDBOX},
+        # For the composer's on/off switch: `ok`/`available` say whether
+        # bubblewrap works here (the switch is usable), `level` is pos's
+        # default ("on" or "off"), `reason` why it can't run.
+        "sandbox": sandbox_info(),
         # Each connector's state ("running", "failed: <why>", "disabled").
         "mcp": mcp.registry.statuses(),
     }
