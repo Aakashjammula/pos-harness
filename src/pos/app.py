@@ -66,6 +66,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pos import modes
 from pos import agent as agent_mod
 from pos import bg_procs
+from pos import claude_plan
+from pos import codex_plan
 from pos import config
 from pos import branches
 from pos import db
@@ -2195,9 +2197,15 @@ def list_models():
             )
         else:
             plan = pricing.plan_for(spec)
+        # The plan providers name their models; other ids the page makes readable.
+        words = claude_plan.resolved(name) if provider == "claude_plan" else codex_plan.known(name) if provider == "chatgpt_plan" else {}
         out.append({
             "name": spec,
             "provider": provider,
+            "provider_name": prov.name if prov is not None else provider,
+            "local": bool(prov is not None and prov.local),
+            "label": words.get("label") or None,
+            "detail": words.get("detail") or None,
             "error": config.model_error(spec),
             "context_window": plan.context_window,
             "max_output": info.max_output,

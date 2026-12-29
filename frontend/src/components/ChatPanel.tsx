@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine, TurnAttachment } from "@/lib/types";
-import { Dropdown } from "./Dropdown";
+import { ModelPicker } from "./ModelPicker";
 import { PlusMenu } from "./PlusMenu";
 import { PermissionPicker } from "./PermissionPicker";
 import type { PermissionMode, SandboxSetting } from "@/lib/modes";
+import { findLabel, type ModelLabel } from "@/lib/modelNames";
 import { SandboxPicker } from "./SandboxPicker";
 import type { Approval, ImageAttachment } from "@/lib/chatStream";
 import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
@@ -35,8 +36,8 @@ interface ChatPanelProps {
   ) => void;
   /** Current thread ID (used to group uploaded files in data/uploads/<thread_id>/). */
   threadId?: string | null;
-  /** Models that can see images, for the 👁 mark and the switch offer. */
-  visionModels: string[];
+  /** Desktop mode: no folder, but its clicks go by the permission mode. */
+  desktopMode?: boolean;
   /** The selected model accepts images. */
   vision: boolean;
   onOpenSettings: () => void;
@@ -50,7 +51,7 @@ interface ChatPanelProps {
   chatCostKnown?: boolean;
   chatCompactionUsd?: number;
   model: string;
-  models: string[]; // what the backend offers; one entry means no picker
+  models: ModelLabel[]; // what the backend offers
   onModelChange: (model: string) => void;
   levels: string[];
   level: string;
@@ -190,7 +191,7 @@ export function ChatPanel({
   onSendText,
   threadId = null,
   vision,
-  visionModels,
+  desktopMode = false,
   onOpenSettings,
   replying,
   stopping,
@@ -604,9 +605,9 @@ export function ChatPanel({
   const menuItems: MenuItem[] = useMemo(() => {
     if (!menu) return [];
     if (menu.kind === "command") return [...availableCommands, ...customCommands, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
-    if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : visionModels.includes(m) ? "👁" : "" }));
+    if (menu.kind === "model") return models.map((m) => ({ key: m.id, label: m.name, icon: m === findLabel(models, model) ? "✓" : "" }));
     return fileItems;
-  }, [menu, availableCommands, customCommands, models, model, fileItems, skillCommands, visionModels]);
+  }, [menu, availableCommands, customCommands, models, model, fileItems, skillCommands]);
 
   // Files come from the server, a moment after typing pauses.
   const fileQuery = menu?.kind === "file" ? menu.query : null;
@@ -795,9 +796,10 @@ export function ChatPanel({
         // Offer the vision model chosen in Settings, else the first one there is.
         const preferred = await fetchSettings().then((s) => s.vision_model).catch(() => "");
         if (chatVersionRef.current !== sendChatVersion) return;
-        const offer = visionModels.includes(preferred) ? preferred : visionModels[0];
+        const seeing = models.filter((m) => m.vision).map((m) => m.id);
+        const offer = seeing.includes(preferred) ? preferred : seeing[0];
         if (!offer) {
-          setAttachError(`${model} can't see images, and no model that can is available. Load one in LM Studio (e.g. Gemma 4 E4B).`);
+          setAttachError(`${findLabel(models, model)?.name ?? model} can't see images, and no model that can is available. Load one in LM Studio (e.g. Gemma 4 E4B).`);
           return;
         }
         setVisionOffer(offer);
@@ -1281,7 +1283,7 @@ export function ChatPanel({
           {visionOffer && (
             <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-[12.5px] text-text-muted">
               <span>
-                <span className="text-text">{model}</span> can&apos;t see images.
+                <span className="text-text">{findLabel(models, model)?.name ?? model}</span> can&apos;t see images.
               </span>
               <button
                 type="button"
@@ -1291,7 +1293,7 @@ export function ChatPanel({
                 }}
                 className="rounded-md bg-text px-2.5 py-1 text-[12.5px] font-medium text-bg"
               >
-                Use 👁 {visionOffer} for this
+                Use {findLabel(models, visionOffer)?.name ?? visionOffer} for this
               </button>
               <button
                 type="button"
@@ -1394,52 +1396,10 @@ export function ChatPanel({
               canMentionFiles={!chatMode}
             />
             <div className="flex flex-wrap items-center justify-end gap-1">
-              {models.length > 1 ? (
-                <Dropdown
-                  value={model}
-                  options={models}
-                  labels={Object.fromEntries(visionModels.map((m) => [m, `👁 ${m}`]))}
-                  onChange={onModelChange}
-                  triggerClassName="text-text"
-                  placement="top"
-                />
-              ) : (
-                <span className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-text">{model}</span>
-              )}
-              <span
-                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-surface-sunken/70 px-1.5 py-1"
-                aria-label="Model capabilities"
-              >
-                <span
-                  title={levels.length > 0 ? "Thinking: available" : "Thinking: not available"}
-                  className={levels.length > 0 ? "text-text-muted" : "text-text-faint/35"}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 2a7 7 0 0 0-4 12.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3A7 7 0 0 0 12 2z" />
-                    <path d="M9 21h6" />
-                  </svg>
-                </span>
-                <span title="Tools: enabled" className="text-text-muted">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                  </svg>
-                </span>
-                <span
-                  title={vision ? "Vision: available" : "Vision: not available"}
-                  className={vision ? "text-text-muted" : "text-text-faint/35"}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </span>
-              </span>
-              {levels.length > 0 && (
-                <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
-              )}
+              <ModelPicker models={models} model={model} onModelChange={onModelChange} levels={levels} level={level} onLevelChange={handleLevelChange} />
+              {(!chatMode || desktopMode) && <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />}
               {!chatMode && (
                 <>
-                  <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
                   <SandboxPicker value={sandbox} available={sandboxAvailable} reason={sandboxReason} onChange={onSandboxChange} />
                 </>
               )}

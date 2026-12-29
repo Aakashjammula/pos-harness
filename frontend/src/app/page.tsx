@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { costKnown } from "@/lib/format";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
@@ -14,6 +14,7 @@ import {
   type SessionSummary,
 } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
+import { labelModels } from "@/lib/modelNames";
 import { fetchTools } from "@/lib/tools";
 import { Sidebar, type AppMode } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
@@ -190,6 +191,7 @@ export default function Home() {
   // Minimal..High; gpt-4.1: none, so no picker). A level picked under
   // another model falls back to this one's default instead of being sent.
   const selected = models.find((m) => m.name === model);
+  const modelLabels = useMemo(() => labelModels(models.filter((m) => !m.error)), [models]);
   const levels = (selected?.thinking ?? []).map(levelLabel);
   const fallbackLevel = selected?.thinking_default ?? selected?.thinking?.[0] ?? "";
   const effectiveLevel = levels.includes(level) ? level : fallbackLevel ? levelLabel(fallbackLevel) : "";
@@ -744,7 +746,7 @@ export default function Home() {
           sandboxAvailable={serverSandbox.available}
           sandboxReason={serverSandbox.reason}
           onSandboxChange={setChatSandbox}
-          visionModels={models.filter((m) => !m.error && m.vision).map((m) => m.name)}
+          desktopMode={isDesktopMode}
           vision={!!selected?.vision}
           lines={session.lines}
           lineCountLabel={session.lineCountLabel}
@@ -760,7 +762,7 @@ export default function Home() {
           chatCostKnown={chatCostKnown}
           chatCompactionUsd={chatCompactionUsd}
           model={model}
-          models={models.filter((m) => !m.error).map((m) => m.name)}
+          models={modelLabels}
           onModelChange={setModel}
           levels={levels}
           level={effectiveLevel}

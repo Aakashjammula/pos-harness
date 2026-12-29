@@ -139,6 +139,8 @@ async def _list_models() -> list[dict[str, Any]]:
             out.append({
                 "id": m["value"],
                 "resolved": m.get("resolvedModel") or m["value"],
+                "label": m.get("displayName") or "",
+                "detail": m.get("description") or "",
                 "efforts": [e for e in m.get("supportedEffortLevels") or [] if e in EFFORTS],
             })
     return out

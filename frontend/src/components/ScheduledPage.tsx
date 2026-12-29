@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ModelInfo } from "@/lib/models";
+import { labelModels } from "@/lib/modelNames";
 import {
   DAYS,
   TEMPLATES,
@@ -424,7 +425,8 @@ function ScheduleForm({
   onCancel: () => void;
   onSaved: () => void;
 }) {
-  const usable = models.filter((m) => !m.error).map((m) => m.name);
+  const labels = labelModels(models.filter((m) => !m.error));
+  const usable = labels.map((m) => m.id);
   const [name, setName] = useState(schedule?.name ?? template?.name ?? "");
   const [prompt, setPrompt] = useState(schedule?.prompt ?? template?.prompt ?? "");
   const [folder, setFolder] = useState(schedule?.folder ?? currentFolder ?? folders[0] ?? "");
@@ -513,7 +515,7 @@ function ScheduleForm({
             </div>
             <div>
               <span className={label}>Model</span>
-              <Dropdown value={model} options={usable.length ? usable : [model]} onChange={setModel} />
+              <Dropdown value={model} options={usable.length ? usable : [model]} onChange={setModel} labels={Object.fromEntries(labels.map((m) => [m.id, `${m.name} · ${m.provider}`]))} />
             </div>
           </div>
           <div>

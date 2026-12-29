@@ -11,6 +11,12 @@ export interface ModelInfo {
   /** As configured -- may carry its provider, e.g. "openai:gpt-5". */
   name: string;
   provider: string;
+  provider_name?: string;
+  /** Runs on this computer. */
+  local?: boolean;
+  /** The provider's own name for it and a line about it, where it gives them. */
+  label?: string | null;
+  detail?: string | null;
   /** Why it can't be called (its provider's key is missing), or null. */
   error: string | null;
   context_window: number | null;
