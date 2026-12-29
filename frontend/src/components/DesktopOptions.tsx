@@ -96,17 +96,6 @@ export function DesktopOptions({ settings, onUpdate }: Props) {
           onSave={(dexter_url) => set({ dexter_url })}
         />
       </Line>
-      <Line
-        label="Game player (NitroGen)"
-        hint="Optional local NVIDIA NitroGen HTTP bridge URL to see and play games on GPU. Empty turns it off."
-      >
-        <TextField
-          label="Game player (NitroGen)"
-          value={now.nitrogen_url ?? ""}
-          placeholder="http://127.0.0.1:5556"
-          onSave={(nitrogen_url) => set({ nitrogen_url })}
-        />
-      </Line>
     </>
   );
 }

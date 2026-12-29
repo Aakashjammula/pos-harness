@@ -28,7 +28,6 @@ class Options:
     mouse: str = "instant"
     speak: bool = False  # the bubble reads replies out loud
     dexter_url: str = ""  # optional local Dexter-1 WebSocket URL (ws://.../ws)
-    nitrogen_url: str = ""  # optional local NVIDIA NitroGen HTTP bridge URL (http://...)
 
     def public(self) -> dict[str, Any]:
         return {**asdict(self), "private_apps": list(self.private_apps)}
@@ -48,20 +47,6 @@ def _dexter_url(raw: Any) -> str:
         return ""
 
 
-def _nitrogen_url(raw: Any) -> str:
-    if not isinstance(raw, str):
-        return ""
-    text = raw.strip()
-    if not text or len(text) > MAX_URL:
-        return ""
-    from pos.desktop.nitrogen import NitroGenError, check_url
-
-    try:
-        return check_url(text)
-    except NitroGenError:
-        return ""
-
-
 def tidy(raw: Any) -> Options:
     """Options from JSON; anything that makes no sense there is the default."""
     raw = raw if isinstance(raw, dict) else {}
@@ -76,7 +61,6 @@ def tidy(raw: Any) -> Options:
         mouse=raw["mouse"] if raw.get("mouse") in MOUSE else "instant",
         speak=raw.get("speak") is True,
         dexter_url=_dexter_url(raw.get("dexter_url")),
-        nitrogen_url=_nitrogen_url(raw.get("nitrogen_url")),
     )
 
 
