@@ -242,6 +242,8 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
             return replace(b, enabled=False)
         desktop_stop_file().parent.mkdir(parents=True, exist_ok=True)
         session = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
+        if os.environ.get("PYTHONPATH"):
+            session["PYTHONPATH"] = os.environ["PYTHONPATH"]
         return replace(b, env={**b.env, **session, "XDG_SESSION_TYPE": os.environ.get("XDG_SESSION_TYPE", ""),
                              "POS_DESKTOP_STOP": str(desktop_stop_file()), "POS_DESKTOP_OPTIONS": str(db.DB_DIR / "settings.json")})
     if b.name == "playwright":
