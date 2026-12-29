@@ -44,6 +44,8 @@ import { DesktopBar } from "@/components/DesktopBar";
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
 
+const MODE_KEYS = { work: "pos.permissionMode", desktop: "pos.permissionMode.desktop" } as const;
+
 export default function Home() {
   const session = useChatSession();
   // A folder picked while a chat is open starts a new chat there: a chat
@@ -135,21 +137,26 @@ export default function Home() {
   // reloads -- except Bypass permissions, which is never the remembered
   // default: a reload falls back to the last other mode. Older saved names
   // (manual, auto, plan; full was never saved) are moved to the new ones.
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE);
+  // Desktop keeps its own: Manual picked for code would ask at every click there.
+  const [permissionModes, setPermissionModes] = useState({ work: DEFAULT_PERMISSION_MODE, desktop: DEFAULT_PERMISSION_MODE });
   useEffect(() => {
-    const raw = localStorage.getItem("pos.permissionMode");
-    const saved = normalizePermissionMode(raw);
-    if (saved && saved !== "bypassPermissions") {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
-      setPermissionModeState(saved);
-      if (saved !== raw) localStorage.setItem("pos.permissionMode", saved);
-    } else if (raw) {
-      localStorage.removeItem("pos.permissionMode");
+    for (const [place, key] of Object.entries(MODE_KEYS)) {
+      const raw = localStorage.getItem(key);
+      const saved = normalizePermissionMode(raw);
+      if (saved && saved !== "bypassPermissions") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
+        setPermissionModes((all) => ({ ...all, [place]: saved }));
+        if (saved !== raw) localStorage.setItem(key, saved);
+      } else if (raw) {
+        localStorage.removeItem(key);
+      }
     }
   }, []);
+  const modePlace = isDesktopMode ? "desktop" : "work";
+  const permissionMode = permissionModes[modePlace];
   const setPermissionMode = (m: PermissionMode) => {
-    setPermissionModeState(m);
-    if (m !== "bypassPermissions") localStorage.setItem("pos.permissionMode", m);
+    setPermissionModes((all) => ({ ...all, [modePlace]: m }));
+    if (m !== "bypassPermissions") localStorage.setItem(MODE_KEYS[modePlace], m);
   };
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");

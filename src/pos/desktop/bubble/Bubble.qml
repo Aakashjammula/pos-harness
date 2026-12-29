@@ -14,6 +14,10 @@ Item {
     property int seenApproval: 0
     property bool settled: false      // an approval has been on screen for a moment
     property int roomHeight: 800
+    property var steps: []            // apart from view, so a list that stays the same isn't redrawn
+    property int waited: 0            // seconds since the line last changed
+    property string waitedFor: ""
+    readonly property string busyLine: (view.line || "") + (waited > 2 ? "  " + waited + " s" : "")
     readonly property var approval: view.approval || null
     readonly property bool hearing: !!view.voice && view.voice !== "off"
 
@@ -61,6 +65,8 @@ Item {
     function show(next) {
         const first = !linked;
         view = next;
+        if (JSON.stringify(next.steps) !== JSON.stringify(steps)) steps = next.steps;
+        if (next.line !== waitedFor) { waitedFor = next.line; waited = 0; }
         if (first) { linked = true; seenOpen = next.open; placed(next.right, next.bottom); }
         if (next.open !== seenOpen) { seenOpen = next.open; open = true; }
         if (next.approval && next.approval.id !== seenApproval) {
@@ -71,6 +77,7 @@ Item {
         }
     }
     Timer { id: again; interval: root.fails ? 300 : 40; onTriggered: root.poll() }
+    Timer { interval: 1000; repeat: true; running: !!root.view.busy; onTriggered: root.waited++ }
     // So a click meant for what was there a moment ago can't approve anything.
     Timer { id: settle; interval: 600; onTriggered: root.settled = true }
 
@@ -166,7 +173,7 @@ Item {
             width: Math.min(implicitWidth, root.view.busy ? 220 : 260)
             elide: Text.ElideRight
             wrapMode: Text.NoWrap
-            text: root.view.busy ? root.view.line : root.hearing ? "Listening…" : "Ask pos"
+            text: root.view.busy ? root.busyLine : root.hearing ? "Listening…" : "Ask pos"
         }
         Press {
             anchors.verticalCenter: parent.verticalCenter
@@ -194,7 +201,7 @@ Item {
                 elide: Text.ElideRight
                 wrapMode: Text.NoWrap
                 color: root.look.muted
-                text: root.approval ? "Waiting for you" : root.view.busy ? root.view.line : root.view.asked || "pos"
+                text: root.approval ? "Waiting for you" : root.view.busy ? root.busyLine : root.view.asked || "pos"
                 Accessible.role: Accessible.StaticText
                 Accessible.name: text
             }
@@ -213,6 +220,49 @@ Item {
                 Press { objectName: "small"; look: root.look; icon: "small"; hint: "Make small"; onPressed: root.shrink() }
                 Press { objectName: "close"; look: root.look; icon: "close"; hint: "Close the bubble"; onPressed: root.act({ do: "quit" }) }
             }
+        }
+
+        // What pos did for this message, the newest at the bottom.
+        Flickable {
+            objectName: "steps"
+            visible: root.steps.length > 0
+            width: parent.width
+            height: Math.min(root.approval ? 60 : 130, list.implicitHeight)
+            contentHeight: list.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            onContentHeightChanged: contentY = Math.max(0, contentHeight - height)
+            onHeightChanged: contentY = Math.max(0, contentHeight - height)
+            Column {
+                id: list
+                width: parent.width
+                spacing: 4
+                Repeater {
+                    model: root.steps
+                    Row {
+                        required property var modelData
+                        spacing: 6
+                        Words {
+                            width: 12; font.pixelSize: 12
+                            color: modelData.state === "bad" ? root.look.danger : modelData.state === "" ? root.look.muted : root.look.accent
+                            text: ({ run: "›", ok: "✓", bad: "✕" })[modelData.state] || "–"
+                        }
+                        Words {
+                            width: list.width - 18; font.pixelSize: 12
+                            color: modelData.state === "run" ? root.look.text : root.look.muted
+                            text: modelData.text + (modelData.note ? "\n" + modelData.note : "")
+                        }
+                    }
+                }
+            }
+        }
+        Words {
+            objectName: "thought"
+            visible: !!root.view.busy && !!text
+            width: parent.width
+            font { pixelSize: 12; italic: true }
+            color: root.look.muted
+            text: root.view.thought || ""
         }
 
         Flickable {

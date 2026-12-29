@@ -13,6 +13,7 @@ so Auto mode suits an English desktop; Manual asks for everything anyway.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 from pos.desktop.wording import tidy
 
@@ -104,6 +105,14 @@ def needs_yes(tool: str, args: dict) -> bool:
         return True
     typed = [str(args.get("text") or ""), *_TYPED.findall(tidy(str(args.get("steps") or "")))]
     return bool(_FLOOR.search(str(args.get("element") or "")) or any(_SECRET.search(t.strip().strip('"')) for t in typed))
+
+
+def allowed_from_the_start(mode: str, desktop_mode: bool, env: Mapping[str, str]) -> set[str]:
+    """Picking Desktop mode is the yes for ordinary clicks and keys by sight. What
+    is_risky names still asks. Only on KDE: elsewhere pos can't tell which button
+    is under a place, so it can't refuse a click on Pay (hands.py `_costly`)."""
+    kde = "kde" in env.get("XDG_CURRENT_DESKTOP", "").lower()
+    return {PREFIX + "desktop_do"} if desktop_mode and mode == "auto" and kde else set()
 
 
 def is_risky(tool: str, args: dict) -> bool:

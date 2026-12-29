@@ -34,6 +34,7 @@ class Bubble:
         top.append(self.line)
         top.append(self.stop)
         top.append(self.button("New chat", lambda: self.act({"do": "new"})))
+        self.steps = self.label()
         self.reply = self.label(selectable=True)
         self.scroll = Gtk.ScrolledWindow(child=self.reply, max_content_height=200, propagate_natural_height=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.asks = self.label()
@@ -51,7 +52,7 @@ class Bubble:
         self.go = self.button("Send", self.send, "suggested-action")
         for part in (self.field, self.mic, self.go):
             self.row.append(part)
-        for part in (top, self.scroll, self.asks_scroll, self.answers, self.note, self.row):
+        for part in (top, self.steps, self.scroll, self.asks_scroll, self.answers, self.note, self.row):
             box.append(part)
         self.window.set_child(box)
         keys = Gtk.EventControllerKey()
@@ -134,6 +135,10 @@ class Bubble:
         self.line.set_text("Waiting for you" if approval else state["line"] if busy else state["asked"] or "pos")
         self.stop.set_visible(busy)
         self.stop.set_sensitive(not state["stopping"])
+        marks = {"run": "›", "ok": "✓", "bad": "✕"}
+        done = [f"{marks.get(s['state'], '–')} {s['text']}" + (f"\n   {s['note']}" if s["note"] else "") for s in state["steps"][-5:]]
+        self.steps.set_text("\n".join([*done, *([state["thought"]] if busy and state["thought"] else [])]))
+        self.steps.set_visible(bool(self.steps.get_text()))
         self.reply.set_text(state["reply"])
         self.scroll.set_visible(bool(state["reply"]) and not approval)
         self.asks.set_text("\n\n".join(["Allow this?", *(f"{i['title']}\n{i['detail']}" for i in approval["items"])]) if approval else "")

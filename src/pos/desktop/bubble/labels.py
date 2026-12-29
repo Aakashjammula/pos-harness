@@ -24,6 +24,12 @@ def one_line(value: Any, limit: int = 60) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def tail(text: str, limit: int) -> str:
+    """The end of a text, on one line."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else "…" + text[-limit:].partition(" ")[2]
+
+
 def _short_name(tool: str) -> str:
     name = tool.rsplit("__", 1)[-1]
     return name.removeprefix("desktop_") if tool.startswith(DESKTOP) else name
@@ -55,6 +61,26 @@ def live(tool: str, args: dict[str, Any]) -> str:
     if name == "type":
         return f"{verb}{f' into {what}' if what else ''}{where}"
     return f"{verb}{f' {what}' if what else ''}{where}"
+
+
+def _plain_step(step: str) -> str:
+    """One line of desktop_do for a person: places on the screen mean nothing to them."""
+    words = step.split()
+    verb = words[0].lower() if words else ""
+    if verb in ("click", "move") and all(w.replace(".", "").isdigit() for w in words[1:]):
+        return "click" if verb == "click" else "move the mouse"
+    if verb == "wait" and len(words) == 2 and words[1].isdigit():
+        return f"wait {int(words[1]) / 1000:g} s"
+    return one_line(step, 60)
+
+
+def step(tool: str, args: dict[str, Any]) -> str:
+    """A line for the bubble's list of what was done: every step of a desktop_do, not only the first."""
+    if tool != f"{DESKTOP}desktop_do":
+        return live(tool, args)
+    steps = [_plain_step(s) for s in str(args.get("steps") or "").splitlines() if s.strip()]
+    app = one_line(args.get("app"), 30)
+    return one_line(f"In {app or 'an app'}: {', '.join(steps)}", 240) if steps else live(tool, args)
 
 
 _ASKS = {"Pressing": "Press", "Typing": "Type", "Dragging": "Drag", "Scrolling": "Scroll", "Opening": "Open", "Running": "Run",

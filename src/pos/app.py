@@ -106,6 +106,7 @@ from pos import features, snapshots
 from pos import titles
 from pos import trace as trace_mod
 from pos import usage
+from pos.desktop import guard as desktop_guard
 
 
 # Enough of a tool's output to recognise it mid-stream; the full result is
@@ -1073,6 +1074,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 project_ctx = ""
         # "Always allow in this chat", saved so it survives a restart.
         always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
+        always_allowed |= desktop_guard.allowed_from_the_start(permission_mode, body.desktop_mode and unattended is None, os.environ)
         # Before the agent: its shell commands watch this too, so Stop
         # kills one that is running instead of waiting for it.
         stop = threading.Event()

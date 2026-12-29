@@ -339,6 +339,17 @@ def test_auto_asks_for_the_mouse_and_keyboard_once():
     assert ask(DO, **game) and not ask(DO, allowed=[DO], **game)
 
 
+def test_desktop_mode_in_auto_on_kde_needs_no_first_yes():
+    start = guard.allowed_from_the_start
+    kde = {"XDG_CURRENT_DESKTOP": "KDE"}
+    allowed = start("auto", True, kde)
+    assert not ask(DO, allowed=allowed, app="firefox", steps="click 5 5\npress Up")
+    assert ask(DO, allowed=allowed, app="firefox", steps="press ctrl+w") and ask(DO, allowed=allowed, app="konsole", steps="press a")
+    assert ask("mcp__desktop__desktop_click", allowed=allowed, app="shop", element="Pay now")
+    for args in (("default", True, kde), ("auto", False, kde), ("auto", True, {"XDG_CURRENT_DESKTOP": "GNOME"}), ("auto", True, {})):
+        assert start(*args) == set()
+
+
 @pytest.mark.parametrize("args", [
     {"app": "chromium", "steps": "press alt+F4"}, {"app": "chromium", "steps": "press a\npress ctrl+shift+w"},
     {"app": "chromium", "steps": "press Delete"}, {"app": "konsole", "steps": "type ls"},

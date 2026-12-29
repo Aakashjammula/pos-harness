@@ -27,6 +27,8 @@ COOKIE = "pos_token"  # http_headers.COOKIE; importing it would load FastAPI
 _AGAIN_SECONDS = 20.0  # how long "again" means the last quick command
 _NUMBERS_SECONDS = 30.0  # how long they stay on the screen
 _LOST = "Lost the connection to pos."
+_MAX_STEPS = 30  # of one task, shown in the list
+_MAX_THOUGHT = 220  # the end of what the model is thinking
 
 
 class PosError(Exception):
@@ -130,6 +132,7 @@ class Talk:
         self.kept = Kept(store.parent / "desktop" if store else None)
         self._approvals = 0
         self._raw = ""  # the reply so far, Markdown and all
+        self._thought = ""
         self.closed = False
         self._state: dict[str, Any] = {
             "v": 1,
@@ -138,6 +141,8 @@ class Talk:
             "line": "",
             "asked": "",
             "reply": "",
+            "steps": [],  # what was done for this message: {id, text, state: run, ok, bad or "", note}
+            "thought": "",
             "error": "",
             "notice": notice,
             "approval": None,
@@ -210,7 +215,7 @@ class Talk:
         with self._changed:
             if self._state["busy"] or self._state["approval"]:
                 return False
-            run = self._begin(asked=labels.one_line(text, 200))
+            run = self._begin(asked=labels.one_line(text, 200), steps=[])
         try:
             if (said := self._help() if quick.is_help(text) else self.kept.answer(text)) is not None:
                 self.update(busy=False, line="", notice=said)
@@ -320,7 +325,7 @@ class Talk:
             self._run += 1  # whatever the old chat still says is not shown
             self._thread = None
         self._save(thread_id=None)
-        self.update(busy=False, stopping=False, line="", asked="", reply="", error="", notice="", approval=None)
+        self.update(busy=False, stopping=False, line="", asked="", reply="", steps=[], thought="", error="", notice="", approval=None)
 
     def move(self, right: int, bottom: int) -> None:
         self._save(right=right, bottom=bottom)
@@ -351,8 +356,8 @@ class Talk:
     def _begin(self, **changes: Any) -> int:
         self._run += 1
         self._asked_stop = False
-        self._raw = ""
-        self.update(busy=True, stopping=False, line="Thinking…", reply="", error="", notice="", approval=None, **changes)
+        self._raw = self._thought = ""
+        self.update(busy=True, stopping=False, line="Thinking…", reply="", thought="", error="", notice="", approval=None, **changes)
         return self._run
 
     def _start(self, run: int, body: dict) -> None:
@@ -389,7 +394,8 @@ class Talk:
                 with self._changed:
                     text, self._next = self._next, ""
                     waiting = self._state["approval"]
-                self.update(busy=False, stopping=False, line="")
+                steps = self._state["steps"] if waiting else [{**s, "state": ""} if s["state"] == "run" else s for s in self._state["steps"]]
+                self.update(busy=False, stopping=False, line="", steps=steps, thought="")
                 if text and waiting:
                     self.update(notice=f"Not sent: {labels.one_line(text, 80)}. Answer this first, then say it again.")
                 elif text:
@@ -425,12 +431,20 @@ class Talk:
         if name == "token":
             self._raw += str(data.get("text") or "")
             self._line("Writing…", reply=labels.plain(self._raw))
-        elif name in ("reasoning", "activity_result"):
-            self._line("Thinking…")
+        elif name == "reasoning":
+            self._thought = (self._thought + str(data.get("text") or ""))[-2000:]
+            self._line("Thinking…", thought=labels.tail(self._thought, _MAX_THOUGHT))
+        elif name == "activity_result":
+            self._line("Thinking…", steps=self._ended(str(data.get("id") or ""), str(data.get("result") or "")))
         elif name == "activity_progress":
             self._line(labels.live(str(data.get("tool") or ""), {}))
         elif name == "activity":
-            self._line(labels.live(str(data.get("tool") or ""), data.get("args") or {}))
+            tool, args = str(data.get("tool") or ""), data.get("args") or {}
+            new = {"id": str(data.get("id") or ""), "text": labels.step(tool, args), "state": "run", "note": ""}
+            # One that waited for a yes is announced again when it runs.
+            before = [s for s in self._state["steps"] if not new["id"] or s["id"] != new["id"]]
+            self._thought = ""
+            self._line(labels.live(tool, args), steps=[*before, new][-_MAX_STEPS:], thought="")
         elif name == "error":
             self.update(error=str(data.get("message") or "Something went wrong."))
             return True
@@ -438,6 +452,12 @@ class Talk:
             self._done(data)
             return True
         return False
+
+    def _ended(self, call: str, result: str) -> list[dict[str, str]]:
+        """The list with one step ticked off, or marked as failed with the reason."""
+        bad = result.lower().startswith(("error", "user rejected"))
+        done = {"state": "bad" if bad else "ok", "note": labels.one_line(result, 160) if bad else ""}
+        return [{**s, **done} if s["id"] == call else s for s in self._state["steps"]]
 
     def _line(self, line: str, **changes: Any) -> None:
         if self._asked_stop:

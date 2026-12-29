@@ -181,6 +181,41 @@ def test_live_line_then_stop(talk, pos_mock):
     assert pos_mock.bodies("/chat/stop") == [{"thread_id": "t1"}]
 
 
+def test_the_window_gets_every_step_and_what_the_model_thinks(talk, pos_mock):
+    do, go = "mcp__desktop__desktop_do", threading.Event()
+
+    def reply(send, _body):
+        send("session", {"id": "t1"})
+        send("activity", {"id": "1", "tool": "mcp__desktop__desktop_screen", "args": {}})
+        send("activity_result", {"id": "1", "result": "In front: Game"})
+        send("activity", {"id": "2", "tool": do, "args": {"app": "Game", "steps": "click 5 5\nwait 1500\npress Up"}})
+        send("activity_result", {"id": "2", "result": "Error: There is no window there."})
+        send("reasoning", {"text": "The game is "})
+        send("reasoning", {"text": "paused."})
+        assert go.wait(5)
+        send("activity", {"id": "3", "tool": do, "args": {"app": "Game", "steps": "press a"}})
+        send("done", {"text": "", "finish_reason": "approval", "approval": {**PAY, "items": [PAY]}})
+
+    def resumed(send, _body):
+        send("activity", {"id": "3", "tool": do, "args": {"app": "Game", "steps": "press a"}})
+        send("activity_result", {"id": "3", "result": "Did 1 step."})
+        send("done", {"text": "ok"})
+
+    pos_mock.replies = [reply, resumed, [("done", {"text": "x"})]]
+    talk.send("play the game")
+    state = _until(lambda: (s := talk.state())["thought"] == "The game is paused." and s)
+    assert [(s["state"], s["text"]) for s in state["steps"]] == [("ok", "Looking at the screen"), ("bad", "In Game: click, wait 1.5 s, press Up")]
+    assert "no window" in state["steps"][1]["note"]
+    go.set()
+    asked = _until(lambda: talk.state()["approval"])
+    _idle(talk)
+    assert talk.answer(asked["id"], "approve")  # the list goes on, and a step isn't listed twice
+    state = _idle(talk)
+    assert [s["state"] for s in state["steps"]] == ["ok", "bad", "ok"] and state["thought"] == ""
+    talk.send("what is next?")
+    assert _idle(talk)["steps"] == []
+
+
 def _until_stopped(pos_mock):
     def reply(send, _body):
         send("session", {"id": "t1"})

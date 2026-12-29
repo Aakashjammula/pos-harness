@@ -322,7 +322,10 @@ Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work ou
   on a key yourself.
 - **What it asks** — Manual asks before each action. Auto asks before risky ones, such as delete, send or install,
   before it presses Enter in a chat or mail app (it goes by the app's name and window title),
-  and before it first uses the mouse and keyboard in a chat (**Always allow** or **Allow in this chat** settles that).
+  and, outside Desktop mode, before it first uses the mouse and keyboard in a chat (**Always allow** settles that).
+  In Desktop mode on KDE it doesn't ask for that: picking the mode is your yes. On other desktops it asks once per chat,
+  because pos can't tell there which button is under the mouse. Desktop mode starts in Auto and keeps its own setting,
+  apart from Chat and Code.
   Payments, credentials and terminals ask in every mode, Full included.
 - **A locked screen** — pos stops when the screen locks, and does nothing until you unlock it.
 - **What it never touches** — password managers, permission dialogs, and pos itself. It doesn't type into password fields
@@ -350,7 +353,8 @@ desktop control is off, it offers to switch it on.
 **Open bubble** there, or `uv run pos bubble` in a terminal, opens a small window that floats over your other apps. pos
 must be running. Close it with its ×, or `uv run pos bubble --stop`; it also closes when pos stops.
 
-- **Use it** — click the pill to open it, type, and press Enter. It shows what pos is doing, with a **Stop** button. Esc
+- **Use it** — click the pill to open it, type, and press Enter. It lists each step pos takes, what the
+  model is thinking, and how long it has been waiting, with a **Stop** button. Esc
   stops too, once you have clicked the text field. **+** starts a new chat. Drag it anywhere; it remembers its place.
 - **Instant commands** — "scroll down", "new tab", "go back", "zoom in", "open Firefox" and the like run at once, without a
   model or tokens, in the app in front. Also the volume, "pause the music", "copy", "save" and "switch window". "Again"
