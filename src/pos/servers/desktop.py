@@ -275,6 +275,14 @@ def desktop_server(session: Session) -> FastMCP:
         return await act(work)
 
     @server.tool()
+    async def desktop_step(app: str, step: str) -> str:
+        """Internal: execute a single step mid-stream. pos doesn't offer it to models."""
+        def work(_d: Desktop) -> str:
+            session.marks.clear()
+            return session.hands().step(app, step)
+        return await act(work)
+
+    @server.tool()
     async def desktop_quick(action: str, count: int = 0, app: str = "") -> str:
         """For pos's bubble only: a command from quick.py. pos doesn't offer it to models."""
         def work(d: Desktop) -> str:

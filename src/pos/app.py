@@ -39,6 +39,7 @@ import base64
 import concurrent.futures
 import dataclasses
 import importlib
+import inspect
 import json
 import logging
 import mimetypes
@@ -109,6 +110,7 @@ from pos import titles
 from pos import trace as trace_mod
 from pos import usage
 from pos.desktop import guard as desktop_guard
+from pos.desktop.stream_exec import StreamExecutor
 
 
 # Enough of a tool's output to recognise it mid-stream; the full result is
@@ -305,6 +307,7 @@ def _stream_turn(
     stop: threading.Event,
     seen_results: set[str],
     out: dict[str, Any],
+    stream_exec: StreamExecutor | None = None,
 ) -> Iterator[str]:
     """Turns one run's stream into server-sent events, until done or stopped.
 
@@ -390,7 +393,17 @@ def _stream_turn(
                 # Time to the first token of any kind -- thinking and tool
                 # calls too, not just answer text (which may never come).
                 out.setdefault("first_token_at", last_piece)
-            if (progress := _tool_progress(event, drafts)) is not None:
+            progress = _tool_progress(event, drafts)
+            if stream_exec is not None and event.get("event") == "content-block-delta":
+                delta = event.get("delta") or {}
+                fields = delta.get("fields") if delta.get("type") == "block-delta" else None
+                if isinstance(fields, dict) and fields.get("type") == "tool_call_chunk":
+                    cid = fields.get("id")
+                    if cid and cid in drafts:
+                        draft = drafts[cid]
+                        if draft.get("tool"):
+                            stream_exec.feed(cid, draft["tool"], draft["args"])
+            if progress is not None:
                 yield _sse("activity_progress", progress)
                 continue
             kind, piece = _delta_of(event)
@@ -858,6 +871,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
     await lock.acquire()
     locked = True
     conn = None
+    stream_exec: StreamExecutor | None = None
     try:
         conn = db.connect()
         # One run per thread at a time. A reply still finishing (its
@@ -1080,6 +1094,13 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         # Before the agent: its shell commands watch this too, so Stop
         # kills one that is running instead of waiting for it.
         stop = threading.Event()
+        if body.desktop_mode and unattended is None and (desktop_guard.PREFIX + "desktop_do") in always_allowed:
+            stream_exec = StreamExecutor(
+                lambda app_name, line: mcp.registry.call_internal(
+                    "desktop", "desktop_step", {"app": app_name, "step": line}
+                ),
+                stop=stop,
+            )
         voice_extra = project_ctx
         if body.voice:
             voice_extra = f"{project_ctx}\n\n{prompt.VOICE_PROMPT}" if project_ctx else prompt.VOICE_PROMPT
@@ -1090,6 +1111,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             send_effort = models_mod.lowest_effort(provider_name, model_info)
         else:
             send_effort = None
+        build_kwargs: dict[str, Any] = {}
+        if stream_exec is not None:
+            params = inspect.signature(agent_mod.build_agent).parameters
+            if "stream_exec" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                build_kwargs["stream_exec"] = stream_exec
         try:
             # Off the event loop, like every other slow step here: a
             # blocked loop can't even read a /chat/stop request.
@@ -1123,6 +1149,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.
                 reasoning_effort=send_effort,
+                **build_kwargs,
             )
         except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
             yield _sse("error", {"message": errors.explain(e, model_spec)})
@@ -1254,7 +1281,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
 
         def produce() -> None:
             try:
-                for chunk in _stream_turn(stream, stop, seen_results, out):
+                for chunk in _stream_turn(stream, stop, seen_results, out, stream_exec=stream_exec):
                     loop.call_soon_threadsafe(queue.put_nowait, chunk)
             except Exception as e:  # noqa: BLE001 -- reported as an error event
                 if _caused_by_stop(e):
@@ -1266,6 +1293,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 # it closes the graph, cancelling the in-flight model call.
                 if out.get("stopped"):
                     stream.abort()
+                if stream_exec is not None:
+                    stream_exec.close()
                 loop.call_soon_threadsafe(queue.put_nowait, None)
 
         async def finish() -> dict:
@@ -1456,6 +1485,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             if title or merged:
                 yield _sse("title", {"title": title, "usage": merged})
     finally:
+        if stream_exec is not None:
+            stream_exec.close()
         if conn is not None:
             # A message refused before its reply ran is a turn too; the
             # reply's own save refreshed already, and refreshing is

@@ -692,7 +692,35 @@ class Hands:
         finally:
             self._release(screen)
 
+    def step(self, app: str, line: str) -> str:
+        """Executes a single non-watch/non-aim step immediately (used by mid-stream execution)."""
+        todo = parse(line)
+        if len(todo) != 1 or todo[0].verb in ("watch", "aim"):
+            raise DesktopError("desktop_step runs a single action step only (not watch or aim).")
+        screen = self._open()
+        self.check()
+        front, _ = self._windows()
+        if not self._belongs(front, app):
+            front, _ = self._windows(activate=app)
+            self._sleep(0.2)
+            if self._kwin is None and not self._belongs(front, app):
+                raise DesktopError(f"{app} isn't in front. Ask the user to click it, then try again.")
+        self._cursor = getattr(self._kwin, "cursor", None)
+        self._hand_off = time.monotonic() + HAND_OFF
+        try:
+            self._one(screen, app, todo[0])
+        finally:
+            self._release(screen)
+        return "Done."
+
     def do(self, app: str, steps: str) -> tuple[bytes | None, str]:
+        if steps.strip() == "__settle_only__":
+            screen = self._open()
+            self.check()
+            self.film = None
+            self._settle(screen)
+            picture, where = self.look()
+            return picture, f"Did steps. {where}"
         todo = parse(steps)
         screen = self._open()
         self.check()
