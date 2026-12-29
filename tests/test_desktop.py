@@ -510,3 +510,12 @@ def test_copies_with_different_titles_are_all_listed():
     d = _copies("a.txt", "b.txt", front=1)
     out = d.snapshot("KCalc")
     assert _shown_pids(d) == {1, 2} and "more window" not in out
+
+
+def test_a_wrong_app_name_is_answered_with_the_open_ones():
+    # Small models went on guessing: chrome, browser, desktop.
+    d = Desktop(FakeBus((App(":1", "Chromium", 1, "chromium"), [node("frame", "Secret title")]), (App(":2", "Tray", 2, "tray"), [])),
+                sleep=lambda _s: None)
+    with pytest.raises(DesktopError, match=r"Open: Chromium\.") as e:
+        d.snapshot("chrome")
+    assert "Secret" not in str(e.value) and "Tray" not in str(e.value)

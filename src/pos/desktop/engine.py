@@ -138,8 +138,9 @@ class Desktop:
                 raise DesktopError(f"{name} is off limits: a password manager, a permission dialog, or an app the user keeps private.")
             if self.options.only_app:
                 raise DesktopError(f"The user shares only {self.options.only_app} with pos, and nothing else by that name is open.")
-            raise DesktopError(f"No app called {name!r} is open and readable. See desktop_windows. A browser that was open before pos "
-                               "must be opened again to be readable; until then use it by sight.")
+            names = list(dict.fromkeys(self._id(a) for a in apps if self.bus.windows(a)))[:12]
+            raise DesktopError(f"No app called {name!r} is open and readable. {f'Open: {", ".join(names)}.' if names else 'None is.'} "
+                               "A browser that was open before pos must be opened again to be readable; until then use it by sight.")
         return found
 
     # -- pos itself -----------------------------------------------------------
