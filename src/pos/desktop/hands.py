@@ -73,6 +73,7 @@ if 300 300 700 400 has white: stop
 - Danger must be seen early: watch areas it comes through well before it reaches the player.
 - watch SECONDS saved, with no rules after it, uses the ones pos saved from an earlier game here.
 - For fast 3D games where colour boxes aren't enough, write `watch SECONDS [rest MS] reflex` followed by a pure Python `def decide(frame, state):` function returning a single step (`press ...`, `hold ...`, `swipe ...`, `click ...`, `stop`, or `None`). `frame` has `.size`, `.rgb(x, y)`, `.box_mean(x1, y1, x2, y2)`, `.box_luma(...)`, `.box_edges(...)`, `.box_diff(prev, ...)`, and `.has_colour(x1, y1, x2, y2, name)`.
+- If a local NitroGen game server is configured, write `play SECONDS [rest MS]` (or `watch SECONDS [rest MS] nitrogen`) to let NitroGen see and play the game directly.
 - You get pictures of the last moments. After a loss move the areas or add rules, then start again.
 Colours: red orange yellow green cyan blue purple pink white grey black brown."""
 
@@ -92,6 +93,7 @@ _SIDES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 SAMPLES, SHARE = 20, 0.05  # an area is read at 20 by 20 places, and has a colour that a twentieth of them show
 MAX_WATCH = 600  # seconds, all of one call's watches together
 REST = 0.20  # a rule that fired waits this long: what it saw is still there
+NITROGEN_REST = 0.15  # default cooldown between NitroGen predictions
 GLANCE = 0.25  # how often a watch checks the app is still in front
 FILM, FILM_GAP = 9, 0.12  # small pictures of a watch's last moments, and the seconds between them
 FROZEN = 3.0  # nothing moves in the game's window for this long: the game is over
@@ -155,6 +157,7 @@ class Step:
     saved: bool = False  # a watch with the rules kept from an earlier game
     rest: float = REST  # cooldown seconds after a rule or reflex fires
     reflex: Any = None  # compiled decide(frame, state) callable for reflex mode
+    nitrogen: bool = False  # local NVIDIA NitroGen game-playing mode
 
 
 def keysym(char: str) -> int:
@@ -215,10 +218,10 @@ def _rule(line: str) -> Rule:
     return Rule(tuple(found), steps)
 
 
-def _parse_watch_options(words: list[str]) -> tuple[bool, bool, float]:
-    """Parse optional watch modifiers: `saved`, `reflex`, `rest MS`."""
-    saved = is_reflex = False
-    rest_s = REST
+def _parse_watch_options(words: list[str]) -> tuple[bool, bool, bool, float]:
+    """Parse optional watch modifiers: `saved`, `reflex`, `nitrogen`, `rest MS`."""
+    saved = is_reflex = is_nitrogen = False
+    rest_s: float | None = None
     idx = 1
     while idx < len(words):
         tok = words[idx].lower()
@@ -228,6 +231,9 @@ def _parse_watch_options(words: list[str]) -> tuple[bool, bool, float]:
         elif tok == "reflex":
             is_reflex = True
             idx += 1
+        elif tok == "nitrogen":
+            is_nitrogen = True
+            idx += 1
         elif tok == "rest":
             if idx + 1 >= len(words):
                 raise ValueError
@@ -235,7 +241,9 @@ def _parse_watch_options(words: list[str]) -> tuple[bool, bool, float]:
             idx += 2
         else:
             raise ValueError
-    return saved, is_reflex, rest_s
+    if is_nitrogen and (is_reflex or saved):
+        raise ValueError
+    return saved, is_reflex, is_nitrogen, (NITROGEN_REST if is_nitrogen else REST) if rest_s is None else rest_s
 
 
 def parse(steps: str) -> list[Step]:
@@ -265,7 +273,7 @@ def parse(steps: str) -> list[Step]:
             continue
         verb, _, rest = line.partition(" ")
         verb, rest = verb.lower(), rest.strip()
-        if verb == "if" and out and out[-1].verb == "watch" and out[-1].reflex is None:
+        if verb == "if" and out and out[-1].verb == "watch" and out[-1].reflex is None and not out[-1].nitrogen:
             try:
                 out[-1] = replace(out[-1], rules=(*out[-1].rules, _rule(line)), text=f"{out[-1].text}{line}\n")
             except ValueError:
@@ -310,22 +318,33 @@ def parse(steps: str) -> list[Step]:
                 if not rest:
                     raise DesktopError("aim needs an instruction.")
                 out.append(Step(verb, text=rest))
+            elif verb == "play":
+                secs = int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0]))))
+                rest_s = NITROGEN_REST
+                idx = 1
+                while idx < len(words):
+                    if words[idx].lower() == "rest" and idx + 1 < len(words):
+                        rest_s = min(5000, max(0, int(float(words[idx + 1])))) / 1000.0
+                        idx += 2
+                    else:
+                        raise ValueError
+                out.append(Step("watch", (secs,), rest=rest_s, nitrogen=True))
             elif verb == "watch":
                 secs = int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0]))))
-                saved, is_reflex, rest_s = _parse_watch_options(words)
+                saved, is_reflex, is_nitrogen, rest_s = _parse_watch_options(words)
                 if is_reflex:
                     code = "\n".join(raw_lines[i + 1:]).strip("\n")
                     fn = compile_reflex(code)
                     out.append(Step(verb, (secs,), text=code + "\n", rest=rest_s, reflex=fn))
                     break
-                out.append(Step(verb, (secs,), saved=saved, rest=rest_s))
+                out.append(Step(verb, (secs,), saved=saved, rest=rest_s, nitrogen=is_nitrogen))
             else:
-                raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, swipe, press, hold, type, scroll, wait, aim or watch.")
+                raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, swipe, press, hold, type, scroll, wait, aim, play or watch.")
         except (ValueError, KeyError, IndexError):
             raise DesktopError(f"Can't read the step {clean(line, 80)!r}. Nothing was done.") from None
     if not out:
         raise DesktopError("No steps given.")
-    if any(s.verb == "watch" and not s.rules and not s.saved and s.reflex is None for s in out):
+    if any(s.verb == "watch" and not s.rules and not s.saved and s.reflex is None and not s.nitrogen for s in out):
         raise DesktopError("watch needs rules on the lines after it, like: if 500 700 is red: press Up. Nothing was done.")
     if len(out) > MAX_STEPS:
         raise DesktopError(f"Too many steps: at most {MAX_STEPS} at once. Nothing was done.")
@@ -451,6 +470,8 @@ class Hands:
             where += " A private window is blacked out."
         if self.options.dexter_url and not part:
             where += " Dexter pointer is on: in desktop_do you can write 'aim <what to click or drag>' for fast visual control."
+        if self.options.nitrogen_url and not part:
+            where += " NitroGen game player is on: in desktop_do you can write 'play 60' to let NitroGen see and play the game directly."
         return out.getvalue(), where
 
     def _hide(self, picture: Any, stack: list[tuple[str, str, tuple[float, ...], bool]]) -> bool:
@@ -873,9 +894,9 @@ class Hands:
         )
 
     def _watch(self, screen: Any, app: str, step: Step) -> float:
-        """Acts on the rules or reflex until the time is up; returns how long that took."""
+        """Acts on the rules, reflex, or NitroGen until the time is up; returns how long that took."""
         started = time.monotonic()
-        slots = 1 if step.reflex is not None else len(step.rules)
+        slots = 1 if (step.reflex is not None or step.nitrogen) else len(step.rules)
         self._fired = [0] * slots
         rested = [0.0] * slots
         film: deque[Any] = deque(maxlen=FILM)
@@ -887,7 +908,7 @@ class Hands:
             self._watching = False
             if film:
                 self.film = _strip(list(film))
-            if game and any(self._fired):
+            if game and any(self._fired) and not step.nitrogen:
                 self.games.keep(game.app, game.title, step.text, self._lasted)
         return time.monotonic() - started
 
@@ -897,65 +918,111 @@ class Hands:
         view = game = None
         reflex_state: dict[str, Any] = {}
         slow_frames = 0
-        while (now := time.monotonic()) < started + step.numbers[0]:
-            self.check()
-            if now - glanced >= GLANCE:
-                game = self._receiver(app, None)  # else it would go on watching whatever came in front
-                self._users_mouse(app)
-                glanced = now
-            if not screen.screen.wait_news(seen, 0.1):
-                if now - news > FROZEN:
-                    break
-                continue
-            seen = screen.screen.count
-            picture = screen.screen.latest()
-            if now - filmed >= FILM_GAP:
-                # News may be a clock in the panel, or the bubble saying what pos does.
-                old, view = view, self._game_view(picture, game)
-                if old is None or any(abs(a - b) > 8 for a, b in zip(old, view, strict=False)) or len(old) != len(view):
-                    news = now
-                    self._lasted = now - started
-                elif now - news > FROZEN:
-                    break
-                shot = picture.copy()
-                self._hide(shot, getattr(self._kwin, "stack", []))
-                film.append(shot)
-                filmed = now
-            if step.reflex is not None:
-                if now < rested[0]:
+        nitrogen_client = None
+        pick_nitrogen_keys = None
+        if step.nitrogen:
+            if not self.options.nitrogen_url:
+                raise DesktopError("No NitroGen game server is configured. Set its URL in Settings → Plugins → desktop.")
+            self._can_hide()
+            from pos.desktop.nitrogen import NitroGenClient, pick_keys as pick_nitrogen_keys
+
+            nitrogen_client = NitroGenClient(self.options.nitrogen_url)
+            nitrogen_client.reset()
+        try:
+            while (now := time.monotonic()) < started + step.numbers[0]:
+                self.check()
+                if now - glanced >= GLANCE:
+                    game = self._receiver(app, None)  # else it would go on watching whatever came in front
+                    self._users_mouse(app)
+                    glanced = now
+                if not screen.screen.wait_news(seen, 0.1):
+                    if now - news > FROZEN:
+                        break
                     continue
-                frame = Frame(picture, _COLOUR_LUT)
-                t0 = time.monotonic()
-                try:
-                    raw_action = step.reflex(frame, reflex_state)
-                except Exception as e:  # noqa: BLE001
-                    raise DesktopError(f"Reflex error ({type(e).__name__}: {e}).") from None
-                if time.monotonic() - t0 > FRAME_BUDGET:
-                    slow_frames += 1
-                    if slow_frames >= MAX_SLOW_FRAMES:
-                        raise DesktopError("Reflex decide() exceeded the 50ms per-frame time budget.")
-                else:
-                    slow_frames = 0
-                action = validate_action(raw_action)
-                if action is None:
+                seen = screen.screen.count
+                picture = screen.screen.latest()
+                if now - filmed >= FILM_GAP:
+                    # News may be a clock in the panel, or the bubble saying what pos does.
+                    old, view = view, self._game_view(picture, game)
+                    if old is None or any(abs(a - b) > 8 for a, b in zip(old, view, strict=False)) or len(old) != len(view):
+                        news = now
+                        self._lasted = now - started
+                    elif now - news > FROZEN:
+                        break
+                    shot = picture.copy()
+                    self._hide(shot, getattr(self._kwin, "stack", []))
+                    film.append(shot)
+                    filmed = now
+                if step.nitrogen:
+                    assert nitrogen_client is not None and pick_nitrogen_keys is not None
+                    if now < rested[0]:
+                        continue
+                    crop = self._crop_game(picture, game)
+                    pred = nitrogen_client.predict(crop)
+                    keys = pick_nitrogen_keys(pred)
+                    if not keys:
+                        continue
+                    self._fired[0] += 1
+                    rested[0] = now + step.rest
+                    for k in keys:
+                        self._one(screen, app, Step("press", keys=_keys(k)), fast=True, window=game)
                     continue
-                self._fired[0] += 1
-                rested[0] = now + step.rest
-                if action == "stop":
-                    return
-                for one in parse(action):
-                    self._one(screen, app, one, fast=True, window=game)
-                continue
-            for i, rule in enumerate(step.rules):
-                if now < rested[i] or not all(_shows(picture, place, name) is wanted for place, name, wanted in rule.conditions):
+                if step.reflex is not None:
+                    if now < rested[0]:
+                        continue
+                    frame = Frame(picture, _COLOUR_LUT)
+                    t0 = time.monotonic()
+                    try:
+                        raw_action = step.reflex(frame, reflex_state)
+                    except Exception as e:  # noqa: BLE001
+                        raise DesktopError(f"Reflex error ({type(e).__name__}: {e}).") from None
+                    if time.monotonic() - t0 > FRAME_BUDGET:
+                        slow_frames += 1
+                        if slow_frames >= MAX_SLOW_FRAMES:
+                            raise DesktopError("Reflex decide() exceeded the 50ms per-frame time budget.")
+                    else:
+                        slow_frames = 0
+                    action = validate_action(raw_action)
+                    if action is None:
+                        continue
+                    self._fired[0] += 1
+                    rested[0] = now + step.rest
+                    if action == "stop":
+                        return
+                    for one in parse(action):
+                        self._one(screen, app, one, fast=True, window=game)
                     continue
-                self._fired[i] += 1
-                rested[i] = now + step.rest
-                if not rule.steps:
-                    return
-                for one in rule.steps:
-                    self._one(screen, app, one, fast=True, window=game)
-                break  # the picture is old now
+                for i, rule in enumerate(step.rules):
+                    if now < rested[i] or not all(_shows(picture, place, name) is wanted for place, name, wanted in rule.conditions):
+                        continue
+                    self._fired[i] += 1
+                    rested[i] = now + step.rest
+                    if not rule.steps:
+                        return
+                    for one in rule.steps:
+                        self._one(screen, app, one, fast=True, window=game)
+                    break  # the picture is old now
+        finally:
+            if nitrogen_client is not None:
+                nitrogen_client.close()
+
+    def _crop_game(self, picture: Any, game: Window | None) -> Any:
+        """Masks private windows and crops to the active game window if KWin knows its rect."""
+        shot = picture.copy()
+        self._hide(shot, getattr(self._kwin, "stack", []))
+        front = next(
+            (rect for title, app, rect, _solid in reversed(getattr(self._kwin, "stack", []))
+             if game and (title, app) == (game.title, game.app)),
+            None,
+        )
+        if front:
+            (ox, oy), (sw, sh), (w, h) = self._screen.origin, self._screen.size, shot.size
+            x, y, wide, high = front
+            at = ((x - ox) * w / sw, (y - oy) * h / sh, (x + wide - ox) * w / sw, (y + high - oy) * h / sh)
+            area = tuple(min(max(0, round(v)), m) for v, m in zip(at, (w, h, w, h), strict=True))
+            if area[2] > area[0] and area[3] > area[1]:
+                shot = shot.crop(area)
+        return shot
 
     def _game_view(self, picture: Any, game: Window | None) -> bytes:
         """The game's window, small and grey, without pos's bubble: what tells whether a game still moves."""

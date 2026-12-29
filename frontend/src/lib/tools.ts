@@ -63,6 +63,7 @@ export interface DesktopOptions {
   mouse?: "instant" | "visible" | "slow";
   speak?: boolean;
   dexter_url?: string;
+  nitrogen_url?: string;
 }
 
 export interface UiSettings {

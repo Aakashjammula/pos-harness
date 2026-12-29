@@ -71,6 +71,13 @@ def test_dexter_url_option_validation():
         assert tidy({"dexter_url": bad}).dexter_url == ""
 
 
+def test_nitrogen_url_option_validation():
+    assert tidy({"nitrogen_url": "  http://127.0.0.1:5556  "}).nitrogen_url == "http://127.0.0.1:5556"
+    assert tidy({"nitrogen_url": "https://gpu.local:8443/nitrogen"}).nitrogen_url == "https://gpu.local:8443/nitrogen"
+    for bad in ("", 123, "ws://127.0.0.1:5556", "http://user:pass@127.0.0.1:5556", "http://", "http://a" + "b" * 200):
+        assert tidy({"nitrogen_url": bad}).nitrogen_url == ""
+
+
 # -- guide only --------------------------------------------------------------------------
 
 

@@ -258,7 +258,7 @@ def desktop_server(session: Session) -> FastMCP:
         """Use the mouse and keyboard in an app by sight, then see the screen. app: the app the steps are for.
         steps: one per line, run without pause. X Y: a place on the picture, 0 0 top left, 1000 1000 bottom right.
         click X Y | double X Y | right X Y | move X Y | drag X1 Y1 X2 Y2 | press KEY [times] (Enter, Left, ctrl+c) |
-        hold KEY MS | type TEXT | scroll up|down|left|right [notches] [X Y] | wait MS | aim INSTRUCTION
+        hold KEY MS | type TEXT | scroll up|down|left|right [notches] [X Y] | wait MS | aim INSTRUCTION | play SECONDS
         For a game too fast to answer yourself, send the steps "help" once: it tells how to give rules that play it."""
         if steps.strip().lower() == "help":
             return GAME_HELP
