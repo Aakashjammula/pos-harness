@@ -103,6 +103,34 @@ Click **Open folder**, pick a project and start chatting. The
 - **Connects to your tools** — the same remote MCP servers claude.ai uses, signed in with OAuth, plus local ones.
 - **Open all the way down** — Apache-2.0, with every bundled skill under an open license.
 
+## Benchmarks
+
+Evaluated on a 40-task harness suite covering coding, hard multi-file debugging, PDF/Office documents, web search & browsing, data analysis, shell workflows, and multi-step tasks.
+
+### Cloud: pos vs Claude Code
+
+| Model | Harness | Pass | Prompt tokens | Output tokens | 1st-turn prompt |
+|---|---|---:|---:|---:|---:|
+| **Claude Opus 5.6** | **pos** | **40/40** | **1.06M** *(2.2× less)* | **41k** | **6.4k** |
+| Claude Opus 5.6 | Claude Code | 40/40 | 2.31M | 49k | 16.4k |
+| **Claude Sonnet 5.6** | **pos** | **40/40** | **1.43M** *(1.9× less)* | **43k** | **6.5k** |
+| Claude Sonnet 5.6 | Claude Code | 40/40 | 2.77M | 56k | 16.6k |
+| **Claude Haiku 5.5** | **pos** | **40/40** | **2.16M** *(1.9× less)* | **92k** | **6.5k** |
+| Claude Haiku 5.5 | Claude Code | 40/40 | 4.01M | 124k | 16.8k |
+
+pos matches Claude Code's 40/40 pass rate across Haiku, Sonnet, and Opus while spending ~2× fewer prompt tokens (~6.5k vs ~16.6k turn-1 system/tool overhead).
+
+### Local: pos vs OpenCode, Hermes & Spark (`qwen4-35b-a3b`)
+
+| Harness | Pass | Prompt tokens | Output tokens | Total time *(avg/task)* |
+|---|---:|---:|---:|---:|
+| **pos** | **37/40** *(92.5%)* | **2.17M** | **64k** | **53 min** *(80s)* |
+| Spark | 38/40 *(95.0%)* | 2.21M | 94k | 78 min *(116s)* |
+| Hermes | 38/40 *(95.0%)* | 4.77M | 146k | 155 min *(233s)* |
+| OpenCode | 39/40 *(97.5%)* | 6.19M | 204k | 124 min *(185s)* |
+
+On a local 35B MoE model, pos uses **2.85× fewer prompt tokens** and **3.2× fewer output tokens** than OpenCode, finishing **1.5×–2.9× faster** than Spark, OpenCode, and Hermes.
+
 ---
 
 ## Resources
