@@ -24,6 +24,7 @@ _OFF = "Desktop control is off, so pos can only chat here. Switch it on in pos: 
 
 class StartBody(BaseModel):
     model: str | None = None  # the page's current pick; None: the last chat's
+    thread_id: str | None = None  # the page's open chat, so the bubble picks up the same session
     permission_mode: Literal["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions",
                              "manual", "full"] = "auto"
 
@@ -61,6 +62,7 @@ def start_bubble(body: StartBody, request: Request) -> dict:
             "token": http_headers.api_token(),
             "store": str(db.DB_DIR / "bubble.json"),
             "model": body.model or _last_model(),
+            "thread_id": body.thread_id,
             # Keep the user's chosen mode; bypass never carries over from the page.
             "permission_mode": (
                 "auto" if (norm_mode := modes.normalize(body.permission_mode)) == "bypassPermissions" else norm_mode

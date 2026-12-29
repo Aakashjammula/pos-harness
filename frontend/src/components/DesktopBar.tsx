@@ -10,13 +10,14 @@ const button = "shrink-0 rounded-lg px-3 py-1.5 text-[12.5px] font-medium disabl
 interface DesktopBarProps {
   model: string | null;
   permissionMode: PermissionMode;
+  threadId?: string | null;
   /** Desktop control was switched on here. */
   onSettingsChanged: () => void;
 }
 
 /** Desktop mode's line above the composer: what is missing before pos can
  * use this computer's apps, and the button for the floating bubble. */
-export function DesktopBar({ model, permissionMode, onSettingsChanged }: DesktopBarProps) {
+export function DesktopBar({ model, permissionMode, threadId, onSettingsChanged }: DesktopBarProps) {
   const [on, setOn] = useState<boolean | null>(null); // null = not known yet
   const [status, setStatus] = useState("");
   const [bubble, setBubble] = useState<BubbleState | null>(null);
@@ -93,7 +94,7 @@ export function DesktopBar({ model, permissionMode, onSettingsChanged }: Desktop
           <button
             type="button"
             disabled={busy}
-            onClick={() => run(() => (bubble.running ? stopBubble() : startBubble(model, permissionMode)))}
+            onClick={() => run(() => (bubble.running ? stopBubble() : startBubble(model, permissionMode, threadId)))}
             className={`${button} border border-border text-text-muted hover:border-text-muted hover:text-text`}
           >
             {bubble.running ? "Close bubble" : "Open bubble"}

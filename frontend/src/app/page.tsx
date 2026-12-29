@@ -854,7 +854,7 @@ export default function Home() {
           folderName={isChatMode ? null : workspace.folderName}
           folderPath={isChatMode ? null : workspace.folderPath}
           chatMode={isChatMode}
-          banner={isDesktopMode ? <DesktopBar model={model} permissionMode={permissionMode} onSettingsChanged={() => setSettingsVersion((v) => v + 1)} /> : null}
+          banner={isDesktopMode ? <DesktopBar model={model} permissionMode={permissionMode} threadId={session.threadId} onSettingsChanged={() => setSettingsVersion((v) => v + 1)} /> : null}
           onNewChat={handleNewChat}
           folderReady={workspace.ready}
           onOpenFolder={workspace.openFolder}

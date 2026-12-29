@@ -102,6 +102,8 @@ def _follow(talk: Talk, quit_: threading.Event) -> None:
             continue
         talk.model = body.get("model") or talk.model
         talk.permission_mode = body.get("permission_mode") or talk.permission_mode
+        if isinstance(tid := body.get("thread_id"), str) and tid and tid != talk._thread:
+            threading.Thread(target=talk.switch_session, args=(tid,), daemon=True).start()
         talk.update(
             open=talk.state()["open"] + 1,
             notice=body.get("notice") or "",
@@ -128,6 +130,9 @@ def main() -> int:
         say=speaker.say,
         hush=speaker.stop,
     )
+    if isinstance(tid := config.get("thread_id"), str) and tid:
+        talk._thread = tid
+        talk._save(thread_id=tid)
     mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send, on_stop=talk.stop)
     talk.update(mic=mic.available)
     rect = Path(config["store"]).with_name("bubble-rect.json")
