@@ -304,6 +304,12 @@ def parse(steps: str) -> list[Step]:
                 out.append(Step(verb, _SIDES[side.lower()], count=min(30, max(1, count)), place=place))
             elif verb == "wait":
                 out.append(Step(verb, (min(5000, max(0, int(words[0]))),)))
+            elif verb == "aim":
+                if len(rest) > 1 and rest[0] == rest[-1] == '"':
+                    rest = rest[1:-1].strip()
+                if not rest:
+                    raise DesktopError("aim needs an instruction.")
+                out.append(Step(verb, text=rest))
             elif verb == "watch":
                 secs = int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0]))))
                 saved, is_reflex, rest_s = _parse_watch_options(words)
@@ -314,7 +320,7 @@ def parse(steps: str) -> list[Step]:
                     break
                 out.append(Step(verb, (secs,), saved=saved, rest=rest_s))
             else:
-                raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, swipe, press, hold, type, scroll, wait or watch.")
+                raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, swipe, press, hold, type, scroll, wait, aim or watch.")
         except (ValueError, KeyError, IndexError):
             raise DesktopError(f"Can't read the step {clean(line, 80)!r}. Nothing was done.") from None
     if not out:
@@ -443,6 +449,8 @@ class Hands:
             where += f" The user shares only {what}: the rest is black, and off limits."
         elif any(hidden):
             where += " A private window is blacked out."
+        if self.options.dexter_url and not part:
+            where += " Dexter pointer is on: in desktop_do you can write 'aim <what to click or drag>' for fast visual control."
         return out.getvalue(), where
 
     def _hide(self, picture: Any, stack: list[tuple[str, str, tuple[float, ...], bool]]) -> bool:
@@ -712,10 +720,10 @@ class Hands:
         before, sent, recent = screen.screen.latest(), self._sent, time.monotonic() - self._sent_at < RECENT
         last = todo[-1]
         # Something may load after these. Not in a game or a video, which never stand still.
-        patient = last.verb in ("click", "double") or last.verb == "press" and KEYS["enter"] in last.keys
+        patient = last.verb in ("click", "double", "aim") or last.verb == "press" and KEYS["enter"] in last.keys
         if patient and screen.screen.wait_news(screen.screen.count, STILL):
             patient = not _differs(before, screen.screen.latest())
-        done, problem, end = 0, "", time.monotonic() + MAX_SECONDS
+        done, problem, end, aim_notes = 0, "", time.monotonic() + MAX_SECONDS, []
         try:
             for step in todo:
                 if time.monotonic() > end:
@@ -723,6 +731,10 @@ class Hands:
                     break
                 if step.verb == "watch":
                     end += self._watch(screen, app, step)
+                elif step.verb == "aim":
+                    started_aim = time.monotonic()
+                    aim_notes.append(self._aim(screen, app, step.text))
+                    end += time.monotonic() - started_aim
                 else:
                     self._one(screen, app, step)
                 done += 1
@@ -740,6 +752,8 @@ class Hands:
         picture, where = self.look(recall=recall)
         self._hide(before, getattr(self._kwin, "stack", []))  # as in the picture it is compared with
         said = f"Did {done} of {len(todo)} steps." if problem else f"Did {done} step{'s' * (done != 1)}."
+        if aim_notes:
+            said += " " + " ".join(aim_notes)
         if self._fired:
             said += " Rules used: " + ", ".join(f"{i + 1}. {n} times" for i, n in enumerate(self._fired)) + "."
         if not self._fired and not _differs(before, self._sent):
@@ -827,6 +841,36 @@ class Hands:
                 self._down(screen, "key", keysym(char))
                 self._release(screen)
                 self._sleep(0.004)
+
+    def _aim(self, screen: Any, app: str, instruction: str) -> str:
+        """Delegate visual clicking/dragging/scrolling to a local Dexter-1 pointer server."""
+        url = self.options.dexter_url
+        if not url:
+            raise DesktopError("No Dexter pointer server is configured. Set its URL in Settings → Plugins → desktop.")
+        self._can_hide()
+        from pos.desktop.dexter import DexterClient
+
+        def get_frame() -> tuple[int, Any]:
+            if self._kwin is not None:
+                self._windows()
+            shot = screen.screen.latest().copy()
+            self._hide(shot, getattr(self._kwin, "stack", []))
+            return screen.screen.count, shot
+
+        def dispatch(step_str: str) -> None:
+            for one in parse(step_str):
+                self._one(screen, app, one)
+
+        def check() -> None:
+            self.check()
+            self._users_mouse(app)
+
+        result = DexterClient(url).run(instruction, get_frame, dispatch, check)
+        return (
+            f"Dexter ({result.status}): {result.steps} action{'s' * (result.steps != 1)} "
+            f"({result.presses} press{'es' * (result.presses != 1)}, {result.scrolls} scroll{'s' * (result.scrolls != 1)}) "
+            f"in {result.elapsed:.1f}s."
+        )
 
     def _watch(self, screen: Any, app: str, step: Step) -> float:
         """Acts on the rules or reflex until the time is up; returns how long that took."""

@@ -62,6 +62,7 @@ export interface DesktopOptions {
   area?: "all" | "left" | "right" | "top" | "bottom";
   mouse?: "instant" | "visible" | "slow";
   speak?: boolean;
+  dexter_url?: string;
 }
 
 export interface UiSettings {

@@ -16,7 +16,7 @@ MOUSE = {"instant": 0.0, "visible": 0.3, "slow": 0.8}
 # Part of the screen that is shared, 0 to 1000 both ways.
 AREAS = {"all": (0, 0, 1000, 1000), "left": (0, 0, 500, 1000), "right": (500, 0, 1000, 1000),
          "top": (0, 0, 1000, 500), "bottom": (0, 500, 1000, 1000)}
-MAX_PRIVATE, MAX_NAME = 30, 60
+MAX_PRIVATE, MAX_NAME, MAX_URL = 30, 60, 200
 
 
 @dataclass(frozen=True)
@@ -27,9 +27,24 @@ class Options:
     area: str = "all"
     mouse: str = "instant"
     speak: bool = False  # the bubble reads replies out loud
+    dexter_url: str = ""  # optional local Dexter-1 WebSocket URL (ws://.../ws)
 
     def public(self) -> dict[str, Any]:
         return {**asdict(self), "private_apps": list(self.private_apps)}
+
+
+def _dexter_url(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    text = raw.strip()
+    if not text or len(text) > MAX_URL:
+        return ""
+    from pos.desktop.dexter import DexterError, check_url
+
+    try:
+        return check_url(text)
+    except DexterError:
+        return ""
 
 
 def tidy(raw: Any) -> Options:
@@ -45,6 +60,7 @@ def tidy(raw: Any) -> Options:
         area=raw["area"] if raw.get("area") in AREAS else "all",
         mouse=raw["mouse"] if raw.get("mouse") in MOUSE else "instant",
         speak=raw.get("speak") is True,
+        dexter_url=_dexter_url(raw.get("dexter_url")),
     )
 
 

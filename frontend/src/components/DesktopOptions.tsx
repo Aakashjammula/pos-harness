@@ -85,6 +85,17 @@ export function DesktopOptions({ settings, onUpdate }: Props) {
       <Line label="Read replies out loud" hint="In the bubble, with the voice from Settings → Voice.">
         <Switch label="Read replies out loud" on={!!now.speak} onChange={(speak) => set({ speak })} />
       </Line>
+      <Line
+        label="Pointer server (Dexter)"
+        hint="Optional local Dexter-1 WebSocket URL for fast visual clicking and dragging on GPU. Empty turns it off."
+      >
+        <TextField
+          label="Pointer server (Dexter)"
+          value={now.dexter_url ?? ""}
+          placeholder="ws://127.0.0.1:8765/ws"
+          onSave={(dexter_url) => set({ dexter_url })}
+        />
+      </Line>
     </>
   );
 }

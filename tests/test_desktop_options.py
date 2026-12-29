@@ -64,6 +64,13 @@ def test_pos_saves_them(monkeypatch, tmp_path):
     assert Reader(tmp_path / "settings.json")() == Options(mouse="slow", only_app="Kate")
 
 
+def test_dexter_url_option_validation():
+    assert tidy({"dexter_url": "  ws://127.0.0.1:8765/ws  "}).dexter_url == "ws://127.0.0.1:8765/ws"
+    assert tidy({"dexter_url": "wss://gpu.local/ws"}).dexter_url == "wss://gpu.local/ws"
+    for bad in ("", 123, "http://127.0.0.1:8765/ws", "ws://user:pass@127.0.0.1/ws", "ws://127.0.0.1/bad", "ws://a" + "b" * 200 + "/ws"):
+        assert tidy({"dexter_url": bad}).dexter_url == ""
+
+
 # -- guide only --------------------------------------------------------------------------
 
 
