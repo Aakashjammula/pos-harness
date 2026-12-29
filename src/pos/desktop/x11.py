@@ -67,7 +67,7 @@ class X11:
         return ImageGrab.grab(xdisplay="").convert("RGB")
 
     def wait_news(self, seen: int, timeout: float) -> bool:
-        time.sleep(min(timeout, 0.1))  # X11 is asked for pictures; nothing announces them
+        time.sleep(min(timeout, 0.025))  # X11 is asked for pictures; nothing announces them
         return True
 
     alive = True

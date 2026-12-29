@@ -347,6 +347,26 @@ def test_rules_can_name_an_app():
     assert perm_rules._extract_target(CLICK, {"app": "KCalc"}) == "kcalc"
 
 
+@pytest.mark.parametrize("steps", [
+    "press shift+ctrl+w",
+    "press f4+alt",
+    "press alt+ctrl+delete",
+    "press enter+ctrl",
+    "press return+control",
+    "hold del 0.2",
+    "press win+l",
+    "if 10 10 is red: press shift+ctrl+q",
+    "if 10 10 is red: click 10 10; press alt+ctrl+delete",
+])
+def test_risky_keys_cannot_be_bypassed_by_modifier_order(steps):
+    assert guard.is_risky("mcp__desktop__desktop_do", {"app": "firefox", "steps": steps})
+
+
+@pytest.mark.parametrize("steps", ["press ctrl+c", "press shift+a", "press alt+tab", "press backspace"])
+def test_ordinary_keys_are_not_risky(steps):
+    assert not guard.is_risky("mcp__desktop__desktop_do", {"app": "firefox", "steps": steps})
+
+
 # -- several steps in one reply ----------------------------------------------------------
 
 
@@ -453,7 +473,17 @@ def _web_field(text="", states=(), focus=True):
 def test_a_web_field_is_typed_into_with_keys():
     d, typed, ref = _web_field()
     assert 'Typed into "Your name"' in d.type("Chromium", "Your name", ref, 'Say "hi"\\ now\tplease\nAna')
-    assert typed == [("type", 'Say "hi"\\ now please Ana')]  # one line: no Enter, which could send it
+    assert typed == [("press", "ctrl+a"), ("type", 'Say "hi"\\ now please Ana')]  # one line: no Enter, which could send it
+
+
+def test_web_field_replace_always_selects_all_even_when_length_is_zero():
+    d, typed, ref = _web_field()
+    d.bus.length = lambda _n: 0
+    d.type("Chromium", "Your name", ref, "fresh")
+    assert typed == [("press", "ctrl+a"), ("type", "fresh")]
+    typed.clear()
+    d.type("Chromium", "Your name", ref, "")
+    assert typed == [("press", "ctrl+a"), ("press", "Backspace")]
 
 
 def test_what_a_web_field_holds_is_replaced_and_a_long_one_is_added_to():

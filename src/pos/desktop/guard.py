@@ -42,8 +42,8 @@ _RISKY = re.compile(
 )
 # In desktop_do's steps: text to type, and keys that close, delete or leave the app.
 _TYPED = re.compile(r"(?:^|[:;])\s*type\s+(.+)$", re.I | re.M)
-_RISKY_KEYS = re.compile(
-    r"(?:^|[:;])\s*(press|hold)\s+\S*(alt\+f4|ctrl\+(shift\+)?[wq]\b|control\+(shift\+)?[wq]\b|del(ete)?\b|super|meta|win\b|ctrl\+alt|(ctrl|control)\+(enter|return))", re.I | re.M)
+_KEY_STEP = re.compile(r"(?:^|[:;])\s*(?:press|hold)\s+([^\s;]+)", re.I | re.M)
+_KEY_ALIASES = {"control": "ctrl", "return": "enter", "del": "delete", "super": "meta", "win": "meta"}
 _ENTER = re.compile(r"(?:^|[:;])\s*(press|hold)\s+\S*(enter|return)\b", re.I | re.M)
 # Where Enter sends what was written. Looked for in the app's name and the window's title.
 _MESSENGERS = re.compile(
@@ -115,13 +115,28 @@ def allowed_from_the_start(mode: str, desktop_mode: bool, env: Mapping[str, str]
     return {PREFIX + "desktop_do"} if desktop_mode and mode == "auto" and kde else set()
 
 
+def _has_risky_key(steps: str) -> bool:
+    """Whether any press/hold step uses a chord that closes, deletes or leaves the app."""
+    for match in _KEY_STEP.finditer(steps):
+        chord = {_KEY_ALIASES.get(k, k) for k in match[1].strip("\"'").lower().split("+") if k}
+        if (
+            {"alt", "f4"} <= chord
+            or ("ctrl" in chord and bool(chord & {"w", "q", "enter"}))
+            or {"ctrl", "alt"} <= chord
+            or "delete" in chord
+            or "meta" in chord
+        ):
+            return True
+    return False
+
+
 def is_risky(tool: str, args: dict) -> bool:
     """Auto mode's rule: the action could lose, send or change something that matters."""
     if needs_yes(tool, args) or args.get("replace_all"):
         return True
     if tool.endswith("_do"):
         steps = tidy(str(args.get("steps") or ""))
-        return bool(_RISKY_KEYS.search(steps) or _ENTER.search(steps) and messenger(str(args.get("app") or "")))
+        return bool(_has_risky_key(steps) or _ENTER.search(steps) and messenger(str(args.get("app") or "")))
     if tool.endswith(("_open", "_screen", "_point")):
         return False
     element = str(args.get("element") or "")

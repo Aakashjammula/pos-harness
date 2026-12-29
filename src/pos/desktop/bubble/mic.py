@@ -14,6 +14,8 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
+from pos.desktop import quick
+
 _FRAME = 640  # 20 ms of 16 kHz, 16-bit, one channel: what /voice/session takes
 _RECORDERS = (
     ("parec", "--raw", "--format=s16le", "--rate=16000", "--channels=1", "--latency-msec=20"),
@@ -26,48 +28,93 @@ def recorder() -> tuple[str, ...] | None:
 
 
 class Mic:
-    """Listens until the speaker finishes, then hands the text over."""
+    """Listens until the speaker finishes, then hands the text over.
+
+    Default is push-to-talk (one turn, then stops). Pass `continuous=True` to
+    `start()` (or set `mic.live = True`) for opt-in hands-free live mode.
+    """
 
     def __init__(self, url: str, headers: dict[str, str], update: Callable[..., None], heard: Callable[[str], Any],
-                 command: tuple[str, ...] | None = None) -> None:
+                 command: tuple[str, ...] | None = None, on_stop: Callable[[], Any] | None = None) -> None:
         self._url = url.replace("http", "ws", 1) + "/voice/session"
         self._headers = {k: headers[k] for k in ("Cookie", "Origin")}
         self._update = update
         self._heard = heard
+        self._on_stop = on_stop
         self._command = command or recorder()
         self._lock = threading.Lock()
         self._stop: threading.Event | None = None
+        self._continuous = False
 
     @property
     def available(self) -> bool:
         return self._command is not None
 
-    def start(self) -> None:
+    @property
+    def live(self) -> bool:
         with self._lock:
-            if self._stop is not None or not self._command:
+            return self._continuous
+
+    @live.setter
+    def live(self, on: bool) -> None:
+        if on:
+            self.start(continuous=True)
+        else:
+            self.stop()
+
+    def start(self, continuous: bool = False) -> None:
+        with self._lock:
+            if not self._command:
                 return
+            if self._stop is not None:
+                self._continuous = bool(continuous)
+                return
+            self._continuous = bool(continuous)
             stop = self._stop = threading.Event()
         self._update(voice="starting", heard="", error="")
         threading.Thread(target=self._listen, args=(stop,), daemon=True).start()
 
     def stop(self) -> None:
         with self._lock:
+            self._continuous = False
             if self._stop is not None:
                 self._stop.set()
 
-    def _listen(self, stop: threading.Event) -> None:
-        text, error = "", ""
-        try:
-            text = self._session(stop)
-        except Exception as e:  # noqa: BLE001 -- shown in the bubble
-            error = str(e) if isinstance(e, RuntimeError) else "The microphone or pos's voice mode isn't working."
-        with self._lock:
-            self._stop = None
-        self._update(voice="off", heard="", **({"error": error} if error else {}))
-        if text and not stop.is_set():
+    def _dispatch(self, kind: str, text: str) -> None:
+        if kind == "command" or (text and quick.is_stop(text)):
+            if self._on_stop:
+                self._on_stop()
+            elif text:
+                self._heard(text)
+        elif text:
             self._heard(text)
 
-    def _session(self, stop: threading.Event) -> str:
+    def _listen(self, stop: threading.Event) -> None:
+        kind, text, error = "", "", ""
+        while not stop.is_set():
+            try:
+                kind, text = self._session(stop)
+                break
+            except Exception as e:  # noqa: BLE001 -- shown in the bubble
+                if isinstance(e, RuntimeError):
+                    error = str(e)
+                    break
+                with self._lock:
+                    keep_going = self._continuous and not stop.is_set()
+                if not keep_going:
+                    error = "The microphone or pos's voice mode isn't working."
+                    break
+                self._update(voice="starting", heard="")
+                if stop.wait(0.5):
+                    break
+        with self._lock:
+            self._stop = None
+            self._continuous = False
+        self._update(voice="off", heard="", **({"error": error} if error else {}))
+        if (kind or text) and not stop.is_set():
+            self._dispatch(kind, text)
+
+    def _session(self, stop: threading.Event) -> tuple[str, str]:
         from websockets.sync.client import connect
 
         origin = self._headers["Origin"]
@@ -90,12 +137,27 @@ class Mic:
                     elif kind in ("partial", "segment"):
                         self._update(heard=str(event.get("text") or ""))
                     elif kind == "turn":
-                        return str(event.get("text") or "")
+                        spoken = str(event.get("text") or "")
+                        with self._lock:
+                            continuous = self._continuous
+                        if continuous:
+                            self._update(heard="")
+                            if not stop.is_set():
+                                self._dispatch("turn", spoken)
+                            continue
+                        return "turn", spoken
                     elif kind == "command":  # "stop", said on its own
-                        return ""
+                        with self._lock:
+                            continuous = self._continuous
+                        if continuous:
+                            self._update(heard="")
+                            if not stop.is_set():
+                                self._dispatch("command", "")
+                            continue
+                        return "command", ""
                     elif kind == "error":
                         raise RuntimeError(str(event.get("message") or "Voice mode isn't working."))
-                return ""
+                return "", ""
             finally:
                 if record:
                     record.kill()

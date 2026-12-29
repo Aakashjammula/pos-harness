@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from pos.desktop.bubble import views
 from pos.desktop.bubble.mic import Mic
@@ -31,18 +33,44 @@ def actions(talk: Talk, mic: Mic, quit_: threading.Event, rect: Path, speaker_of
             talk.send(str(body.get("text") or ""))
         elif name == "stop":
             mic.stop()
+            talk.set_live_voice(False)
             talk.stop()
         elif name == "answer" and type(body.get("id")) is int:
             talk.answer(body["id"], str(body.get("decision")))
         elif name == "new":
             mic.stop()
+            talk.set_live_voice(False)
             talk.new_chat()
+        elif name == "sessions":
+            threading.Thread(target=talk.list_sessions, daemon=True).start()
+        elif name == "switch" and isinstance(body.get("id"), str) and body["id"]:
+            mic.stop()
+            talk.set_live_voice(False)
+            threading.Thread(target=talk.switch_session, args=(body["id"],), daemon=True).start()
+        elif name == "live":
+            on = bool(body.get("on"))
+            talk.set_live_voice(on)
+            if on:
+                speaker_off()
+                if not talk.state()["approval"]:
+                    mic.start(continuous=True)
+            else:
+                mic.stop()
+        elif name == "open_pos":
+            url = getattr(talk.pos, "url", "") or ""
+            if url:
+                target = f"{url}/?session={quote(talk._thread, safe='')}" if talk._thread else url
+                try:
+                    subprocess.Popen(["xdg-open", target], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except OSError:
+                    pass
         elif name == "listen":
             speaker_off()
             if not talk.state()["approval"]:  # while pos works too: what is said then changes the task
                 mic.start()
         elif name == "unlisten":
             mic.stop()
+            talk.set_live_voice(False)
         elif name == "move" and type(body.get("right")) is int and type(body.get("bottom")) is int:
             talk.move(body["right"], body["bottom"])
         elif name == "where":
@@ -74,7 +102,12 @@ def _follow(talk: Talk, quit_: threading.Event) -> None:
             continue
         talk.model = body.get("model") or talk.model
         talk.permission_mode = body.get("permission_mode") or talk.permission_mode
-        talk.update(open=talk.state()["open"] + 1, notice=body.get("notice") or "")
+        talk.update(
+            open=talk.state()["open"] + 1,
+            notice=body.get("notice") or "",
+            model=talk.model or "",
+            permission_mode=talk.permission_mode,
+        )
     quit_.set()
 
 
@@ -95,7 +128,7 @@ def main() -> int:
         say=speaker.say,
         hush=speaker.stop,
     )
-    mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send)
+    mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send, on_stop=talk.stop)
     talk.update(mic=mic.available)
     rect = Path(config["store"]).with_name("bubble-rect.json")
     server = views.ViewServer(talk.state, actions(talk, mic, quit_, rect, speaker.stop))

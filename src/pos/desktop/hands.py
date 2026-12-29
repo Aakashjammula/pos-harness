@@ -41,6 +41,7 @@ from pos.desktop.engine import Desktop, clean, is_pos_title, label
 from pos.desktop.games import Games
 from pos.desktop.kwin import KWin, Window
 from pos.desktop.options import AREAS, MOUSE, Options
+from pos.desktop.reflex import FRAME_BUDGET, MAX_SLOW_FRAMES, Frame, compile_reflex, validate_action
 from pos.desktop.wording import tidy
 
 MAX_STEPS = 60
@@ -65,12 +66,13 @@ watch 300
 if 400 550 600 700 has red: press Up
 if 450 780 550 850 has green and 400 500 600 650 has orange and 100 500 300 650 has no orange: press Left
 if 300 300 700 400 has white: stop
-- watch SECONDS (up to 600) ends sooner when nothing moves any more. The rules on the lines after it are checked many times a second; the first that fits acts.
+- watch SECONDS (up to 600) ends sooner when nothing moves any more. Add `rest MS` (default 200) to change the cooldown between actions. The rules on the lines after it are checked many times a second; the first that fits acts.
 - A test is an area, X1 Y1 X2 Y2 has COLOUR or has no COLOUR, or a point, X Y is COLOUR or is not COLOUR. Join tests with and.
-- After the colon: steps, with ; between them, or stop.
+- After the colon: steps (including fast `swipe X1 Y1 X2 Y2` or `swipe up|down|left|right`), with ; between them, or stop.
 - Rules have no memory. Test where the player is now as well as where the danger is, one rule for each case.
 - Danger must be seen early: watch areas it comes through well before it reaches the player.
 - watch SECONDS saved, with no rules after it, uses the ones pos saved from an earlier game here.
+- For fast 3D games where colour boxes aren't enough, write `watch SECONDS [rest MS] reflex` followed by a pure Python `def decide(frame, state):` function returning a single step (`press ...`, `hold ...`, `swipe ...`, `click ...`, `stop`, or `None`). `frame` has `.size`, `.rgb(x, y)`, `.box_mean(x1, y1, x2, y2)`, `.box_luma(...)`, `.box_edges(...)`, `.box_diff(prev, ...)`, and `.has_colour(x1, y1, x2, y2, name)`.
 - You get pictures of the last moments. After a loss move the areas or add rules, then start again.
 Colours: red orange yellow green cyan blue purple pink white grey black brown."""
 
@@ -89,12 +91,14 @@ _SIDES = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 SAMPLES, SHARE = 20, 0.05  # an area is read at 20 by 20 places, and has a colour that a twentieth of them show
 MAX_WATCH = 600  # seconds, all of one call's watches together
-REST = 0.35  # a rule that fired waits this long: what it saw is still there
+REST = 0.20  # a rule that fired waits this long: what it saw is still there
 GLANCE = 0.25  # how often a watch checks the app is still in front
-FILM, FILM_GAP = 6, 0.25  # small pictures of a watch's last moments, and the seconds between them
+FILM, FILM_GAP = 9, 0.12  # small pictures of a watch's last moments, and the seconds between them
 FROZEN = 3.0  # nothing moves in the game's window for this long: the game is over
 TOLD = 60.0  # seconds before the rules that did best are worth showing again
 COLOURS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "grey", "black", "brown")
+_SWIPES = {"up": (500, 650, 500, 350), "down": (500, 350, 500, 650), "left": (650, 500, 350, 500), "right": (350, 500, 650, 500)}
+_SWIPE_LINE = re.compile(r"^(?:(?:[-*•]|\d+[.)])\s+)?`?swipe\b(.*)$", re.I)
 
 
 @dataclass(frozen=True)
@@ -128,6 +132,17 @@ def colour(red: int, green: int, blue: int) -> str:
     return "red"
 
 
+# 16x16x16 RGB bucket lookup table for fast per-frame colour classification (>20x faster than colorsys).
+_COLOUR_LUT: tuple[str, ...] = tuple(
+    colour(r4 * 16 + 8, g4 * 16 + 8, b4 * 16 + 8)
+    for r4 in range(16) for g4 in range(16) for b4 in range(16)
+)
+
+
+def fast_colour(red: int, green: int, blue: int) -> str:
+    return _COLOUR_LUT[((red >> 4) << 8) | ((green >> 4) << 4) | (blue >> 4)]
+
+
 @dataclass(frozen=True)
 class Step:
     verb: str
@@ -138,6 +153,8 @@ class Step:
     rules: tuple[Rule, ...] = ()
     place: tuple[int, int] | None = None  # where to scroll; None: where the mouse is
     saved: bool = False  # a watch with the rules kept from an earlier game
+    rest: float = REST  # cooldown seconds after a rule or reflex fires
+    reflex: Any = None  # compiled decide(frame, state) callable for reflex mode
 
 
 def keysym(char: str) -> int:
@@ -198,13 +215,57 @@ def _rule(line: str) -> Rule:
     return Rule(tuple(found), steps)
 
 
+def _parse_watch_options(words: list[str]) -> tuple[bool, bool, float]:
+    """Parse optional watch modifiers: `saved`, `reflex`, `rest MS`."""
+    saved = is_reflex = False
+    rest_s = REST
+    idx = 1
+    while idx < len(words):
+        tok = words[idx].lower()
+        if tok == "saved":
+            saved = True
+            idx += 1
+        elif tok == "reflex":
+            is_reflex = True
+            idx += 1
+        elif tok == "rest":
+            if idx + 1 >= len(words):
+                raise ValueError
+            rest_s = min(5000, max(0, int(float(words[idx + 1])))) / 1000.0
+            idx += 2
+        else:
+            raise ValueError
+    return saved, is_reflex, rest_s
+
+
 def parse(steps: str) -> list[Step]:
     """The steps of a call, all understood before the first one runs."""
     out: list[Step] = []
-    for line in tidy(steps).splitlines():
+    raw_lines = steps.splitlines() if "\n" in steps else steps.replace("\\n", "\n").splitlines()
+    for i, raw_line in enumerate(raw_lines):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if swipe_match := _SWIPE_LINE.match(stripped):
+            tail = swipe_match.group(1).strip().rstrip("`").strip()
+            if tail.startswith("(") and tail.endswith(")"):
+                tail = tail[1:-1].strip()
+            words = tail.replace(",", " ").split()
+            try:
+                if len(words) == 1 and words[0].lower() in _SWIPES:
+                    out.append(Step("swipe", _SWIPES[words[0].lower()]))
+                else:
+                    a, b, c, d = (int(float(w)) for w in words)
+                    out.append(Step("swipe", (*_place(a, b), *_place(c, d))))
+            except (ValueError, KeyError, IndexError):
+                raise DesktopError(f"Can't read the step {clean(stripped, 80)!r}. Nothing was done.") from None
+            continue
+        line = tidy(raw_line)
+        if not line:
+            continue
         verb, _, rest = line.partition(" ")
         verb, rest = verb.lower(), rest.strip()
-        if verb == "if" and out and out[-1].verb == "watch":
+        if verb == "if" and out and out[-1].verb == "watch" and out[-1].reflex is None:
             try:
                 out[-1] = replace(out[-1], rules=(*out[-1].rules, _rule(line)), text=f"{out[-1].text}{line}\n")
             except ValueError:
@@ -219,6 +280,12 @@ def parse(steps: str) -> list[Step]:
             elif verb == "drag":
                 a, b, c, d = (int(float(w)) for w in words)
                 out.append(Step("drag", (*_place(a, b), *_place(c, d))))
+            elif verb == "swipe":
+                if len(words) == 1 and words[0].lower() in _SWIPES:
+                    out.append(Step("swipe", _SWIPES[words[0].lower()]))
+                else:
+                    a, b, c, d = (int(float(w)) for w in words)
+                    out.append(Step("swipe", (*_place(a, b), *_place(c, d))))
             elif verb == "press":
                 if len(words) not in (1, 2):
                     raise ValueError
@@ -238,15 +305,21 @@ def parse(steps: str) -> list[Step]:
             elif verb == "wait":
                 out.append(Step(verb, (min(5000, max(0, int(words[0]))),)))
             elif verb == "watch":
-                out.append(Step(verb, (int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0])))),),
-                                saved=words[1:] == ["saved"]))
+                secs = int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0]))))
+                saved, is_reflex, rest_s = _parse_watch_options(words)
+                if is_reflex:
+                    code = "\n".join(raw_lines[i + 1:]).strip("\n")
+                    fn = compile_reflex(code)
+                    out.append(Step(verb, (secs,), text=code + "\n", rest=rest_s, reflex=fn))
+                    break
+                out.append(Step(verb, (secs,), saved=saved, rest=rest_s))
             else:
-                raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, press, hold, type, scroll, wait or watch.")
+                raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, swipe, press, hold, type, scroll, wait or watch.")
         except (ValueError, KeyError, IndexError):
             raise DesktopError(f"Can't read the step {clean(line, 80)!r}. Nothing was done.") from None
     if not out:
         raise DesktopError("No steps given.")
-    if any(s.verb == "watch" and not s.rules and not s.saved for s in out):
+    if any(s.verb == "watch" and not s.rules and not s.saved and s.reflex is None for s in out):
         raise DesktopError("watch needs rules on the lines after it, like: if 500 700 is red: press Up. Nothing was done.")
     if len(out) > MAX_STEPS:
         raise DesktopError(f"Too many steps: at most {MAX_STEPS} at once. Nothing was done.")
@@ -279,12 +352,13 @@ class Hands:
     """The mouse, the keyboard and the picture, on whichever desktop this is."""
 
     def __init__(self, desktop: Desktop, token_file: Path | None, screen: Any = None, kwin: Any = None,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep, marks: Any = None) -> None:
         self.desktop = desktop
         self._token_file = token_file
         self._screen = screen
         self._kwin = kwin
         self._sleep = sleep
+        self._marks = marks
         self._sent: Any = None  # the last whole picture the model was given
         self._sent_at = 0.0
         self._idle: tuple[str, str] | None = None  # steps that changed nothing
@@ -380,12 +454,15 @@ class Hands:
         from PIL import Image, ImageDraw
 
         mask = Image.new("L", picture.size, 255 if only else 0)
-        draw, scale, (ox, oy) = ImageDraw.Draw(mask), picture.width / self._screen.size[0], self._screen.origin
+        draw = ImageDraw.Draw(mask)
+        scale_x = picture.width / self._screen.size[0]
+        scale_y = picture.height / self._screen.size[1]
+        ox, oy = self._screen.origin
         for title, app, (x, y, w, h), solid in stack:  # from the back to the front
             private = guard.is_blocked(app, title) or bool(only) and not self._belongs(Window(title, app), only)
             if private or solid:
-                left, top = (x - ox) * scale, (y - oy) * scale
-                draw.rectangle((left, top, left + w * scale, top + h * scale), fill=255 if private else 0)
+                left, top = (x - ox) * scale_x, (y - oy) * scale_y
+                draw.rectangle((left, top, left + w * scale_x, top + h * scale_y), fill=255 if private else 0)
         if self.options.area != "all":
             w, h = picture.size
             shared = Image.new("L", picture.size, 255)
@@ -617,11 +694,18 @@ class Hands:
             self._sleep(0.2)
             if self._kwin is None and not self._belongs(front, app):
                 raise DesktopError(f"{app} isn't in front. Ask the user to click it, then try again.")
-        if any(s.saved and not s.rules for s in todo):
+        if any(s.saved and not s.rules and s.reflex is None for s in todo):
             best = self.games.best(front.app, front.title) if front else None
             if best is None:
                 raise DesktopError('No rules are saved for this game. Write them after the watch: steps "help" shows how. Nothing was done.')
-            todo = [parse(f"watch {s.numbers[0]}\n{best[0]}")[0] if s.saved and not s.rules else s for s in todo]
+            def _restore(s: Step) -> Step:
+                if not (s.saved and not s.rules and s.reflex is None):
+                    return s
+                header = f"watch {s.numbers[0]} rest {round(s.rest * 1000)}"
+                if best[0].lstrip().startswith("def "):
+                    return parse(f"{header} reflex\n{best[0]}")[0]
+                return parse(f"{header}\n{best[0]}")[0]
+            todo = [_restore(s) for s in todo]
         # From here on, a mouse that moves without pos is the user's, also in a game played with keys.
         self._cursor, self._fired, self.film = getattr(self._kwin, "cursor", None), [], None
         self._hand_off = time.monotonic() + HAND_OFF
@@ -671,20 +755,29 @@ class Hands:
             self._idle = None
         return picture, f"{'Error: ' + problem + ' ' if problem else ''}{said} {where}"
 
-    def _one(self, screen: Any, app: str, step: Step) -> None:
+    def _one(self, screen: Any, app: str, step: Step, fast: bool = False, window: Window | None = None) -> None:
         self.check()
         if step.verb == "wait":
             self._pause(step.numbers[0] / 1000)
             return
         place = step.place if step.verb == "scroll" else step.numbers if len(step.numbers) in (2, 4) else None
         at = (place[0] / 1000, place[1] / 1000) if place else None
-        window = self._receiver(app, at)
-        if step.verb in ("press", "hold") and KEYS["enter"] in step.keys:
+        if not fast:
+            window = self._receiver(app, at)
+        elif at:
+            x1, y1, x2, y2 = AREAS[self.options.area]
+            if not (x1 <= at[0] * 1000 <= x2 and y1 <= at[1] * 1000 <= y2):
+                raise DesktopError(f"The user shares only the {self.options.area} half of the screen.")
+            self._not_the_bubble(at)
+        if window is not None and step.verb in ("press", "hold") and KEYS["enter"] in step.keys:
             self._may_send(window, app)
-        if step.verb == "type" and self.desktop.password_focused(window.pid):
+        if window is not None and step.verb == "type" and self.desktop.password_focused(window.pid):
             raise DesktopError("That is a password field, which pos doesn't fill in. Ask the user to type it.")
-        self._users_mouse(app)
+        if not fast:
+            self._users_mouse(app)
         if at:
+            if not self._watching and self._marks is not None and step.verb in ("click", "right", "middle", "double", "drag", "swipe"):
+                self._marks.pulse(place[0], place[1])
             self._glide(screen, *at)
         if step.verb in ("click", "right", "middle", "double"):
             button = step.verb if step.verb in ("right", "middle") else "left"
@@ -695,11 +788,21 @@ class Hands:
                 self._sleep(KEY_GAP)
         elif step.verb == "drag":
             x2, y2 = step.numbers[2] / 1000, step.numbers[3] / 1000
-            self._receiver(app, (x2, y2))
+            if not fast:
+                self._receiver(app, (x2, y2))
             self._down(screen, "button", "left")
             for i in range(1, 9):
                 self._move(screen, at[0] + (x2 - at[0]) * i / 8, at[1] + (y2 - at[1]) * i / 8)
                 self._sleep(0.015)
+            self._release(screen)
+        elif step.verb == "swipe":
+            x2, y2 = step.numbers[2] / 1000, step.numbers[3] / 1000
+            if not fast:
+                self._receiver(app, (x2, y2))
+            self._down(screen, "button", "left")
+            for i in range(1, 5):
+                self._move(screen, at[0] + (x2 - at[0]) * i / 4, at[1] + (y2 - at[1]) * i / 4)
+                self._sleep(0.006)
             self._release(screen)
         elif step.verb == "scroll":
             for _ in range(step.count):
@@ -708,7 +811,7 @@ class Hands:
                 self._sleep(0.01)
         elif step.verb in ("press", "hold"):
             for n in range(step.count):
-                if n and n % 5 == 0:
+                if not fast and n and n % 5 == 0:
                     self._receiver(app, None)
                 self.check()
                 for key in step.keys:
@@ -718,7 +821,7 @@ class Hands:
                 self._sleep(KEY_GAP)
         elif step.verb == "type":
             for n, char in enumerate(step.text):
-                if n % 20 == 0:
+                if not fast and n % 20 == 0:
                     self._receiver(app, None)  # a dialog may have taken the keyboard
                 self.check()
                 self._down(screen, "key", keysym(char))
@@ -726,10 +829,11 @@ class Hands:
                 self._sleep(0.004)
 
     def _watch(self, screen: Any, app: str, step: Step) -> float:
-        """Acts on the rules until the time is up; returns how long that took."""
+        """Acts on the rules or reflex until the time is up; returns how long that took."""
         started = time.monotonic()
-        self._fired = [0] * len(step.rules)
-        rested = [0.0] * len(step.rules)
+        slots = 1 if step.reflex is not None else len(step.rules)
+        self._fired = [0] * slots
+        rested = [0.0] * slots
         film: deque[Any] = deque(maxlen=FILM)
         game, self._lasted = self._windows()[0], 0.0
         self._watching = True
@@ -747,6 +851,8 @@ class Hands:
         started = news = time.monotonic()
         seen, glanced, filmed = -1, 0.0, 0.0
         view = game = None
+        reflex_state: dict[str, Any] = {}
+        slow_frames = 0
         while (now := time.monotonic()) < started + step.numbers[0]:
             self.check()
             if now - glanced >= GLANCE:
@@ -771,15 +877,40 @@ class Hands:
                 self._hide(shot, getattr(self._kwin, "stack", []))
                 film.append(shot)
                 filmed = now
+            if step.reflex is not None:
+                if now < rested[0]:
+                    continue
+                frame = Frame(picture, _COLOUR_LUT)
+                t0 = time.monotonic()
+                try:
+                    raw_action = step.reflex(frame, reflex_state)
+                except Exception as e:  # noqa: BLE001
+                    raise DesktopError(f"Reflex error ({type(e).__name__}: {e}).") from None
+                if time.monotonic() - t0 > FRAME_BUDGET:
+                    slow_frames += 1
+                    if slow_frames >= MAX_SLOW_FRAMES:
+                        raise DesktopError("Reflex decide() exceeded the 50ms per-frame time budget.")
+                else:
+                    slow_frames = 0
+                action = validate_action(raw_action)
+                if action is None:
+                    continue
+                self._fired[0] += 1
+                rested[0] = now + step.rest
+                if action == "stop":
+                    return
+                for one in parse(action):
+                    self._one(screen, app, one, fast=True, window=game)
+                continue
             for i, rule in enumerate(step.rules):
                 if now < rested[i] or not all(_shows(picture, place, name) is wanted for place, name, wanted in rule.conditions):
                     continue
                 self._fired[i] += 1
-                rested[i] = now + REST
+                rested[i] = now + step.rest
                 if not rule.steps:
                     return
                 for one in rule.steps:
-                    self._one(screen, app, one)
+                    self._one(screen, app, one, fast=True, window=game)
                 break  # the picture is old now
 
     def _game_view(self, picture: Any, game: Window | None) -> bytes:
@@ -867,7 +998,8 @@ def _shows(picture: Any, place: tuple[int, ...], name: str) -> bool:
     # Every few pixels is enough, and keeps this well under a frame's time.
     small = area.resize((min(area.width, SAMPLES), min(area.height, SAMPLES)), 0)
     raw = small.tobytes()
-    count = sum(colour(*raw[i:i + 3]) == name for i in range(0, len(raw), 3))
+    lut = _COLOUR_LUT
+    count = sum(lut[((raw[i] >> 4) << 8) | ((raw[i + 1] >> 4) << 4) | (raw[i + 2] >> 4)] == name for i in range(0, len(raw), 3))
     return count >= max(1, SHARE * small.width * small.height)
 
 

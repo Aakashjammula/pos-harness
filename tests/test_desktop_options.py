@@ -303,11 +303,12 @@ def test_no_shortcut_service_is_no_problem(monkeypatch):
 
 
 
-@pytest.mark.parametrize(("taken", "keys"), [(0, "Meta+Backspace"), (1, "Meta+Shift+Backspace"), (2, "")])
+@pytest.mark.parametrize(("taken", "keys"), [(0, "Meta+Shift+Backspace"), (1, "Meta+Backspace"), (2, "")])
 def test_the_shortcut_is_one_nothing_else_has(monkeypatch, taken, keys):
+    import atexit
     import jeepney.io.blocking
 
-    used, asked = [k for _, k in shortcut.CHOICES[:taken]], []
+    used, asked, registered, unregistered = [k for _, k in shortcut.CHOICES[:taken]], [], [], []
 
     def call(self, method, signature, body):
         asked.append(method)
@@ -316,6 +317,11 @@ def test_the_shortcut_is_one_nothing_else_has(monkeypatch, taken, keys):
     bus = SimpleNamespace(close=lambda: None, send_and_get_reply=lambda *_a, **_k: None, receive=lambda timeout: time.sleep(9))
     monkeypatch.setattr(jeepney.io.blocking, "open_dbus_connection", lambda *_a: bus)
     monkeypatch.setattr(shortcut.StopShortcut, "_call", call)
+    monkeypatch.setattr(atexit, "register", registered.append)
+    monkeypatch.setattr(atexit, "unregister", unregistered.append)
     s = shortcut.StopShortcut(lambda: None)
     assert s.open() is bool(keys) and s.keys == keys
     assert ("setShortcutKeys" in asked) is bool(keys)
+    assert (s.close in registered) is bool(keys)
+    s.close()
+    assert s.close in unregistered

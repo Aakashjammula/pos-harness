@@ -34,7 +34,7 @@ from mcp.server.fastmcp import FastMCP, Image
 from pos.desktop import guard
 from pos.desktop.atspi import Atspi, DesktopError, Stopped
 from pos.desktop.engine import Desktop
-from pos.desktop.hands import GAME_HELP, Hands, find_app
+from pos.desktop.hands import FILM_GAP, GAME_HELP, Hands, find_app
 from pos.desktop import quick
 from pos.desktop.kept import Notes
 from pos.desktop.lock import Locked, ScreenLock
@@ -75,7 +75,7 @@ class Session:
         """Called while working, so under the lock."""
         assert self._desktop is not None
         if self._hands is None:
-            self._hands = Hands(self._desktop, self.stop_file.with_name("portal-token") if self.stop_file else None)
+            self._hands = Hands(self._desktop, self.stop_file.with_name("portal-token") if self.stop_file else None, marks=self.marks)
             self._hands.options = self._desktop.options
         return self._hands
 
@@ -153,7 +153,7 @@ class Session:
                     self._rest_later()  # counted from the end: one call may take ten minutes
 
     def _drop(self) -> None:
-        self.marks.clear()
+        self.marks.close()
         if self._idle is not None:
             self._idle.cancel()
         if self._hands is not None:
@@ -268,7 +268,7 @@ def desktop_server(session: Session) -> FastMCP:
             hands = session.hands()
             seen = _seen(hands.do(app, steps))
             if hands.film:
-                seen += ["The last moments of the watch, each the whole screen, 0.25 seconds apart, oldest first, left to "
+                seen += [f"The last moments of the watch, each the whole screen, {FILM_GAP:g} seconds apart, oldest first, left to "
                          "right then down. Work out from them where things were when the rules should have acted:",
                          Image(data=hands.film, format="jpeg")]
             return seen

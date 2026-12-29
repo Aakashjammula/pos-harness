@@ -1,31 +1,68 @@
 import QtQuick
 
-// Circles, boxes, arrows and notes, read from the file named last on the
-// command line. Places are on a grid of 0 to 1000 over the whole screen.
+// Persistent click-through overlay for circles, boxes, arrows, notes, numbers,
+// and the AI pointer / click-ripple indicator. Places are on a 0 to 1000 grid.
 Item {
     id: root
     property bool ready: false
     property var marks: []
+    property int version: 0
+    property int fails: 0
+    property string url: ""
+    property string key: ""
     readonly property color accent: "#10a37f"
 
     function px(v) { return v / 1000 * width; }
     function py(v) { return v / 1000 * height; }
+
+    function poll() {
+        const r = new XMLHttpRequest();
+        r.onreadystatechange = () => {
+            if (r.readyState !== XMLHttpRequest.DONE) return;
+            if (r.status !== 200) {
+                if (++fails > 5) Qt.quit(); else again.start();
+                return;
+            }
+            fails = 0;
+            const body = JSON.parse(r.responseText);
+            if (body.closed) { Qt.quit(); return; }
+            if (body.v !== version) {
+                version = body.v;
+                const next = body.marks || [];
+                marks = [];
+                marks = next;
+                if (next.length > 0 && body.seconds > 0) {
+                    ready = true;
+                    gone.interval = Math.max(50, body.seconds * 1000);
+                    gone.restart();
+                } else {
+                    gone.stop();
+                    ready = false;
+                }
+            }
+            again.start();
+        };
+        r.open("GET", url + "/?after=" + version);
+        r.setRequestHeader("X-Marks-Key", key);
+        r.send();
+    }
 
     Component.onCompleted: {
         const args = Qt.application.arguments;
         const r = new XMLHttpRequest();
         r.onreadystatechange = () => {
             if (r.readyState !== XMLHttpRequest.DONE) return;
-            const body = JSON.parse(r.responseText);
-            marks = body.marks;
-            gone.interval = body.seconds * 1000;
-            ready = true;
-            gone.start();
+            const link = JSON.parse(r.responseText);
+            url = link.url;
+            key = link.key;
+            poll();
         };
         r.open("GET", "file://" + args[args.length - 1]);
         r.send();
     }
-    Timer { id: gone; onTriggered: Qt.quit() }
+
+    Timer { id: again; interval: root.fails ? 300 : 10; onTriggered: root.poll() }
+    Timer { id: gone; onTriggered: { root.marks = []; root.ready = false; } }
 
     Repeater {
         model: root.marks
@@ -38,7 +75,7 @@ Item {
             readonly property real x2: kind === "box" ? root.px(modelData.at[2]) : x1
             readonly property real y2: kind === "box" ? root.py(modelData.at[3]) : y1
             readonly property real above: kind === "circle" ? y1 - 34 : kind === "box" ? Math.min(y1, y2) : y1
-            readonly property real below: kind === "circle" ? y1 + 34 : kind === "arrow" ? y1 + 74 : Math.max(y1, y2)
+            readonly property real below: kind === "circle" ? y1 + 34 : kind === "arrow" ? y1 + 74 : kind === "pointer" ? y1 + 36 : Math.max(y1, y2)
 
             Rectangle {
                 visible: mark.kind === "circle" || mark.kind === "box"
@@ -53,6 +90,58 @@ Item {
                     loops: 3
                     NumberAnimation { from: 1; to: 0.35; duration: 350 }
                     NumberAnimation { from: 0.35; to: 1; duration: 350 }
+                }
+            }
+            // Expanding click ripple ring centered at (x1, y1).
+            Rectangle {
+                id: ripple
+                visible: mark.kind === "ripple"
+                x: mark.x1 - 36
+                y: mark.y1 - 36
+                width: 72
+                height: 72
+                radius: 36
+                color: "transparent"
+                border { color: root.accent; width: 3 }
+                scale: 0.25
+                opacity: 0.95
+                ParallelAnimation {
+                    running: ripple.visible
+                    NumberAnimation { target: ripple; property: "scale"; from: 0.25; to: 1.5; duration: 550; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: ripple; property: "opacity"; from: 0.95; to: 0.0; duration: 550; easing.type: Easing.OutQuad }
+                }
+            }
+            // Sleek AI pointer arrow with tip at (x1, y1) that fades smoothly.
+            Canvas {
+                id: pointer
+                visible: mark.kind === "pointer"
+                x: mark.x1 - 2
+                y: mark.y1 - 2
+                width: 40
+                height: 44
+                opacity: 1.0
+                onPaint: {
+                    const c = getContext("2d");
+                    c.reset();
+                    c.beginPath();
+                    c.moveTo(2, 2);
+                    c.lineTo(2, 30);
+                    c.lineTo(11, 22);
+                    c.lineTo(18, 35);
+                    c.lineTo(24, 32);
+                    c.lineTo(17, 19);
+                    c.lineTo(28, 18);
+                    c.closePath();
+                    c.fillStyle = root.accent;
+                    c.fill();
+                    c.lineWidth = 2.2;
+                    c.strokeStyle = "#ffffff";
+                    c.stroke();
+                }
+                SequentialAnimation {
+                    running: pointer.visible
+                    PauseAnimation { duration: 450 }
+                    NumberAnimation { target: pointer; property: "opacity"; from: 1.0; to: 0.0; duration: 400; easing.type: Easing.OutQuad }
                 }
             }
             // The tip is at the place itself; the shaft comes from below right.

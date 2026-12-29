@@ -26,9 +26,11 @@ logger = logging.getLogger(__name__)
 COOKIE = "pos_token"  # http_headers.COOKIE; importing it would load FastAPI
 _AGAIN_SECONDS = 20.0  # how long "again" means the last quick command
 _NUMBERS_SECONDS = 30.0  # how long they stay on the screen
+_SPEAK_TTL = 5.0  # seconds to cache desktop.speak setting
 _LOST = "Lost the connection to pos."
 _MAX_STEPS = 30  # of one task, shown in the list
 _MAX_THOUGHT = 220  # the end of what the model is thinking
+_MAX_SESSIONS = 15  # recent sessions shown in the switcher
 
 
 class PosError(Exception):
@@ -133,6 +135,7 @@ class Talk:
         self._approvals = 0
         self._raw = ""  # the reply so far, Markdown and all
         self._thought = ""
+        self._speak_cache: tuple[bool, float] = (False, -_SPEAK_TTL)
         self.closed = False
         self._state: dict[str, Any] = {
             "v": 1,
@@ -142,6 +145,15 @@ class Talk:
             "asked": "",
             "reply": "",
             "steps": [],  # what was done for this message: {id, text, state: run, ok, bad or "", note}
+            "turns": [],  # full conversation history: {role: "user" | "assistant", text: str, steps: list[dict]}
+            "session_title": "",
+            "sessions": [],  # recent sessions: {id: str, title: str}
+            "thread_id": self._thread or "",
+            "model": model or "",
+            "permission_mode": permission_mode,
+            "live_voice": False,
+            "queued": "",
+            "pos_url": getattr(pos, "url", "") or "",
             "thought": "",
             "error": "",
             "notice": notice,
@@ -206,19 +218,24 @@ class Talk:
                 return False
             if self._state["busy"]:
                 self._next = f"{self._next}\n{text}".strip()
+                queued = self._next
                 steer = True
             else:
+                queued = ""
                 steer = False
         if steer:
+            self.update(queued=queued)
             self._halt("Changing course…")
             return True
         with self._changed:
             if self._state["busy"] or self._state["approval"]:
                 return False
-            run = self._begin(asked=labels.one_line(text, 200), steps=[])
+            run = self._begin(asked=labels.one_line(text, 200), steps=[], _user_text=text)
         try:
             if (said := self._help() if quick.is_help(text) else self.kept.answer(text)) is not None:
-                self.update(busy=False, line="", notice=said)
+                with self._changed:
+                    turns = [*self._state["turns"], {"role": "assistant", "text": said, "steps": []}]
+                self.update(busy=False, line="", notice=said, turns=turns)
                 return True
             parts = self.kept.routine(text)
         except KeptError as e:
@@ -267,7 +284,10 @@ class Talk:
             if run != self._run:
                 return
             text, self._next = self._next, ""
-        self.update(busy=False, stopping=False, line="", **shown)
+            turns = self._state["turns"]
+            if shown.get("notice"):
+                turns = [*turns, {"role": "assistant", "text": shown["notice"], "steps": []}]
+        self.update(busy=False, stopping=False, line="", queued="", turns=turns, **shown)
         if text:
             self.send(text)
 
@@ -287,6 +307,9 @@ class Talk:
     def stop(self) -> None:
         with self._changed:
             self._next = ""  # Stop means stop
+            had_queued = bool(self._state["queued"])
+        if had_queued:
+            self.update(queued="")
         self._hush()
         self._halt("Stopping…")
 
@@ -299,12 +322,21 @@ class Talk:
             self.update(error=str(e))
 
     def _read_out(self, text: str) -> None:
-        try:
-            on = (self.pos.call("GET", "/settings").get("desktop") or {}).get("speak")
-        except (PosError, AttributeError):
-            return
+        now = time.monotonic()
+        cached_on, fetched_at = self._speak_cache
+        if now - fetched_at < _SPEAK_TTL:
+            on = cached_on
+        else:
+            try:
+                on = bool((self.pos.call("GET", "/settings").get("desktop") or {}).get("speak"))
+            except (PosError, AttributeError):
+                return
+            self._speak_cache = (on, now)
         if on:
             self._say(text)
+
+    def set_live_voice(self, on: bool) -> None:
+        self.update(live_voice=bool(on))
 
     def _halt(self, line: str) -> None:
         with self._changed:
@@ -324,8 +356,54 @@ class Talk:
         with self._changed:
             self._run += 1  # whatever the old chat still says is not shown
             self._thread = None
+            self._next = ""
         self._save(thread_id=None)
-        self.update(busy=False, stopping=False, line="", asked="", reply="", steps=[], thought="", error="", notice="", approval=None)
+        self.update(
+            busy=False, stopping=False, line="", asked="", reply="", steps=[], turns=[],
+            session_title="", thread_id="", queued="", thought="", error="", notice="", approval=None,
+        )
+
+    def list_sessions(self) -> list[dict[str, str]]:
+        """Fetches recent sessions from pos and updates the bubble's session list."""
+        try:
+            raw = self.pos.call("GET", "/sessions")
+        except PosError:
+            return self._state["sessions"]
+        if not isinstance(raw, list):
+            return self._state["sessions"]
+        sessions: list[dict[str, str]] = []
+        for item in raw:
+            if isinstance(item, dict) and item.get("id"):
+                sessions.append({"id": str(item["id"]), "title": str(item.get("title") or "Untitled")})
+                if len(sessions) >= _MAX_SESSIONS:
+                    break
+        changes: dict[str, Any] = {"sessions": sessions}
+        with self._changed:
+            thread = self._thread
+            current_title = self._state["session_title"]
+        if thread and not current_title:
+            matched = next((s["title"] for s in sessions if s["id"] == thread), "")
+            if matched:
+                changes["session_title"] = matched
+        self.update(**changes)
+        return sessions
+
+    def switch_session(self, thread_id: str) -> None:
+        """Stops the current run and loads another saved session."""
+        if not thread_id:
+            return
+        self.stop()
+        with self._changed:
+            self._run += 1
+            self._thread = thread_id
+            self._next = ""
+            title = next((s["title"] for s in self._state["sessions"] if s["id"] == thread_id), "")
+        self._save(thread_id=thread_id)
+        self.update(
+            busy=False, stopping=False, line="", asked="", reply="", steps=[], turns=[],
+            session_title=title, thread_id=thread_id, queued="", thought="", error="", notice="", approval=None,
+        )
+        self.restore()
 
     def move(self, right: int, bottom: int) -> None:
         self._save(right=right, bottom=bottom)
@@ -333,8 +411,8 @@ class Talk:
             self._state.update(right=right, bottom=bottom)
 
     def restore(self) -> None:
-        """Picks the last chat up again: its last reply, and a request that
-        is still waiting for an answer."""
+        """Picks the last chat up again: all its turns, its last reply, and a
+        request that is still waiting for an answer."""
         thread = self._thread
         if not thread:
             return
@@ -344,20 +422,54 @@ class Talk:
             if e.status == 404:  # deleted since
                 self._thread = None
                 self._save(thread_id=None)
+                self.update(thread_id="")
             return
         with self._changed:
             if self._state["busy"] or self._thread != thread:
                 return
-        replies = [t["text"] for t in saved.get("turns") or [] if t.get("role") != "user" and t.get("text")]
-        self.update(reply=labels.plain(replies[-1]) if replies else "", approval=self._approval(saved.get("pending_approval")))
+            known_title = next((s["title"] for s in self._state["sessions"] if s["id"] == thread), "")
+        turns: list[dict[str, Any]] = []
+        for t in saved.get("turns") or []:
+            if not isinstance(t, dict):
+                continue
+            role = "user" if t.get("role") == "user" else "assistant"
+            text = labels.plain(str(t.get("text") or ""))
+            steps: list[dict[str, str]] = []
+            if isinstance(t.get("steps"), list):
+                steps = [s for s in t["steps"] if isinstance(s, dict)]
+            elif isinstance(t.get("tool_calls"), list):
+                for tc in t["tool_calls"]:
+                    if isinstance(tc, dict):
+                        tool_name = str(tc.get("name") or tc.get("tool") or "")
+                        args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                        if tool_name:
+                            steps.append({"id": str(tc.get("id") or ""), "text": labels.step(tool_name, args), "state": "ok", "note": ""})
+            if text or steps:
+                turns.append({"role": role, "text": text, "steps": steps})
+        user_turns = [t for t in turns if t["role"] == "user" and t["text"]]
+        assistant_turns = [t for t in turns if t["role"] != "user" and t["text"]]
+        title = str(saved.get("title") or "") or known_title or (labels.one_line(user_turns[0]["text"], 60) if user_turns else "")
+        self.update(
+            turns=turns,
+            session_title=title,
+            thread_id=thread,
+            asked=labels.one_line(user_turns[-1]["text"], 200) if user_turns else "",
+            reply=assistant_turns[-1]["text"] if assistant_turns else "",
+            approval=self._approval(saved.get("pending_approval")),
+        )
 
     # -- one reply -------------------------------------------------------------------
 
-    def _begin(self, **changes: Any) -> int:
+    def _begin(self, _user_text: str | None = None, **changes: Any) -> int:
         self._run += 1
         self._asked_stop = False
         self._raw = self._thought = ""
-        self.update(busy=True, stopping=False, line="Thinking…", reply="", thought="", error="", notice="", approval=None, **changes)
+        user_msg = _user_text if _user_text is not None else changes.get("asked")
+        if user_msg:
+            changes["turns"] = [*self._state["turns"], {"role": "user", "text": str(user_msg), "steps": []}]
+            if not self._state["session_title"]:
+                changes.setdefault("session_title", labels.one_line(str(user_msg), 60))
+        self.update(busy=True, stopping=False, line="Thinking…", reply="", thought="", error="", notice="", approval=None, queued="", **changes)
         return self._run
 
     def _start(self, run: int, body: dict) -> None:
@@ -395,7 +507,7 @@ class Talk:
                     text, self._next = self._next, ""
                     waiting = self._state["approval"]
                 steps = self._state["steps"] if waiting else [{**s, "state": ""} if s["state"] == "run" else s for s in self._state["steps"]]
-                self.update(busy=False, stopping=False, line="", steps=steps, thought="")
+                self.update(busy=False, stopping=False, line="", steps=steps, thought="", queued="")
                 if text and waiting:
                     self.update(notice=f"Not sent: {labels.one_line(text, 80)}. Answer this first, then say it again.")
                 elif text:
@@ -409,6 +521,7 @@ class Talk:
                 self._thread = thread
         if current:
             self._save(thread_id=thread)
+            self.update(thread_id=thread)
         if stop:
             self._ask_stop(thread)
 
@@ -472,7 +585,13 @@ class Talk:
         elif data.get("plan"):
             notice = "A plan is waiting for you in pos."
         text = labels.plain(str(data.get("text") or "")) or self._state["reply"]
-        self.update(reply=text, notice=notice, approval=self._approval(data.get("approval")))
+        approval = self._approval(data.get("approval"))
+        changes: dict[str, Any] = {"reply": text, "notice": notice, "approval": approval}
+        if not approval:
+            steps = [{**s, "state": ""} if s["state"] == "run" else s for s in self._state["steps"]]
+            if text or steps:
+                changes["turns"] = [*self._state["turns"], {"role": "assistant", "text": text, "steps": steps}]
+        self.update(**changes)
         if text and not notice and not data.get("approval"):
             threading.Thread(target=self._read_out, args=(text,), daemon=True).start()
 

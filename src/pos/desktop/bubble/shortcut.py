@@ -1,4 +1,4 @@
-"""Meta+Backspace stops pos from anywhere, on KDE, while the bubble is open.
+"""Meta+Shift+Backspace stops pos from anywhere, on KDE, while the bubble is open.
 
 Not Esc by itself: taking that key would take it from every app, and seeing
 every key to notice it would show pos all that is typed. KDE accepts a
@@ -8,12 +8,13 @@ first whether it is free. Elsewhere `pos stop` can be put on one by hand.
 
 from __future__ import annotations
 
+import atexit
 import threading
 from collections.abc import Callable
 from typing import Any
 
 _META, _SHIFT, _BACKSPACE = 0x10000000, 0x02000000, 0x01000003  # as Qt numbers them
-CHOICES = (("Meta+Backspace", _META | _BACKSPACE), ("Meta+Shift+Backspace", _META | _SHIFT | _BACKSPACE))
+CHOICES = (("Meta+Shift+Backspace", _META | _SHIFT | _BACKSPACE), ("Meta+Backspace", _META | _BACKSPACE))
 _ACTION = ["pos-bubble", "stop", "pos", "Stop pos"]
 _USE_THESE = 2 | 4  # active now; not whatever was saved before
 
@@ -45,6 +46,7 @@ class StopShortcut:
             self.keys = ""
             self.close()
             return False
+        atexit.register(self.close)
         threading.Thread(target=self._listen, daemon=True).start()
         return True
 
@@ -75,6 +77,7 @@ class StopShortcut:
 
     def close(self) -> None:
         """Gives the keys back."""
+        atexit.unregister(self.close)
         self._closed = True
         conn, self._conn = self._conn, None
         if conn is None:

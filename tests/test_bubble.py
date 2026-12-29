@@ -39,6 +39,7 @@ class MockPos:
     def __init__(self) -> None:
         self.replies: list = []
         self.sessions: dict[str, dict] = {}
+        self.sessions_list: list[dict] = []
         self.seen: list[tuple[str, dict, dict]] = []
         self.stopped = threading.Event()
         mock = self
@@ -55,6 +56,9 @@ class MockPos:
                 self.wfile.write(raw)
 
             def do_GET(self):
+                if self.path == "/sessions":
+                    self._json(mock.sessions_list)
+                    return
                 found = mock.sessions.get(self.path.rpartition("/")[2])
                 self._json(found or {"detail": "session not found"}, 200 if found else 404)
 
@@ -335,9 +339,80 @@ def test_the_last_chat_and_its_approval_come_back(pos_mock, tmp_path):
     assert (talk.state()["right"], talk.state()["bottom"]) == (5, 72)
     talk.restore()
     assert talk.state()["reply"] == "a" and talk.state()["approval"]
+    assert talk.state()["turns"] == [
+        {"role": "user", "text": "q", "steps": []},
+        {"role": "assistant", "text": "a", "steps": []},
+    ]
+    assert talk.state()["asked"] == "q"
     del pos_mock.sessions["t1"]
     talk.restore()
     assert talk._thread is None and json.loads(store.read_text())["thread_id"] is None
+
+
+def test_multi_turn_history_is_preserved_and_cleared_on_new_chat(talk, pos_mock):
+    pos_mock.replies = [
+        [("session", {"id": "t1"}), ("activity", {"id": "1", "tool": "execute", "args": {"command": "ls"}}),
+         ("activity_result", {"id": "1", "result": "ok"}), ("done", {"text": "**First** reply"})],
+        [("done", {"text": "Second reply"})],
+    ]
+    assert talk.state()["model"] == "m1"
+    assert talk.state()["permission_mode"] == "auto"
+    assert talk.state()["live_voice"] is False
+    assert talk.state()["pos_url"] == pos_mock.url
+
+    assert talk.send("hello")
+    s1 = _idle(talk)
+    assert len(s1["turns"]) == 2
+    assert s1["turns"][0] == {"role": "user", "text": "hello", "steps": []}
+    assert s1["turns"][1]["role"] == "assistant"
+    assert s1["turns"][1]["text"] == "First reply"
+    assert len(s1["turns"][1]["steps"]) == 1 and s1["turns"][1]["steps"][0]["state"] == "ok"
+    assert s1["session_title"] == "hello"
+
+    assert talk.send("follow up")
+    s2 = _idle(talk)
+    assert [(t["role"], t["text"]) for t in s2["turns"]] == [
+        ("user", "hello"),
+        ("assistant", "First reply"),
+        ("user", "follow up"),
+        ("assistant", "Second reply"),
+    ]
+    assert s2["reply"] == "Second reply"
+
+    talk.new_chat()
+    s3 = talk.state()
+    assert s3["turns"] == [] and s3["session_title"] == "" and s3["reply"] == "" and s3["thread_id"] == ""
+
+
+def test_list_sessions_and_switch_session(talk, pos_mock, tmp_path):
+    pos_mock.sessions_list = [{"id": f"s{i}", "title": f"Chat {i}"} for i in range(20)]
+    pos_mock.sessions["s2"] = {
+        "title": "Chat 2",
+        "turns": [
+            {"role": "user", "text": "old q"},
+            {"role": "assistant", "text": "**old a**"},
+            {"role": "user", "text": "next q"},
+            {"role": "assistant", "text": "next a"},
+        ],
+    }
+    listed = talk.list_sessions()
+    assert len(listed) == 15
+    assert talk.state()["sessions"][0] == {"id": "s0", "title": "Chat 0"}
+
+    talk.switch_session("s2")
+    state = talk.state()
+    assert talk._thread == "s2"
+    assert state["thread_id"] == "s2"
+    assert state["session_title"] == "Chat 2"
+    assert state["asked"] == "next q"
+    assert state["reply"] == "next a"
+    assert [(t["role"], t["text"]) for t in state["turns"]] == [
+        ("user", "old q"),
+        ("assistant", "old a"),
+        ("user", "next q"),
+        ("assistant", "next a"),
+    ]
+    assert json.loads((tmp_path / "bubble.json").read_text())["thread_id"] == "s2"
 
 
 # -- the window ---------------------------------------------------------------------
@@ -426,9 +501,15 @@ def test_the_next_view_is_tried_when_one_fails(tmp_path, monkeypatch):
     server.close()
 
 
-def test_window_actions(talk, tmp_path):
+def test_window_actions(talk, pos_mock, tmp_path, monkeypatch):
     quit_ = threading.Event()
-    mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send, command=("true",))
+    started = []
+    stopped = []
+    mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send, command=("true",), on_stop=talk.stop)
+    monkeypatch.setattr(mic, "start", lambda continuous=False: started.append(continuous))
+    monkeypatch.setattr(mic, "stop", lambda: stopped.append(True))
+    opened = []
+    monkeypatch.setattr(helper.subprocess, "Popen", lambda cmd, **kw: opened.append(cmd))
     rect = tmp_path / "rect.json"
     act = helper.actions(talk, mic, quit_, rect)
     act({"do": "move", "right": 10, "bottom": 20})
@@ -437,6 +518,18 @@ def test_window_actions(talk, tmp_path):
     act({"do": "where", "x": 1.4, "y": 2, "width": 3, "height": 4, "screen": "eDP-1"})
     act({"do": "where", "x": None})
     assert {k: json.loads(rect.read_text())[k] for k in ("x", "y", "width", "height")} == {"x": 1, "y": 2, "width": 3, "height": 4}
+    act({"do": "live", "on": True})
+    assert talk.state()["live_voice"] is True and started == [True]
+    act({"do": "live", "on": False})
+    assert talk.state()["live_voice"] is False and len(stopped) == 1
+    pos_mock.sessions_list = [{"id": "s9", "title": "Nine"}]
+    pos_mock.sessions["s9"] = {"title": "Nine", "turns": [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hey"}]}
+    act({"do": "sessions"})
+    _until(lambda: talk.state()["sessions"] == [{"id": "s9", "title": "Nine"}])
+    act({"do": "switch", "id": "s9"})
+    _until(lambda: talk.state()["reply"] == "hey")
+    act({"do": "open_pos"})
+    assert opened == [["xdg-open", f"{pos_mock.url}/?session=s9"]]
     act({"do": "unknown"})
     assert not quit_.is_set()
     act({"do": "quit"})
@@ -482,6 +575,59 @@ def test_one_spoken_message(monkeypatch, said, heard, error):
     _until(lambda: state.get("voice") == "off")
     time.sleep(0.05)
     assert got == heard and state.get("error", "") == error
+
+
+@pytest.mark.parametrize("said", [
+    [{"type": "ready"}, {"type": "command", "name": "stop"}],
+    [{"type": "ready"}, {"type": "turn", "text": "stop now"}],
+])
+def test_mic_invokes_on_stop_callback(monkeypatch, said):
+    import websockets.sync.client as client
+
+    monkeypatch.setattr(client, "connect", lambda *a, **kw: FakeSocket(said))
+    state, got, stops = {}, [], []
+    mic = Mic(
+        "http://127.0.0.1:9",
+        {"Cookie": "c", "Origin": "o"},
+        lambda **kw: state.update(kw),
+        got.append,
+        command=(sys.executable, "-c", "import sys,time; sys.stdout.buffer.write(bytes(1280)); sys.stdout.flush(); time.sleep(20)"),
+        on_stop=lambda: stops.append(True),
+    )
+    mic.start()
+    _until(lambda: state.get("voice") == "off")
+    _until(lambda: len(stops) == 1)
+    assert got == [] and stops == [True]
+
+
+def test_mic_continuous_live_mode_stays_open_across_turns(monkeypatch):
+    import websockets.sync.client as client
+
+    said = [
+        {"type": "ready"},
+        {"type": "turn", "text": "first command"},
+        {"type": "command", "name": "stop"},
+        {"type": "turn", "text": "second command"},
+    ]
+    monkeypatch.setattr(client, "connect", lambda *a, **kw: FakeSocket(said))
+    state, got, stops = {}, [], []
+    mic = Mic(
+        "http://127.0.0.1:9",
+        {"Cookie": "c", "Origin": "o"},
+        lambda **kw: state.update(kw),
+        got.append,
+        command=(sys.executable, "-c", "import sys,time; sys.stdout.buffer.write(bytes(1280)); sys.stdout.flush(); time.sleep(20)"),
+        on_stop=lambda: stops.append(True),
+    )
+    mic.start(continuous=True)
+    _until(lambda: len(got) == 2 and len(stops) == 1)
+    assert mic.live is True
+    assert state.get("voice") == "listening"
+    assert got == ["first command", "second command"]
+    assert stops == [True]
+    mic.stop()
+    _until(lambda: state.get("voice") == "off")
+    assert mic.live is False
 
 
 # -- pos's side ----------------------------------------------------------------------------

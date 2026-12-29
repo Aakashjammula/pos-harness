@@ -401,8 +401,8 @@ class Desktop:
             window = window.parent
         text = text.replace("\r", "").replace("\t", " ")  # Tab would leave the field
         lines = text.split("\n") if many else [" ".join(text.split("\n"))]
-        steps = [("press", "ctrl+End")] if add else [("press", "ctrl+a")] if length else []
-        if not add and length and not text:
+        steps = [("press", "ctrl+End")] if add else [("press", "ctrl+a")]
+        if not add and not text:
             steps.append(("press", "Backspace"))
         for i, line in enumerate(lines):
             if i:

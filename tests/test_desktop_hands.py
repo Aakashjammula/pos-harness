@@ -15,7 +15,7 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from PIL import Image
 
 from pos import agent, mcp
-from pos.desktop import guard, hands, marks, quick
+from pos.desktop import guard, hands, marks, quick, reflex
 from pos.desktop.atspi import DesktopError, Stopped
 from pos.desktop.games import Games
 from pos.desktop.hands import Hands, find_app, keysym, parse
@@ -69,7 +69,7 @@ def make(front=GAME, under=None, name=""):
 
 def test_steps_are_read():
     steps = parse('click 500 320\npress ctrl+c\npress ArrowRight 3\ntype "hi there"\nswipe 1 2 3 4\nscroll down')
-    assert [s.verb for s in steps] == ["click", "press", "press", "type", "drag", "scroll"]
+    assert [s.verb for s in steps] == ["click", "press", "press", "type", "swipe", "scroll"]
     assert steps[1].keys == (0xFFE3, ord("c")) and steps[2].count == 3 and steps[3].text == "hi there"
 
 
@@ -702,3 +702,213 @@ def test_without_saved_rules_nothing_is_pressed():
     with pytest.raises(DesktopError, match="No rules are saved"):
         h.do("chromium", "press space\nwatch 60 saved")
     assert screen.did == []
+
+
+# -- Phase 3 & 4: Y-scale fix, persistent overlay, fast swipe & sandboxed reflex --------
+
+
+def test_hide_scales_x_and_y_independently():
+    h, screen, _ = make()
+    screen.size = (2000, 1000)  # 2:1 logical screen
+    picture = Image.new("RGB", (100, 200), "white")  # 1:2 picture (scale_x=0.05, scale_y=0.2)
+    # Private window covers x in [0, 1000] -> [0, 50], y in [500, 1000] -> [100, 200]
+    stack = [("Passwords", "org.keepassxc.KeePassXC", (0, 500, 1000, 500), True)]
+    h._open()
+    assert h._hide(picture, stack)
+    assert picture.getpixel((25, 150)) == (0, 0, 0)  # inside masked bottom-left
+    assert picture.getpixel((25, 50)) == (255, 255, 255)  # above masked region
+    assert picture.getpixel((75, 150)) == (255, 255, 255)  # right of masked region
+
+
+def test_fast_colour_lut_matches_colours_accurately():
+    samples = [
+        ((238, 51, 51), "red"),
+        ((255, 170, 0), "orange"),
+        ((240, 230, 30), "yellow"),
+        ((60, 210, 90), "green"),
+        ((30, 210, 220), "cyan"),
+        ((40, 80, 220), "blue"),
+        ((160, 50, 220), "purple"),
+        ((240, 80, 180), "pink"),
+        ((250, 250, 250), "white"),
+        ((128, 128, 128), "grey"),
+        ((10, 10, 10), "black"),
+        ((101, 67, 33), "brown"),
+    ]
+    for rgb, expected in samples:
+        assert hands.fast_colour(*rgb) == expected
+        pic = Image.new("RGB", (40, 40), rgb)
+        assert hands._shows(pic, (0, 0, 1000, 1000), expected)
+
+
+def test_swipe_step_parsing_and_fast_execution():
+    steps = parse("swipe 100 500 900 500\nswipe up")
+    assert steps[0].verb == "swipe" and steps[0].numbers == (100, 500, 900, 500)
+    assert steps[1].verb == "swipe" and steps[1].numbers == (500, 650, 500, 350)
+
+    slept = []
+    h, screen, _ = make()
+    h._sleep = lambda s: slept.append(s)
+    h._one(screen, "chromium", steps[0])
+    moves = [d for d in screen.did if d[0] == "move"]
+    buttons = [d for d in screen.did if d[0] == "button"]
+    assert len(moves) == 5  # initial glide + 4 fast swipe steps
+    assert buttons == [("button", "left", True), ("button", "left", False)]
+    assert sum(slept) < 0.05  # ~24ms instead of 120ms for drag
+
+
+def test_watch_rest_ms_option():
+    step = parse("watch 30 rest 100\nif 1 1 is red: press Up")[0]
+    assert step.numbers == (30,) and step.rest == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("bad_code", [
+    "import os\ndef decide(frame, state):\n    return None",
+    "from pathlib import Path\ndef decide(frame, state):\n    return None",
+    "def decide(frame, state):\n    return open('/etc/passwd').read()",
+    "def decide(frame, state):\n    return eval('1+1')",
+    "def decide(frame, state):\n    return getattr(frame, '_img')",
+    "def decide(frame, state):\n    return frame.__class__.__mro__",
+    "def decide(frame, state):\n    return frame._img",
+    "class Evil:\n    pass\ndef decide(frame, state):\n    return None",
+    "def decide(frame, state):\n    try:\n        return None\n    except Exception:\n        return None",
+    "def other(frame, state):\n    return None",
+    "def decide(frame):\n    return None",
+])
+def test_reflex_sandbox_rejects_unsafe_code(bad_code):
+    with pytest.raises(DesktopError):
+        reflex.compile_reflex(bad_code)
+
+
+@pytest.mark.parametrize("bad_action", [
+    "type hello",
+    "press alt+F4",
+    "press ctrl+w",
+    "press Up; press Down",
+    "press Up\npress Down",
+    "watch 5",
+    123,
+])
+def test_reflex_validate_action_rejects_unsafe_steps(bad_action):
+    with pytest.raises(DesktopError):
+        reflex.validate_action(bad_action)
+
+
+def test_reflex_runs_inside_hands_do_and_uses_frame_helpers():
+    h, screen, _ = make()
+    frames = iter([
+        Image.new("RGB", (40, 40), (20, 20, 20)),     # initial `before` snapshot in do()
+        Image.new("RGB", (40, 40), (20, 20, 20)),     # dark frame 1
+        Image.new("RGB", (40, 40), (230, 230, 230)),  # bright frame 2 -> diff + high luma
+        Image.new("RGB", (40, 40), (230, 40, 40)),    # red frame 3 -> stop
+    ])
+    last_img = [Image.new("RGB", (40, 40), (20, 20, 20))]
+
+    def latest():
+        img = next(frames, None)
+        if img is not None:
+            last_img[0] = img
+        return last_img[0]
+
+    news = iter([True, True, True, False])
+    screen.latest = latest
+    screen.wait_news = lambda *_a: next(news, False)
+
+    code = (
+        "watch 2 rest 0 reflex\n"
+        "def decide(frame, state):\n"
+        "    prev = state.get('prev')\n"
+        "    state['prev'] = frame\n"
+        "    if frame.has_colour(0, 0, 1000, 1000, 'red'):\n"
+        "        return 'stop'\n"
+        "    if frame.box_diff(prev, 0, 0, 1000, 1000) > 50 and frame.box_luma(0, 0, 1000, 1000) > 150:\n"
+        "        return 'swipe up'\n"
+        "    return None\n"
+    )
+    _, said = h.do("chromium", code)
+    assert "Error" not in said
+    assert ("button", "left", True) in screen.did
+    assert "Rules used: 1. 2 times." in said
+
+
+def test_reflex_aborts_when_frame_budget_exceeded(monkeypatch):
+    h, screen, _ = make()
+    clock = [100.0]
+
+    def fake_monotonic():
+        clock[0] += 0.06  # every call advances 60ms > 50ms budget
+        return clock[0]
+
+    monkeypatch.setattr(hands.time, "monotonic", fake_monotonic)
+    screen.wait_news = lambda *_a: True
+    code = "watch 10 rest 0 reflex\ndef decide(frame, state):\n    return None\n"
+    _, said = h.do("chromium", code)
+    assert "50ms" in said
+
+
+def test_persistent_marks_overlay_lifecycle(monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    overlay = marks.Marks()
+    spawned = []
+
+    class FakeProc:
+        def __init__(self, key_path):
+            self._alive = True
+            self.key_path = key_path
+
+        def poll(self):
+            return None if self._alive else 0
+
+        def terminate(self):
+            self._alive = False
+
+        def kill(self):
+            self._alive = False
+
+        def wait(self, timeout=None):
+            self._alive = False
+            return 0
+
+    def fake_popen(cmd, **_kw):
+        proc = FakeProc(cmd[-1])
+        spawned.append(proc)
+        # Simulate QML connecting to the local HTTP server
+        info = json.loads(open(proc.key_path, encoding="utf-8").read())
+        req = urllib.request.Request(f"{info['url']}/?after=0", headers={marks.KEY_HEADER: info["key"]})
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            body = json.loads(resp.read().decode())
+            assert body["v"] >= 1
+        return proc
+
+    monkeypatch.setattr(marks, "_drawer", lambda _env: (["qml6", "--transparent", "Marks.qml"], {}))
+    monkeypatch.setattr(marks.subprocess, "Popen", fake_popen)
+
+    try:
+        out1 = overlay.draw([{"kind": "circle", "at": [500, 500], "text": "here"}], 10)
+        assert "Showing 1 mark" in out1 and len(spawned) == 1
+
+        # Second draw reuses the same persistent process without respawning!
+        out2 = overlay.draw([{"kind": "arrow", "at": [200, 300], "text": "next"}], 5)
+        assert "Showing 1 mark" in out2 and len(spawned) == 1
+
+        # Unauthorized request without key is rejected with 403
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(f"{overlay._server.url}/?after=0", timeout=2)
+        assert exc.value.code == 403
+
+        # pulse() updates marks non-blockingly with ripple + pointer
+        overlay.pulse(400, 600, "click")
+        state = overlay._state(after=0, timeout=0.1)
+        assert [m["kind"] for m in state["marks"]] == ["ripple", "pointer"]
+        assert state["marks"][1]["at"] == [400, 600]
+
+        # clear() empties marks without killing the persistent process
+        overlay.clear()
+        state = overlay._state(after=0, timeout=0.1)
+        assert state["marks"] == [] and spawned[0].poll() is None
+    finally:
+        overlay.close()
+
+    assert spawned[0].poll() == 0 and overlay._server is None
