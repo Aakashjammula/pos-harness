@@ -153,14 +153,18 @@ Item {
     MouseArea {
         property point from
         property bool dragging: false
+        property double lastMove: 0
         anchors.fill: parent
         cursorShape: dragging ? Qt.ClosedHandCursor : Qt.ArrowCursor
-        onPressed: (m) => { from = Qt.point(m.x, m.y); dragging = false; }
+        onPressed: (m) => { from = Qt.point(m.x, m.y); dragging = false; lastMove = 0; }
         onPositionChanged: (m) => {
-            const dx = m.x - from.x, dy = m.y - from.y;
+            const dx = Math.round(m.x - from.x), dy = Math.round(m.y - from.y);
             if (!dragging && Math.abs(dx) + Math.abs(dy) < 6) return;
+            const now = Date.now();
+            if (dragging && now - lastMove < 28) return;  // wait for compositor commit so Wayland doesn't double-count
             dragging = true;
-            root.moved(dx, dy);
+            lastMove = now;
+            if (dx !== 0 || dy !== 0) root.moved(dx, dy);
         }
         onReleased: {
             if (dragging) root.dropped();

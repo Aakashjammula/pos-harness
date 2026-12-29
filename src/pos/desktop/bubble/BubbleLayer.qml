@@ -32,12 +32,10 @@ Window {
 
     // Told to pos, so the agent's mouse can be kept off this window.
     function where() { bubble.act({ do: "where", x: Screen.virtualX + Screen.width - win.LayerShell.Window.margins.right - width, y: Screen.virtualY + Screen.height - win.LayerShell.Window.margins.bottom - height, width: width, height: height, screen: Screen.name }); }
-    Timer { id: told; interval: 30; onTriggered: win.where() }
+    Timer { id: told; interval: 80; onTriggered: win.where() }
     onVisibleChanged: if (visible) told.restart()
     onWidthChanged: told.restart()
     onHeightChanged: told.restart()
-    onRightChanged: told.restart()
-    onBottomChanged: told.restart()
     Timer { id: back; interval: 30; onTriggered: win.handingBack = false }
 
     Bubble {
@@ -47,11 +45,11 @@ Window {
         // KWin leaves the keyboard here even once it is refused. Showing the
         // window afresh gives it back to the app that had it.
         onTypingChanged: if (!typing && win.active) { win.handingBack = true; back.start(); }
-        onPlaced: (r, b) => { win.right = r; win.bottom = b; }
+        onPlaced: (r, b) => { win.right = r; win.bottom = b; told.restart(); }
         onMoved: (dx, dy) => {
-            win.right = Math.max(0, Math.min(win.right - dx, Screen.width - win.width));
-            win.bottom = Math.max(0, Math.min(win.bottom - dy, Screen.height - win.height));
+            win.right = Math.round(Math.max(0, Math.min(win.right - dx, Screen.width - win.width)));
+            win.bottom = Math.round(Math.max(0, Math.min(win.bottom - dy, Screen.height - win.height)));
         }
-        onDropped: act({ do: "move", right: win.right, bottom: win.bottom })
+        onDropped: { told.restart(); act({ do: "move", right: win.right, bottom: win.bottom }); }
     }
 }

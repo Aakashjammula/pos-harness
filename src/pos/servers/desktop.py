@@ -33,8 +33,9 @@ from mcp.server.fastmcp import FastMCP, Image
 
 from pos.desktop import guard
 from pos.desktop.atspi import Atspi, DesktopError, Stopped
-from pos.desktop.engine import Desktop
+from pos.desktop.engine import Desktop, clean, is_pos_title
 from pos.desktop.hands import FILM_GAP, GAME_HELP, Hands, find_app
+from pos.desktop.kwin import KWin
 from pos.desktop import quick
 from pos.desktop.kept import Notes
 from pos.desktop.lock import Locked, ScreenLock
@@ -202,7 +203,7 @@ def desktop_server(session: Session) -> FastMCP:
     @server.tool()
     async def desktop_windows() -> str:
         """List the open apps and their window titles."""
-        return await run(lambda d: d.windows())
+        return await run(lambda d: _all_windows(session, d))
 
     @server.tool()
     async def desktop_snapshot(app: str, find: str = "") -> str:
@@ -312,6 +313,50 @@ def desktop_server(session: Session) -> FastMCP:
         return await run(work)
 
     return server
+
+
+def _all_windows(session: Session, desktop: Desktop) -> str:
+    """AT-SPI readable windows plus visible non-AT-SPI windows (games, GLFW/SDL/Java apps) from KWin."""
+    base = desktop.windows()
+    kwin = getattr(session._hands, "_kwin", None)
+    owned = False
+    if kwin is None and "kde" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower():
+        try:
+            kwin = KWin()
+            owned = True
+        except (DesktopError, OSError, TimeoutError):
+            kwin = None
+    if kwin is None:
+        return base
+    try:
+        front, _ = kwin.look([])
+        stack = list(getattr(kwin, "stack", []))
+    except (DesktopError, OSError, TimeoutError):
+        return base
+    finally:
+        if owned:
+            kwin.close()
+    only = desktop.options.only_app.lower()
+    seen_titles = {line.lower() for line in base.splitlines()}
+    extra: list[str] = []
+    for title, app, _rect, solid in reversed(stack):
+        if not solid or not (title or app):
+            continue
+        if is_pos_title(title) or app == "pos-bubble" or guard.is_blocked(app, title):
+            continue
+        if only and only not in app.lower() and only not in title.lower():
+            continue
+        ct = clean(title, 100)
+        ca = clean(app) or "app"
+        if any(ct and f'"{ct.lower()}"' in s for s in seen_titles):
+            continue
+        active = " (active)" if front and front.title == title and front.app == app else ""
+        extra.append(f'{ca}: "{ct}"{active} (by sight)')
+    if not extra:
+        return base
+    if base.startswith("No open windows"):
+        return "Open windows, as app: title\n" + "\n".join(extra)
+    return base + "\n" + "\n".join(extra)
 
 
 def _show_numbers(session: Session) -> str:
