@@ -672,3 +672,22 @@ def test_typing_into_a_named_field_needs_its_window_in_front():
         with pytest.raises(DesktopError, match=why):
             h.type_into(App("b", "Chromium", 5), "Form", lambda focused=focused: focused, [("type", "x")])
         assert screen.did == []
+
+
+def test_a_watch_can_use_the_saved_rules(monkeypatch):
+    h, _, _ = make()
+    seen, rules = [], "if 1 1 is red: press Up\nif 2 2 is red: press Down\n"
+    monkeypatch.setattr(h, "_watch", lambda _s, _a, step: seen.append(step) or 0.0)
+    h.games = SimpleNamespace(best=lambda *_a: (rules, 40.0), keep=lambda *_a: None)
+    h.do("chromium", "press space\nwatch 60 saved")
+    assert seen[0].numbers == (60,) and len(seen[0].rules) == 2 and seen[0].text == rules  # kept again if it does better
+    h.do("chromium", "watch 60 saved\nif 3 3 is red: press Left")
+    assert len(seen[1].rules) == 1  # its own rules go first
+
+
+def test_without_saved_rules_nothing_is_pressed():
+    h, screen, _ = make()
+    h.games = SimpleNamespace(best=lambda *_a: None, keep=lambda *_a: None)
+    with pytest.raises(DesktopError, match="No rules are saved"):
+        h.do("chromium", "press space\nwatch 60 saved")
+    assert screen.did == []

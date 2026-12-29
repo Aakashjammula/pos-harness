@@ -3,7 +3,8 @@
 Working out watch rules takes a model several lost games. The ones that
 lasted longest are written down on this computer and shown when the same
 window is looked at again. They are only a suggestion: to use them the model
-has to send them itself, through the same approvals as any other steps.
+has to ask for them ("watch 60 saved"), through the same approvals as any
+other steps.
 """
 
 from __future__ import annotations

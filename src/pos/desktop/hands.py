@@ -70,6 +70,7 @@ if 300 300 700 400 has white: stop
 - After the colon: steps, with ; between them, or stop.
 - Rules have no memory. Test where the player is now as well as where the danger is, one rule for each case.
 - Danger must be seen early: watch areas it comes through well before it reaches the player.
+- watch SECONDS saved, with no rules after it, uses the ones pos saved from an earlier game here.
 - You get pictures of the last moments. After a loss move the areas or add rules, then start again.
 Colours: red orange yellow green cyan blue purple pink white grey black brown."""
 
@@ -136,6 +137,7 @@ class Step:
     count: int = 1
     rules: tuple[Rule, ...] = ()
     place: tuple[int, int] | None = None  # where to scroll; None: where the mouse is
+    saved: bool = False  # a watch with the rules kept from an earlier game
 
 
 def keysym(char: str) -> int:
@@ -236,14 +238,15 @@ def parse(steps: str) -> list[Step]:
             elif verb == "wait":
                 out.append(Step(verb, (min(5000, max(0, int(words[0]))),)))
             elif verb == "watch":
-                out.append(Step(verb, (int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0])))),)))
+                out.append(Step(verb, (int(min(MAX_WATCH - sum(s.numbers[0] for s in out if s.verb == "watch"), max(1, float(words[0])))),),
+                                saved=words[1:] == ["saved"]))
             else:
                 raise DesktopError(f"Unknown step {verb!r}. Use click, double, right, move, drag, press, hold, type, scroll, wait or watch.")
         except (ValueError, KeyError, IndexError):
             raise DesktopError(f"Can't read the step {clean(line, 80)!r}. Nothing was done.") from None
     if not out:
         raise DesktopError("No steps given.")
-    if any(s.verb == "watch" and not s.rules for s in out):
+    if any(s.verb == "watch" and not s.rules and not s.saved for s in out):
         raise DesktopError("watch needs rules on the lines after it, like: if 500 700 is red: press Up. Nothing was done.")
     if len(out) > MAX_STEPS:
         raise DesktopError(f"Too many steps: at most {MAX_STEPS} at once. Nothing was done.")
@@ -358,8 +361,9 @@ class Hands:
         elif recall and front and (best := self.games.best(front.app, front.title)):
             self._told_at = time.monotonic()
             where += (f"\nSaved by pos (your own rules from an earlier game here, not from the screen; they lasted {best[1]:.0f} seconds). "
-                      f"Start with these: press what starts the game, then watch with them. Move the places if the window is somewhere "
-                      f"else now:\n{best[0]}")
+                      "Playing by single presses is too slow. Press what starts the game, and on the next line of the same call write: "
+                      "watch 60 saved\nThat plays with these rules. Write them out yourself only to change them, or to move the places if the "
+                      f"window is somewhere else now:\n{best[0]}")
         if self.options.only_app or self.options.area != "all":
             what = " and ".join(filter(None, [self.options.only_app, self.options.area != "all" and f"the {self.options.area} half of the screen"]))
             where += f" The user shares only {what}: the rest is black, and off limits."
@@ -613,6 +617,11 @@ class Hands:
             self._sleep(0.2)
             if self._kwin is None and not self._belongs(front, app):
                 raise DesktopError(f"{app} isn't in front. Ask the user to click it, then try again.")
+        if any(s.saved and not s.rules for s in todo):
+            best = self.games.best(front.app, front.title) if front else None
+            if best is None:
+                raise DesktopError('No rules are saved for this game. Write them after the watch: steps "help" shows how. Nothing was done.')
+            todo = [parse(f"watch {s.numbers[0]}\n{best[0]}")[0] if s.saved and not s.rules else s for s in todo]
         # From here on, a mouse that moves without pos is the user's, also in a game played with keys.
         self._cursor, self._fired, self.film = getattr(self._kwin, "cursor", None), [], None
         self._hand_off = time.monotonic() + HAND_OFF
