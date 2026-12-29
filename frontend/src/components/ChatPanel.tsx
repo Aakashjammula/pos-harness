@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine, TurnAttachment } from "@/lib/types";
 import { ModelPicker } from "./ModelPicker";
 import { PlusMenu } from "./PlusMenu";
@@ -117,6 +117,10 @@ interface ChatPanelProps {
   pendingApproval?: Approval | null;
   /** Approves or denies the open approval card (used by voice "yes"/"no"). */
   onAnswerApproval?: (decision: "approve" | "reject") => void;
+  /** Hides the panel with CSS while keeping it mounted (preserves drafts, attachments, and queue). */
+  hidden?: boolean;
+  /** True when any modal, dialog, drawer, or alternate view is open so Esc does not stop a reply. */
+  overlayOpen?: boolean;
 }
 
 /** What "/" offers at the start of the box. */
@@ -185,6 +189,106 @@ function saveDraft(key: string, text: string) {
   }
 }
 
+// An answer is every bot line between two of your messages: a reply that
+// paused for approval is stored once per resume, but it is one answer.
+type TranscriptItem = { kind: "line"; line: TranscriptLine } | { kind: "answer"; lines: TranscriptLine[] };
+
+interface TranscriptListProps {
+  items: TranscriptItem[];
+  empty: boolean;
+  settled: boolean;
+  locked: boolean;
+  chatMode: boolean;
+  replying: boolean;
+  readOnly: boolean;
+  activity: string | null;
+  onOpenFile: (path: string) => void;
+  folderPath: string | null;
+  onUndo?: (snapshot: string) => void;
+  onResend?: (turnId: number, text: string) => void;
+  onSwitchVersion?: (turnId: number) => void;
+}
+
+/** Memoized message list so typing in the composer does not re-render the transcript. */
+const TranscriptList = memo(function TranscriptList({
+  items,
+  empty,
+  settled,
+  locked,
+  chatMode,
+  replying,
+  readOnly,
+  activity,
+  onOpenFile,
+  folderPath,
+  onUndo,
+  onResend,
+  onSwitchVersion,
+}: TranscriptListProps) {
+  const canAct = !replying && !readOnly;
+  const undoHandler = onUndo && canAct ? onUndo : undefined;
+
+  return (
+    <div className="px-4 sm:px-6">
+      <div className="mx-auto max-w-[720px] pt-8 pb-4">
+        {empty && settled && (
+          <div className="pt-[20vh] text-center text-sm text-text-faint">
+            {locked ? "Open a folder to start chatting." : chatMode ? "How can I help you today?" : "Ask something."}
+          </div>
+        )}
+        {items.map((item, index) => {
+          const latest = index === items.length - 1;
+          if (item.kind === "answer") {
+            const streaming = replying && latest;
+            return (
+              <div key={item.lines[0].id} className="mb-8 text-[16px] leading-7 break-words">
+                <AssistantMessage
+                  lines={item.lines}
+                  streaming={streaming}
+                  latest={latest}
+                  activity={streaming ? activity : null}
+                  onOpenFile={onOpenFile}
+                  root={folderPath}
+                  onUndo={undoHandler}
+                />
+              </div>
+            );
+          }
+          const line = item.line;
+          if (line.who === "system") {
+            return (
+              <div key={line.id} className="mb-6 flex justify-center">
+                <span className="text-center text-[13px] text-text-faint italic">{line.text}</span>
+              </div>
+            );
+          }
+          if (line.who === "error") {
+            return (
+              <div key={line.id} className="mb-8">
+                <div
+                  role="alert"
+                  className="max-w-full rounded-lg border border-danger/40 bg-danger-tint px-3.5 py-2.5 text-[14px] break-words whitespace-pre-wrap text-danger"
+                >
+                  {line.text}
+                </div>
+              </div>
+            );
+          }
+          return (
+            <UserMessage
+              key={line.id}
+              line={line}
+              canAct={canAct}
+              onResend={onResend}
+              onSwitch={onSwitchVersion}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 export function ChatPanel({
   lines,
   lineCountLabel,
@@ -246,6 +350,8 @@ export function ChatPanel({
   settingsVersion = 0,
   pendingApproval,
   onAnswerApproval,
+  hidden = false,
+  overlayOpen = false,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -272,10 +378,12 @@ export function ChatPanel({
   }, [restoreDraft, onDraftTaken]);
   // A message sent while a reply was still running; it goes when that ends.
   const [queued, setQueued] = useState<string | null>(null);
+  const queuedChatRef = useRef<number>(chatVersion);
   // A message queued in one chat must not be sent into the next one.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on chat change
     setQueued(null);
+    setQueuedVoice(null);
     setAttachments((prev) => {
       prev.forEach((a) => a.url && URL.revokeObjectURL(a.url));
       return [];
@@ -440,9 +548,9 @@ export function ChatPanel({
     }
   }, [voiceMode.active]);
 
-  // Flush queued voice turn as soon as the current reply finishes.
+  // Flush queued voice turn as soon as the current reply finishes (never while an approval is waiting).
   useEffect(() => {
-    if (replying || queuedVoice === null) return;
+    if (replying || pendingApproval || queuedVoice === null) return;
     lastTurnSentAtRef.current = performance.now();
     const timing =
       queuedVoice.speechEndMs !== undefined ? { speech_end_to_send_ms: queuedVoice.speechEndMs } : undefined;
@@ -450,7 +558,7 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- flush queue on reply end
     setQueuedVoice(null);
     setLevelChanged(false);
-  }, [replying, queuedVoice, onSendText]);
+  }, [replying, pendingApproval, queuedVoice, onSendText]);
 
   // Long tool filler: after 6 s of an active tool run with Speak replies on, say "Working on it." once per run.
   const toolRunning = !!activity;
@@ -702,7 +810,7 @@ export function ChatPanel({
   // cached prefix, so the next message reprocesses the whole thread at the
   // uncached rate. Cleared once that message is sent.
   const [levelChanged, setLevelChanged] = useState(false);
-  const started = lines.some((l) => l.usage);
+  const started = useMemo(() => lines.some((l) => l.usage), [lines]);
 
   function handleLevelChange(next: string) {
     if (next !== level && started) setLevelChanged(true);
@@ -715,14 +823,14 @@ export function ChatPanel({
   // Ctrl+U opens the file chooser, as in Claude.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && !locked) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && !locked && !hidden) {
         e.preventDefault();
         fileInputRef.current?.click();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [locked]);
+  }, [locked, hidden]);
 
   // Follows the reply as it streams -- but only while you are at the
   // bottom. Scrolled up to read, you stay put and get a "Jump to latest".
@@ -740,7 +848,12 @@ export function ChatPanel({
     setShowJump(!atBottom);
   };
   // A different chat, or a message you just sent, always goes to the end.
-  const lastYouId = [...lines].reverse().find((l) => l.who === "you")?.id;
+  const lastYouId = useMemo(() => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].who === "you") return lines[i].id;
+    }
+    return undefined;
+  }, [lines]);
   useEffect(() => {
     stuckRef.current = true;
   }, [chatVersion, lastYouId]);
@@ -748,11 +861,8 @@ export function ChatPanel({
     if (stuckRef.current) scrollToBottom();
   }, [lines, chatVersion, lastYouId]);
 
-  // An answer is every bot line between two of your messages: a reply that
-  // paused for approval is stored once per resume, but it is one answer.
-  type Item = { kind: "line"; line: TranscriptLine } | { kind: "answer"; lines: TranscriptLine[] };
   const items = useMemo(() => {
-    const out: Item[] = [];
+    const out: TranscriptItem[] = [];
     for (const line of lines) {
       const prev = out[out.length - 1];
       if (line.who === "bot" && prev?.kind === "answer") prev.lines.push(line);
@@ -762,15 +872,30 @@ export function ChatPanel({
     return out;
   }, [lines]);
 
-  // Esc stops a reply, as in Claude Code -- from anywhere on the page.
+  // Esc stops a reply, as in Claude Code -- from anywhere on the page,
+  // unless a menu, dialog, modal, drawer, or alternate view is open.
   useEffect(() => {
     if (!replying) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onStop();
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (hidden || overlayOpen || menu !== null || voiceSetupOpen) return;
+      if (showHelp) {
+        e.preventDefault();
+        setShowHelp(false);
+        return;
+      }
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-modal="true"]'
+        )
+      ) {
+        return;
+      }
+      onStop();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [replying, onStop]);
+  }, [replying, onStop, hidden, overlayOpen, menu, voiceSetupOpen, showHelp]);
 
   // Grows with the message, up to a cap, rather than a fixed one-line box.
   useEffect(() => {
@@ -856,6 +981,7 @@ export function ChatPanel({
     // as when this button turned into Stop under the cursor, cutting the
     // reply short.
     if (replying) {
+      queuedChatRef.current = chatVersion;
       setQueued(value);
       return;
     }
@@ -863,15 +989,20 @@ export function ChatPanel({
     setLevelChanged(false);
   }
 
-  // The queued message goes as soon as the reply in progress is over --
-  // however it ended.
+  // The queued message goes as soon as the reply in progress is over,
+  // unless an approval is waiting or the user switched chats.
   useEffect(() => {
-    if (replying || queued === null) return;
+    if (replying || pendingApproval || queued === null) return;
+    if (queuedChatRef.current !== chatVersion) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- drop stale queue from previous chat
+      setQueued(null);
+      return;
+    }
     onSendText(queued);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the queue empties as it sends
     setQueued(null);
     setLevelChanged(false);
-  }, [replying, queued, onSendText]);
+  }, [replying, pendingApproval, queued, chatVersion, onSendText]);
 
   // "Add file" mentions a file from the open folder: the agent reads files
   // in place, so there is nothing to upload -- an `@` opens the file picker.
@@ -886,7 +1017,7 @@ export function ChatPanel({
   }
 
   return (
-    <div className="flex h-dvh min-w-0 flex-1 flex-col">
+    <div className={`${hidden ? "hidden" : "flex"} h-dvh min-w-0 flex-1 flex-col`}>
       {/* topbar */}
       <div className="flex items-center justify-end gap-3 border-b border-border px-4 py-3 sm:px-6 sm:py-3.5">
         {onOpenSidebar && (
@@ -934,7 +1065,7 @@ export function ChatPanel({
             {activeProjectName}
           </button>
         )}
-        {lines.some((l) => l.usage) && (
+        {started && (
           <button
             type="button"
             onClick={onOpenTrace}
@@ -954,63 +1085,21 @@ export function ChatPanel({
       {/* transcript */}
       <div className="relative min-h-0 flex-1">
         <div className="chat-scroll h-full overflow-y-auto" ref={transcriptRef} onScroll={onTranscriptScroll}>
-          <div className="px-4 sm:px-6">
-            <div className="mx-auto max-w-[720px] pt-8 pb-4">
-              {lines.length === 0 && settled && (
-                <div className="pt-[20vh] text-center text-sm text-text-faint">
-                  {locked ? "Open a folder to start chatting." : chatMode ? "How can I help you today?" : "Ask something."}
-                </div>
-              )}
-              {items.map((item, index) => {
-                const latest = index === items.length - 1;
-                if (item.kind === "answer") {
-                  const streaming = replying && latest;
-                  return (
-                    <div key={item.lines[0].id} className="mb-8 text-[16px] leading-7 break-words">
-                      <AssistantMessage
-                        lines={item.lines}
-                        streaming={streaming}
-                        latest={latest}
-                        activity={activity}
-                        onOpenFile={onOpenFile}
-                        root={folderPath}
-                        onUndo={onUndo && !replying && !readOnly ? onUndo : undefined}
-                      />
-                    </div>
-                  );
-                }
-                const line = item.line;
-                if (line.who === "system") {
-                  return (
-                    <div key={line.id} className="mb-6 flex justify-center">
-                      <span className="text-center text-[13px] text-text-faint italic">{line.text}</span>
-                    </div>
-                  );
-                }
-                if (line.who === "error") {
-                  return (
-                    <div key={line.id} className="mb-8">
-                      <div
-                        role="alert"
-                        className="max-w-full rounded-lg border border-danger/40 bg-danger-tint px-3.5 py-2.5 text-[14px] break-words whitespace-pre-wrap text-danger"
-                      >
-                        {line.text}
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <UserMessage
-                    key={line.id}
-                    line={line}
-                    canAct={!replying && !readOnly}
-                    onResend={onResend}
-                    onSwitch={onSwitchVersion}
-                  />
-                );
-              })}
-            </div>
-          </div>
+          <TranscriptList
+            items={items}
+            empty={lines.length === 0}
+            settled={settled}
+            locked={locked}
+            chatMode={chatMode}
+            replying={replying}
+            readOnly={readOnly}
+            activity={activity}
+            onOpenFile={onOpenFile}
+            folderPath={folderPath}
+            onUndo={onUndo}
+            onResend={onResend}
+            onSwitchVersion={onSwitchVersion}
+          />
         </div>
         {showJump && lines.length > 0 && (
           <button

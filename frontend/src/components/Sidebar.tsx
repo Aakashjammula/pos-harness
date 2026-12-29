@@ -7,9 +7,10 @@ export type AppMode = "chat" | "code" | "desktop";
 
 const NAV_ROW =
   "flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text";
-// Takes no room until the row is hovered or focused, so a title gets the whole width.
+// Takes no room until the row is hovered or focused on mouse devices, so a title gets the whole width.
+// On touch devices (hover: none), keep actions visible and tappable since hover doesn't exist.
 const ROW_ACTION =
-  "w-0 shrink-0 overflow-hidden rounded py-1 text-text-faint opacity-0 group-hover:w-auto group-hover:px-1 group-hover:opacity-100 group-focus-within:w-auto group-focus-within:px-1 group-focus-within:opacity-100";
+  "w-0 shrink-0 overflow-hidden rounded py-1 text-text-faint opacity-0 group-hover:w-auto group-hover:px-1 group-hover:opacity-100 group-focus-within:w-auto group-focus-within:px-1 group-focus-within:opacity-100 [@media(hover:none)]:w-auto [@media(hover:none)]:px-1 [@media(hover:none)]:opacity-100";
 
 interface SidebarProps {
   appMode: AppMode;

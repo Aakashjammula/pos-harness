@@ -72,6 +72,10 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const browserFinalRef = useRef<string>("");
   const cancelledRef = useRef(false);
+  // Monotonic generation token bumped on every start/cancel/unmount/retry so an
+  // in-flight startup or transcription cannot leak a mic or flip state after a
+  // cancel or chat switch.
+  const sessionGenRef = useRef(0);
   // Set by stop() for the recording it is sending; cleared when a new one starts.
   const stoppingRef = useRef(false);
   // Set by the browser recognizer's onerror, so the onend that always follows keeps that message.
@@ -104,10 +108,18 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     setLevel(0);
   }, []);
 
+  const isStale = useCallback(
+    (gen: number) => !mountedRef.current || cancelledRef.current || sessionGenRef.current !== gen,
+    [],
+  );
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
+      sessionGenRef.current += 1;
       mountedRef.current = false;
+      cancelledRef.current = true;
+      startingRef.current = false;
       cleanupAudio();
       try {
         recognitionRef.current?.abort();
@@ -118,7 +130,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
   }, [cleanupAudio]);
 
   const sendClip = useCallback(
-    async (wavBlob: Blob, cfg: VoiceSettings | null) => {
+    async (wavBlob: Blob, cfg: VoiceSettings | null, gen: number) => {
       setState("transcribing");
       setError(null);
       try {
@@ -129,7 +141,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
           test: isTest,
         });
         // Cancelled while the server worked: don't put the text in.
-        if (cancelledRef.current || !mountedRef.current) return;
+        if (isStale(gen)) return;
         const text = res.text.trim();
         if (!text) {
           setFailedClip(null);
@@ -145,17 +157,17 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         setState("idle");
         onTranscript(text, res);
       } catch (e) {
-        if (cancelledRef.current || !mountedRef.current) return;
+        if (isStale(gen)) return;
         setFailedClip(wavBlob);
         setState("error");
         setError(e instanceof Error ? e.message : "Transcription failed.");
       }
     },
-    [isTest, onTranscript, overrideSettings],
+    [isStale, isTest, onTranscript, overrideSettings],
   );
 
   const startLocal = useCallback(
-    async (cfg: VoiceSettings) => {
+    async (cfg: VoiceSettings, gen: number) => {
       if (typeof window !== "undefined" && !window.isSecureContext) {
         setState("error");
         setError("Microphone access needs localhost or HTTPS (not plain http:// from another device).");
@@ -168,10 +180,9 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: micConstraints() });
-        // Cancelled or unmounted while the permission prompt was open: close this mic now.
-        if (!mountedRef.current || cancelledRef.current) {
+        // Cancelled, superseded, or unmounted while the permission prompt was open: close this mic now.
+        if (isStale(gen)) {
           stream.getTracks().forEach((t) => t.stop());
-          if (mountedRef.current) setState("idle");
           return;
         }
         streamRef.current = stream;
@@ -187,6 +198,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         processorRef.current = processor;
 
         processor.onaudioprocess = (ev) => {
+          if (sessionGenRef.current !== gen) return;
           const input = ev.inputBuffer.getChannelData(0);
           chunksRef.current.push(new Float32Array(input));
           let sum = 0;
@@ -213,12 +225,13 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
           }
         }, 250);
       } catch (e) {
+        if (isStale(gen)) return;
         cleanupAudio();
         setState("error");
         setError(micErrorMessage(e));
       }
     },
-    [cleanupAudio],
+    [cleanupAudio, isStale],
   );
 
   const startBrowser = useCallback(
@@ -318,16 +331,17 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     [cleanupAudio, onTranscript, overrideSettings?.language],
   );
 
-  const startInner = useCallback(async () => {
+  const startInner = useCallback(async (gen: number) => {
     let cfg: VoiceSettings;
     try {
       cfg = await fetchVoiceSettings();
     } catch (e) {
+      if (isStale(gen)) return;
       setState("error");
       setError(e instanceof Error ? e.message : "Could not load voice settings.");
       return;
     }
-    if (cancelledRef.current || !mountedRef.current) return;
+    if (isStale(gen)) return;
 
     const effectiveSource = overrideSettings?.source !== undefined ? overrideSettings.source : cfg.source;
     if (!effectiveSource) {
@@ -344,6 +358,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     // Local mode: verify extra + model are installed before recording.
     try {
       const st = await fetchVoiceStatus();
+      if (isStale(gen)) return;
       if (!st.extra_installed) {
         setState("idle");
         onNeedsSetup?.("Install the voice extra to use local transcription.");
@@ -355,33 +370,57 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
         return;
       }
     } catch (e) {
+      if (isStale(gen)) return;
       setState("error");
       setError(e instanceof Error ? e.message : "Could not check voice status.");
       return;
     }
 
-    if (cancelledRef.current || !mountedRef.current) {
-      if (mountedRef.current) setState("idle");
-      return;
-    }
-    await startLocal(cfg);
-  }, [onNeedsSetup, overrideSettings, startBrowser, startLocal]);
+    if (isStale(gen)) return;
+    await startLocal(cfg, gen);
+  }, [isStale, onNeedsSetup, overrideSettings, startBrowser, startLocal]);
 
   const start = useCallback(async () => {
     if (startingRef.current || recognitionRef.current || streamRef.current) return;
+    const gen = ++sessionGenRef.current;
     startingRef.current = true;
     cancelledRef.current = false;
     stoppingRef.current = false;
     setError(null);
     setState("starting");
     try {
-      await startInner();
+      await startInner(gen);
     } finally {
-      startingRef.current = false;
+      if (sessionGenRef.current === gen) {
+        startingRef.current = false;
+      }
     }
   }, [startInner]);
 
+  const cancel = useCallback(() => {
+    sessionGenRef.current += 1;
+    cancelledRef.current = true;
+    startingRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    cleanupAudio();
+    chunksRef.current = [];
+    setPartialText("");
+    setError(null);
+    setState("idle");
+  }, [cleanupAudio]);
+
   const stop = useCallback(async () => {
+    if (startingRef.current) {
+      cancel();
+      return;
+    }
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -393,6 +432,7 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     // Claimed at once (state only changes on the next render): a second click,
     // or Stop then Cancel during the resample, must not send the clip again.
     if (state !== "recording" || stoppingRef.current) return;
+    const gen = sessionGenRef.current;
     stoppingRef.current = true;
     const chunks = chunksRef.current;
     chunksRef.current = [];
@@ -400,8 +440,8 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     const cfg = activeSettingsRef.current;
     cleanupAudio();
 
-    if (cancelledRef.current) {
-      setState("idle");
+    if (isStale(gen)) {
+      if (mountedRef.current && sessionGenRef.current === gen) setState("idle");
       return;
     }
 
@@ -420,37 +460,21 @@ export function useVoiceInput({ onTranscript, onNeedsSetup, overrideSettings, is
     setState("transcribing");
     const pcm16k = await resampleTo16kHQ(merged, rate);
     // Cancelled (or closed) while resampling: drop the clip.
-    if (cancelledRef.current || !mountedRef.current) return;
+    if (isStale(gen)) return;
     const wav = encodePcm16Wav(pcm16k, 16000);
     if (isTest) setLastClip(wav);
-    await sendClip(wav, cfg);
-  }, [cleanupAudio, isTest, sendClip, state]);
+    await sendClip(wav, cfg, gen);
+  }, [cancel, cleanupAudio, isStale, isTest, sendClip, state]);
 
   useEffect(() => {
     stopRef.current = stop;
   }, [stop]);
 
-  const cancel = useCallback(() => {
-    cancelledRef.current = true;
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.abort();
-      } catch {
-        // ignore
-      }
-      recognitionRef.current = null;
-    }
-    cleanupAudio();
-    chunksRef.current = [];
-    setPartialText("");
-    setError(null);
-    setState("idle");
-  }, [cleanupAudio]);
-
   const retry = useCallback(async () => {
     if (!failedClip) return;
+    const gen = ++sessionGenRef.current;
     cancelledRef.current = false; // a retry is a fresh request
-    await sendClip(failedClip, activeSettingsRef.current);
+    await sendClip(failedClip, activeSettingsRef.current, gen);
   }, [failedClip, sendClip]);
 
   const dismissError = useCallback(() => {

@@ -104,6 +104,16 @@ export class VoiceSession {
   private state: VoiceState = "off";
   private idleTimer: number | null = null;
   private idleMs = 5 * 60_000;
+  // Monotonic token incremented on every start() and cleanup() so an in-flight
+  // startup that is stopped/cancelled mid-await immediately releases its
+  // resources and never flips state back to active.
+  private startGen = 0;
+  private startAbort: AbortController | null = null;
+  private cancelPendingStart: (() => void) | null = null;
+
+  get isActive(): boolean {
+    return this.state !== "off";
+  }
 
   on(handler: (ev: VoiceEvent) => void): () => void {
     this.handlers.add(handler);
@@ -139,13 +149,55 @@ export class VoiceSession {
 
   async start(opts: VoiceStartOptions = {}): Promise<void> {
     if (this.state !== "off") return;
+    const gen = ++this.startGen;
+    const abort = new AbortController();
+    this.startAbort = abort;
     this.idleMs = Math.max(1, opts.idleMinutes ?? 5) * 60_000;
     this.setState("starting");
 
+    const isCancelled = () => this.startGen !== gen || abort.signal.aborted;
+    let localStream: MediaStream | null = null;
+    let localWs: WebSocket | null = null;
+    let localCtx: AudioContext | null = null;
+
+    const disposeLocal = () => {
+      if (localCtx) {
+        if (this.ctx === localCtx) this.ctx = null;
+        void localCtx.close().catch(() => {});
+        localCtx = null;
+      }
+      if (localStream) {
+        if (this.stream === localStream) this.stream = null;
+        for (const t of localStream.getTracks()) {
+          try {
+            t.stop();
+          } catch {
+            // Ignore.
+          }
+        }
+        localStream = null;
+      }
+      if (localWs) {
+        if (this.ws === localWs) this.ws = null;
+        try {
+          localWs.onopen = null;
+          localWs.onmessage = null;
+          localWs.onerror = null;
+          localWs.onclose = null;
+          localWs.close();
+        } catch {
+          // Ignore.
+        }
+        localWs = null;
+      }
+    };
+
     try {
-      const statusRes = await fetch(`${API_URL}/voice/live/status`);
+      const statusRes = await fetch(`${API_URL}/voice/live/status`, { signal: abort.signal });
+      if (isCancelled()) return;
       if (statusRes.ok) {
         const status = (await statusRes.json()) as { ready?: boolean };
+        if (isCancelled()) return;
         if (!status.ready) {
           throw new Error("Install the listening models in Settings → Voice input.");
         }
@@ -162,16 +214,23 @@ export class VoiceSession {
           },
         });
       } catch (err) {
+        if (isCancelled()) return;
         const name = err instanceof Error ? err.name : "";
         if (name === "NotAllowedError" || name === "PermissionDeniedError") {
           throw new Error("Allow the microphone to use voice mode.");
         }
         throw new Error(err instanceof Error ? err.message : "Could not access microphone.");
       }
+      localStream = stream;
+      if (isCancelled()) {
+        disposeLocal();
+        return;
+      }
       this.stream = stream;
 
       const ws = new WebSocket(wsUrl("/voice/session"));
       ws.binaryType = "arraybuffer";
+      localWs = ws;
       this.ws = ws;
 
       await new Promise<void>((resolve, reject) => {
@@ -181,8 +240,21 @@ export class VoiceSession {
           settled = true;
           reject(new Error(msg));
         };
+        this.cancelPendingStart = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
 
         ws.onopen = () => {
+          if (isCancelled() || this.ws !== ws) {
+            try {
+              ws.close();
+            } catch {
+              // Ignore.
+            }
+            return;
+          }
           ws.send(
             JSON.stringify({
               type: "start",
@@ -193,8 +265,12 @@ export class VoiceSession {
           );
         };
 
-        ws.onerror = () => fail("Voice session connection failed.");
+        ws.onerror = () => {
+          if (isCancelled() || this.ws !== ws) return;
+          fail("Voice session connection failed.");
+        };
         ws.onclose = () => {
+          if (isCancelled() || this.ws !== ws) return;
           if (!settled) {
             fail("Voice session closed before becoming ready.");
           } else if (this.state !== "off") {
@@ -203,6 +279,7 @@ export class VoiceSession {
         };
 
         ws.onmessage = (event) => {
+          if (isCancelled() || this.ws !== ws) return;
           if (typeof event.data !== "string") return;
           let msg: VoiceEvent;
           try {
@@ -235,11 +312,21 @@ export class VoiceSession {
           this.emit(msg);
         };
       });
+      this.cancelPendingStart = null;
+      if (isCancelled()) {
+        disposeLocal();
+        return;
+      }
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new AudioCtx();
+      localCtx = ctx;
       this.ctx = ctx;
       await ctx.audioWorklet.addModule("/voice-capture-worklet.js");
+      if (isCancelled()) {
+        disposeLocal();
+        return;
+      }
 
       const source = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, "voice-capture-processor");
@@ -247,6 +334,7 @@ export class VoiceSession {
       this.workletNode = node;
 
       node.port.onmessage = (ev: MessageEvent<{ type: string; pcm?: ArrayBuffer }>) => {
+        if (this.startGen !== gen) return;
         const data = ev.data;
         if (!data) return;
         if (data.type === "clipping") {
@@ -268,10 +356,19 @@ export class VoiceSession {
       this.setState("listening");
       this.resetIdleTimer();
     } catch (err) {
+      this.cancelPendingStart = null;
+      if (isCancelled()) {
+        disposeLocal();
+        return;
+      }
       const message = err instanceof Error ? err.message : "Could not start voice mode.";
       this.cleanup("error");
       this.emit({ type: "error", message });
       throw err;
+    } finally {
+      if (this.startAbort === abort) {
+        this.startAbort = null;
+      }
     }
   }
 
@@ -299,6 +396,12 @@ export class VoiceSession {
   }
 
   private cleanup(reason?: string): void {
+    this.startGen += 1;
+    this.startAbort?.abort();
+    this.startAbort = null;
+    const wake = this.cancelPendingStart;
+    this.cancelPendingStart = null;
+    wake?.();
     if (this.idleTimer !== null) {
       window.clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -364,6 +467,7 @@ export function useVoiceSession(
   opts: UseVoiceSessionOptions,
 ) {
   const sessionRef = useRef<VoiceSession | null>(null);
+  const unsubRef = useRef<(() => void) | null>(null);
   const [state, setState] = useState<VoiceState>("off");
   const [liveText, setLiveText] = useState("");
   const [levelDb, setLevelDb] = useState(-60);
@@ -382,13 +486,15 @@ export function useVoiceSession(
   }, []);
 
   const start = useCallback(async (startOpts?: VoiceStartOptions) => {
-    setError(null);
-    setLiveText("");
-    setClipping(false);
     if (!sessionRef.current) {
       sessionRef.current = new VoiceSession();
     }
     const session = sessionRef.current;
+    if (session.isActive) return;
+    setError(null);
+    setLiveText("");
+    setClipping(false);
+    unsubRef.current?.();
     const unsub = session.on((ev) => {
       if (ev.type === "state") {
         setState(ev.state);
@@ -417,14 +523,17 @@ export function useVoiceSession(
       } else if (ev.type === "error") {
         setError(ev.message);
       } else if (ev.type === "closed") {
+        if (unsubRef.current === unsub) unsubRef.current = null;
         unsub();
         setLiveText("");
       }
     });
+    unsubRef.current = unsub;
 
     try {
       await session.start(startOpts);
     } catch {
+      if (unsubRef.current === unsub) unsubRef.current = null;
       unsub();
     }
   }, []);

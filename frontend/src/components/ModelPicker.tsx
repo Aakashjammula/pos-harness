@@ -24,15 +24,40 @@ export function ModelPicker({ models, model, onModelChange, levels, level, onLev
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<"models" | "effort">("models");
   const [query, setQuery] = useState("");
-  const [showOlder, setShowOlder] = useState(false);
+  const [showOlder, setShowOlder] = useState<Set<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useClickOutside(rootRef, () => setOpen(false), open);
 
-  // Opens at the model in use, however long the list.
+  // Opens at the model in use, however long the list; moves focus into the effort
+  // page when switching so the unmounted Effort button doesn't drop focus to body.
   useEffect(() => {
-    if (open && page === "models") rootRef.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    if (!open) return;
+    if (page === "models") {
+      rootRef.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    } else if (page === "effort") {
+      const target =
+        rootRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]') ??
+        rootRef.current?.querySelector<HTMLElement>("[data-row]");
+      target?.focus();
+    }
   }, [open, page]);
+
+  // Capture-phase Escape handler while open so Esc always closes the picker
+  // and never bubbles to the global reply-stop shortcut even if focus leaves rootRef.
+  useEffect(() => {
+    if (!open) return;
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onWindowKeyDown, true);
+    return () => window.removeEventListener("keydown", onWindowKeyDown, true);
+  }, [open]);
 
   const current = findLabel(models, model);
   const isSwitch = levels.length === 2 && levels.includes("Off") && levels.includes("On");
@@ -51,7 +76,7 @@ export function ModelPicker({ models, model, onModelChange, levels, level, onLev
   const toggle = () => {
     setPage("models");
     setQuery("");
-    setShowOlder(!!current?.older);
+    setShowOlder(current?.older ? new Set([current.provider]) : new Set());
     setOpen((v) => !v);
   };
   const close = () => {
@@ -64,6 +89,7 @@ export function ModelPicker({ models, model, onModelChange, levels, level, onLev
     if (!open) return;
     if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       close();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -168,6 +194,7 @@ export function ModelPicker({ models, model, onModelChange, levels, level, onLev
                 {groups.map(([provider, items], i) => {
                   const older = needle ? [] : items.filter((m) => m.older);
                   const main = needle ? items : items.filter((m) => !m.older);
+                  const olderOpen = showOlder.has(provider);
                   return (
                     <div key={provider} role="group" aria-label={provider} className={i ? "mt-1.5 border-t border-border pt-1.5" : ""}>
                       <div className="flex items-baseline justify-between px-2.5 pt-1 pb-0.5 text-[11.5px] text-text-faint">
@@ -176,16 +203,27 @@ export function ModelPicker({ models, model, onModelChange, levels, level, onLev
                       </div>
                       {main.map(row)}
                       {older.length > 0 && (
-                        <button type="button" data-row aria-expanded={showOlder} onClick={(e) => {
+                        <button
+                          type="button"
+                          data-row
+                          aria-expanded={olderOpen}
+                          onClick={(e) => {
                             const button = e.currentTarget;
-                            setShowOlder((v) => !v);
-                            requestAnimationFrame(() => button.scrollIntoView({ block: showOlder ? "nearest" : "start" }));
-                          }} className={`${ROW} text-[13px] text-text-muted`}>
+                            setShowOlder((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(provider)) next.delete(provider);
+                              else next.add(provider);
+                              return next;
+                            });
+                            requestAnimationFrame(() => button.scrollIntoView({ block: olderOpen ? "nearest" : "start" }));
+                          }}
+                          className={`${ROW} text-[13px] text-text-muted`}
+                        >
                           <span className="flex-1">Older versions</span>
-                          <ChevronIcon className={`h-3.5 w-3.5 transition-transform ${showOlder ? "rotate-90" : ""}`} />
+                          <ChevronIcon className={`h-3.5 w-3.5 transition-transform ${olderOpen ? "rotate-90" : ""}`} />
                         </button>
                       )}
-                      {showOlder && older.map(row)}
+                      {olderOpen && older.map(row)}
                     </div>
                   );
                 })}

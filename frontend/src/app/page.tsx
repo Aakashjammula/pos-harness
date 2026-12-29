@@ -41,11 +41,13 @@ import type { ImageAttachment } from "@/lib/chatStream";
 import type { TurnAttachment } from "@/lib/types";
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, normalizeSandbox, restrictMode, type PermissionMode, type SandboxSetting } from "@/lib/modes";
 import { DesktopBar } from "@/components/DesktopBar";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
 
 const MODE_KEYS = { work: "pos.permissionMode", desktop: "pos.permissionMode.desktop" } as const;
+const MODEL_KEY = "pos.model";
 
 export default function Home() {
   const session = useChatSession();
@@ -62,6 +64,8 @@ export default function Home() {
   const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [activeProject, setActiveProject] = useState<ChatProject | null>(null);
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
+  // Visible error banner for failed user-triggered actions (open/rename/delete/trust/project).
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const onPreview = (ev: Event) => {
@@ -126,9 +130,12 @@ export default function Home() {
     const path = workspace.folderPath;
     if (!path) return;
     setTrustBusy(true);
+    setActionError(null);
     try {
       await setFolderTrust(path, true);
       setFolderTrustState({ folder: path, trusted: true, risks: [] });
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Couldn't trust this folder.");
     } finally {
       setTrustBusy(false);
     }
@@ -186,7 +193,16 @@ export default function Home() {
   // The models the backend can call, and which one is selected. Names come
   // from the backend's .env; everything else is looked up there.
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [model, setModel] = useState("");
+  const [model, setModelState] = useState("");
+  const setModel = useCallback((next: string) => {
+    setModelState(next);
+    try {
+      if (next) localStorage.setItem(MODEL_KEY, next);
+      else localStorage.removeItem(MODEL_KEY);
+    } catch {
+      // storage blocked
+    }
+  }, []);
   // The selected model's own thinking levels (Spark: Off/On; gpt-5:
   // Minimal..High; gpt-4.1: none, so no picker). A level picked under
   // another model falls back to this one's default instead of being sent.
@@ -252,7 +268,17 @@ export default function Home() {
     fetchModels()
       .then((d) => {
         setModels(d.models);
-        setModel((cur) => (cur && d.models.some((m) => m.name === cur) ? cur : d.default));
+        setModelState((cur) => {
+          if (cur && d.models.some((m) => m.name === cur && !m.error)) return cur;
+          let saved: string | null = null;
+          try {
+            saved = localStorage.getItem(MODEL_KEY);
+          } catch {
+            // storage blocked
+          }
+          if (saved && d.models.some((m) => m.name === saved && !m.error)) return saved;
+          return d.default;
+        });
         setConfigError(d.config_error);
       })
       .catch(() => {
@@ -545,6 +571,7 @@ export default function Home() {
   const handleSelectSession = useCallback(
     async (summary: SessionSummary) => {
       const seq = ++selectSeqRef.current;
+      setActionError(null);
       try {
         const { turns, pending_approval, pending_plan, sandbox_level } = await fetchSession(summary.id);
         if (selectSeqRef.current !== seq) return;
@@ -564,8 +591,10 @@ export default function Home() {
         setOpenedMissing(Boolean(summary.folder) && !summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
-      } catch {
-        // leave the current transcript alone if the reload fails
+      } catch (e) {
+        if (selectSeqRef.current === seq) {
+          setActionError(e instanceof Error ? e.message : "Couldn't open that chat.");
+        }
       }
     },
     [session, workspace, refreshSessions, setAppMode, isDesktopMode]
@@ -610,6 +639,7 @@ export default function Home() {
     const summary = pendingDelete;
     setPendingDelete(null);
     if (!summary) return;
+    setActionError(null);
     try {
       await deleteSession(summary.id);
       if (summary.id === session.threadId) {
@@ -621,8 +651,8 @@ export default function Home() {
         setOpenedMissing(false);
       }
       await refreshSessions();
-    } catch {
-      // leave the list alone if the delete failed
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Couldn't delete that chat.");
     }
   }, [pendingDelete, session, refreshSessions, workspace]);
 
@@ -676,70 +706,124 @@ export default function Home() {
     }
   }, [session, refreshSessions]);
 
+  const hideChatPanel = showProjectsModal || showScheduled || showTrace;
+  const hasOverlayOpen =
+    showSettings ||
+    showTrace ||
+    showProjectsModal ||
+    showScheduled ||
+    showFeatures ||
+    sidebarOpen ||
+    workspace.choosing ||
+    Boolean(pendingDelete) ||
+    Boolean(pendingUndo) ||
+    showMemoryModal ||
+    showDoctorModal ||
+    Boolean(activeArtifact);
+
   return (
-    <div className="flex h-dvh items-stretch overflow-hidden">
-      <Sidebar
-        appMode={appMode}
-        onAppModeChange={handleAppModeChange}
-        sessions={sessions}
-        activeFolder={workspace.folderPath}
-        activeSessionId={session.threadId}
-        onSelectSession={handleSelectSession}
-        onNewChat={handleNewChat}
-        onNewChatInFolder={handleNewChatInFolder}
-        onDeleteSession={setPendingDelete}
-        onRenameSession={async (summary, title) => {
-          await renameSession(summary.id, title);
-          await refreshSessions();
-        }}
-        onOpenFolder={workspace.openFolder}
-        onOpenSettings={() => openSettings("general")}
-        onOpenSystemSettings={() => openSettings("system")}
-        onOpenScheduled={() => {
-          setShowProjectsModal(false);
-          setShowScheduled(true);
-        }}
-        scheduledOpen={showScheduled}
-        onOpenProjects={() => {
-          setShowScheduled(false);
-          setShowTrace(false);
-          setShowProjectsModal(true);
-        }}
-        projectsOpen={showProjectsModal}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
-      {showProjectsModal ? (
-        <ProjectsPage
-          activeProjectId={activeProject?.id ?? null}
-          onSelectProject={async (proj) => {
-            setActiveProject(proj);
-            if (session.threadId) {
-              await assignSessionProject(session.threadId, proj?.id ?? null).catch(() => {});
+    <ErrorBoundary fullScreen>
+      <div className="relative flex h-dvh items-stretch overflow-hidden">
+        {actionError && (
+          <div
+            role="alert"
+            className="fixed top-3 left-1/2 z-50 flex max-w-[min(92vw,540px)] -translate-x-1/2 items-center gap-3 rounded-xl border border-danger/40 bg-danger-tint px-4 py-2.5 text-[13px] text-danger shadow-[var(--shadow)]"
+          >
+            <span className="min-w-0 flex-1 break-words">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 text-danger/80 hover:text-danger"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        <Sidebar
+          appMode={appMode}
+          onAppModeChange={handleAppModeChange}
+          sessions={sessions}
+          activeFolder={workspace.folderPath}
+          activeSessionId={session.threadId}
+          onSelectSession={handleSelectSession}
+          onNewChat={handleNewChat}
+          onNewChatInFolder={handleNewChatInFolder}
+          onDeleteSession={setPendingDelete}
+          onRenameSession={async (summary, title) => {
+            setActionError(null);
+            try {
+              await renameSession(summary.id, title);
+              await refreshSessions();
+            } catch (e) {
+              setActionError(e instanceof Error ? e.message : "Couldn't rename that chat.");
             }
           }}
-          onStartChatInProject={(proj) => {
-            setActiveProject(proj);
+          onOpenFolder={workspace.openFolder}
+          onOpenSettings={() => openSettings("general")}
+          onOpenSystemSettings={() => openSettings("system")}
+          onOpenScheduled={() => {
             setShowProjectsModal(false);
-            session.newChat();
+            setShowScheduled(true);
           }}
-          onBack={() => setShowProjectsModal(false)}
-          onOpenSidebar={() => setSidebarOpen(true)}
+          scheduledOpen={showScheduled}
+          onOpenProjects={() => {
+            setShowScheduled(false);
+            setShowTrace(false);
+            setShowProjectsModal(true);
+          }}
+          projectsOpen={showProjectsModal}
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
         />
-      ) : showScheduled ? (
-        <ScheduledPage
-          folders={[...new Set((sessions ?? []).map((s) => s.folder).filter((f): f is string => !!f))]}
-          currentFolder={workspace.folderPath}
-          models={models}
-          defaultModel={model}
-          onOpenChat={handleOpenRunChat}
-          onBack={() => setShowScheduled(false)}
-          onOpenSidebar={() => setSidebarOpen(true)}
-        />
-      ) : showTrace ? (
-        <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
-      ) : (
+        {showProjectsModal && (
+          <ErrorBoundary name="Projects" onReset={() => setShowProjectsModal(false)} resetLabel="Back to chat">
+            <ProjectsPage
+              activeProjectId={activeProject?.id ?? null}
+              onSelectProject={async (proj) => {
+                const previous = activeProject;
+                setActiveProject(proj);
+                if (session.threadId) {
+                  setActionError(null);
+                  try {
+                    await assignSessionProject(session.threadId, proj?.id ?? null);
+                  } catch (e) {
+                    setActiveProject(previous);
+                    setActionError(e instanceof Error ? e.message : "Couldn't assign project to this chat.");
+                  }
+                }
+              }}
+              onStartChatInProject={(proj) => {
+                setActiveProject(proj);
+                setShowProjectsModal(false);
+                session.newChat();
+              }}
+              onBack={() => setShowProjectsModal(false)}
+              onOpenSidebar={() => setSidebarOpen(true)}
+            />
+          </ErrorBoundary>
+        )}
+        {!showProjectsModal && showScheduled && (
+          <ErrorBoundary name="Scheduled" onReset={() => setShowScheduled(false)} resetLabel="Back to chat">
+            <ScheduledPage
+              folders={[...new Set((sessions ?? []).map((s) => s.folder).filter((f): f is string => !!f))]}
+              currentFolder={workspace.folderPath}
+              models={models}
+              defaultModel={model}
+              onOpenChat={handleOpenRunChat}
+              onBack={() => setShowScheduled(false)}
+              onOpenSidebar={() => setSidebarOpen(true)}
+            />
+          </ErrorBoundary>
+        )}
+        {!showProjectsModal && !showScheduled && showTrace && (
+          <ErrorBoundary name="Trace" onReset={() => setShowTrace(false)} resetLabel="Back to chat">
+            <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
+          </ErrorBoundary>
+        )}
         <ChatPanel
+          hidden={hideChatPanel}
+          overlayOpen={hasOverlayOpen}
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
           sandbox={chatSandbox ?? serverSandbox.setting}
@@ -882,26 +966,27 @@ export default function Home() {
             ) : null
           }
         />
-      )}
       {showSettings && (
-        <SettingsPage
-          initialTab={settingsTab}
-          models={models}
-          model={model}
-          onModelChange={setModel}
-          levels={levels}
-          level={effectiveLevel}
-          onLevelChange={setLevel}
-          onProvidersChanged={refreshModels}
-          onTrustChanged={() => {
-            setTrustDismissedFor(null);
-            setTrustVersion((v) => v + 1);
-          }}
-          onBack={() => {
-            setShowSettings(false);
-            setSettingsVersion((v) => v + 1);
-          }}
-        />
+        <ErrorBoundary name="Settings" onReset={() => setShowSettings(false)} resetLabel="Close settings">
+          <SettingsPage
+            initialTab={settingsTab}
+            models={models}
+            model={model}
+            onModelChange={setModel}
+            levels={levels}
+            level={effectiveLevel}
+            onLevelChange={setLevel}
+            onProvidersChanged={refreshModels}
+            onTrustChanged={() => {
+              setTrustDismissedFor(null);
+              setTrustVersion((v) => v + 1);
+            }}
+            onBack={() => {
+              setShowSettings(false);
+              setSettingsVersion((v) => v + 1);
+            }}
+          />
+        </ErrorBoundary>
       )}
       {planInPanel && !showTrace && !showSettings && !showProjectsModal && !showScheduled && (
         <PlanPanel
@@ -991,6 +1076,7 @@ export default function Home() {
           onClose={() => setActiveArtifact(null)}
         />
       )}
-    </div>
+      </div>
+    </ErrorBoundary>
   );
 }

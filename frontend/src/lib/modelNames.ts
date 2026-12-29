@@ -7,6 +7,7 @@ export interface ModelLabel {
   name: string; // "Qwen4 35B A3B"
   detail: string; // "UD-IQ2_XXS · 64K context", or what the provider says of it
   provider: string; // "llama.cpp"
+  providerId: string; // raw provider key, e.g. "llamacpp", "openai"
   local: boolean;
   vision: boolean;
   /** A pinned earlier version: behind "Older versions". */
@@ -62,6 +63,7 @@ export function labelModels(models: ModelInfo[]): ModelLabel[] {
       name: m.label || (m.provider === "azure_openai" ? id : name),
       detail: m.detail || [maker, m.label ? "" : quant, context].filter(Boolean).join(" · "),
       provider: (m.provider_name || m.provider).replace(/\s*\(.*\)$/, ""),
+      providerId: m.provider,
       local: !!m.local,
       vision: !!m.vision,
       older: m.provider === "claude_plan" && id.startsWith("claude-"),
@@ -72,5 +74,12 @@ export function labelModels(models: ModelInfo[]): ModelLabel[] {
 
 /** The entry a selected id stands for, also when the list kept its twin. */
 export function findLabel(labels: ModelLabel[], id: string): ModelLabel | undefined {
-  return labels.find((l) => l.id === id) ?? labels.find((l) => l.id.endsWith(`:${id}`) || id.endsWith(`:${l.id}`));
+  const exact = labels.find((l) => l.id === id);
+  if (exact) return exact;
+  return labels.find(
+    (l) =>
+      !!l.providerId &&
+      (l.id === `${l.providerId}:${id}` ||
+        (!l.id.startsWith(`${l.providerId}:`) && id === `${l.providerId}:${l.id}`)),
+  );
 }
