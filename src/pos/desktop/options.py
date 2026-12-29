@@ -16,7 +16,7 @@ MOUSE = {"instant": 0.0, "visible": 0.3, "slow": 0.8}
 # Part of the screen that is shared, 0 to 1000 both ways.
 AREAS = {"all": (0, 0, 1000, 1000), "left": (0, 0, 500, 1000), "right": (500, 0, 1000, 1000),
          "top": (0, 0, 1000, 500), "bottom": (0, 500, 1000, 1000)}
-MAX_PRIVATE, MAX_NAME, MAX_URL, MAX_MODEL = 30, 60, 200, 120
+MAX_PRIVATE, MAX_NAME, MAX_URL = 30, 60, 200
 
 
 @dataclass(frozen=True)
@@ -28,7 +28,6 @@ class Options:
     mouse: str = "instant"
     speak: bool = False  # the bubble reads replies out loud
     dexter_url: str = ""  # optional local Dexter-1 WebSocket URL (ws://.../ws)
-    fast_decider: str = ""  # optional small model spec to verify when a desktop step is done
 
     def public(self) -> dict[str, Any]:
         return {**asdict(self), "private_apps": list(self.private_apps)}
@@ -54,7 +53,6 @@ def tidy(raw: Any) -> Options:
     names = raw.get("private_apps")
     private = [" ".join(n.split())[:MAX_NAME] for n in names if isinstance(n, str)] if isinstance(names, list | tuple) else []
     only = raw.get("only_app")
-    decider = raw.get("fast_decider")
     return Options(
         guide_only=raw.get("guide_only") is True,
         private_apps=tuple(dict.fromkeys(n for n in private if len(n) > 1))[:MAX_PRIVATE],
@@ -63,7 +61,6 @@ def tidy(raw: Any) -> Options:
         mouse=raw["mouse"] if raw.get("mouse") in MOUSE else "instant",
         speak=raw.get("speak") is True,
         dexter_url=_dexter_url(raw.get("dexter_url")),
-        fast_decider=decider.strip()[:MAX_MODEL] if isinstance(decider, str) else "",
     )
 
 

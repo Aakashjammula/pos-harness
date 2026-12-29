@@ -63,7 +63,6 @@ export interface DesktopOptions {
   mouse?: "instant" | "visible" | "slow";
   speak?: boolean;
   dexter_url?: string;
-  fast_decider?: string;
 }
 
 export interface UiSettings {

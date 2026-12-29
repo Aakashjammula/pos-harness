@@ -50,6 +50,18 @@ _MESSENGERS = re.compile(
     r"\b(telegram|slack|discord|vesktop|whatsapp|signal|element|teams|messenger|messages|instagram|thunderbird|evolution|kmail|"
     r"geary|gmail|outlook|mail|chat|skype|zoom|matrix|nheko|neochat|fractal|dino|gajim|linkedin|messaging)\b", re.I)
 _SECRET = re.compile(r"\b(sk|pk|rk|ghp|gho|github_pat|xox[abp]|AKIA)[-_A-Za-z0-9]{8,}|^(?=.*\d)(?=.*[A-Za-z])\S{24,}$")
+# Dangerous shell commands caught even when typed into an IDE integrated terminal or unlisted terminal.
+_DANGEROUS_SHELL = re.compile(
+    r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r|"
+    r"\brm\s+--recursive\b.*\b--force\b|\brm\s+--force\b.*\b--recursive\b|"
+    r"\b(?:curl|wget)\b[^;\n]*\|\s*(?:sudo\s+)?(?:ba|da|z|k)?sh\b|"
+    r"\bsudo\s|"
+    r"\bdd\b[^;\n]*\bof=/dev/|"
+    r"\bmkfs(?:\.[a-z0-9]+)?\b|"
+    r"\bchmod\s+-[a-zA-Z]*R[a-zA-Z]*\s+777\s+/|"
+    r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",
+    re.I,
+)
 
 _TERMINALS = frozenset(
     "konsole yakuake kitty alacritty foot ghostty wezterm terminator tilix guake xterm urxvt st rio ptyxis kgx "
@@ -104,7 +116,10 @@ def needs_yes(tool: str, args: dict) -> bool:
     if is_terminal(str(args.get("app") or "")):
         return True
     typed = [str(args.get("text") or ""), *_TYPED.findall(tidy(str(args.get("steps") or "")))]
-    return bool(_FLOOR.search(str(args.get("element") or "")) or any(_SECRET.search(t.strip().strip('"')) for t in typed))
+    return bool(
+        _FLOOR.search(str(args.get("element") or ""))
+        or any(_SECRET.search(t.strip().strip('"')) or _DANGEROUS_SHELL.search(t) for t in typed)
+    )
 
 
 def allowed_from_the_start(mode: str, desktop_mode: bool, env: Mapping[str, str]) -> set[str]:

@@ -47,10 +47,10 @@ from pos.desktop.wording import tidy
 MAX_STEPS = 60
 MAX_SECONDS = 20.0
 JPEG_QUALITY = 70
-STILL = 0.12  # no news from the screen for this long: it has settled
-SETTLE = 0.7  # ... or this long passed: a game never settles
+STILL = 0.08  # no news from the screen for this long: it has settled
+SETTLE = 0.45  # ... or this long passed: a game never settles
 REACT, PATIENCE = 0.5, 2.0  # after a click or Enter: the wait for a first change, and for a page to finish loading
-CALM = 0.3  # only specks changed for this long (a caret, a clock)
+CALM = 0.20  # only specks changed for this long (a caret, a clock)
 RECENT = 60.0  # seconds; an older picture may have been for another chat
 SPECKS = 60  # pixels that may differ in two pictures of the same thing
 KEY_DOWN = 0.03  # long enough for a game that looks at the keys once per frame
@@ -493,6 +493,7 @@ class Hands:
         """Waits until the screen has answered the steps. `patient`: something may be loading."""
         started = calm = time.monotonic()
         last, moved = before, before is None
+        changes = 0
         while (now := time.monotonic()) < started + (PATIENCE if patient else SETTLE):
             self.check()
             waiting = patient and not moved and now - started < REACT
@@ -502,7 +503,13 @@ class Hands:
                 return
             picture = screen.screen.latest()
             if last is None or _differs(last, picture):
-                last, calm, moved = picture, now, True
+                last, calm = picture, now
+                if before is None or _differs(before, picture):
+                    moved = True
+                changes += 1
+                # Ongoing animation/video/spinner churn: don't burn the full PATIENCE window.
+                if patient and changes >= 4 and now - started >= SETTLE:
+                    return
             elif not waiting and now - calm >= CALM:
                 return
 
@@ -749,8 +756,6 @@ class Hands:
         last = todo[-1]
         # Something may load after these. Not in a game or a video, which never stand still.
         patient = last.verb in ("click", "double", "aim") or last.verb == "press" and KEYS["enter"] in last.keys
-        if patient and screen.screen.wait_news(screen.screen.count, STILL):
-            patient = not _differs(before, screen.screen.latest())
         done, problem, end, aim_notes = 0, "", time.monotonic() + MAX_SECONDS, []
         try:
             for step in todo:

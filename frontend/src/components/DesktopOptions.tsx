@@ -96,17 +96,6 @@ export function DesktopOptions({ settings, onUpdate }: Props) {
           onSave={(dexter_url) => set({ dexter_url })}
         />
       </Line>
-      <Line
-        label="Fast check model"
-        hint="Optional small model to verify when a desktop step is done, skipping a slow confirmation round. Empty uses the main model."
-      >
-        <TextField
-          label="Fast check model"
-          value={now.fast_decider ?? ""}
-          placeholder="e.g. ollama:qwen3-vl:2b-instruct"
-          onSave={(fast_decider) => set({ fast_decider })}
-        />
-      </Line>
     </>
   );
 }

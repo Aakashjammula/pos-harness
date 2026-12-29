@@ -51,7 +51,6 @@ from pos import mcp
 from pos import auto_commands, auto_mode, cmd_checks, modes, perm_rules
 from pos import pricing
 from pos.desktop import guard as desktop_guard
-from pos.desktop.decider import FastDecider
 from pos.desktop.order import DesktopOrderMiddleware
 from pos.desktop.pictures import OldPicturesMiddleware
 from pos.guards import GuardMiddleware, is_autorun_path
@@ -2234,8 +2233,6 @@ def build_agent(
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) == DESKTOP_SERVER]
     desktop_opts = mcp.load_settings()["desktop"]
     guide_only = bool(desktop_opts.get("guide_only"))
-    decider_spec = str(desktop_opts.get("fast_decider") or "").strip() if desktop_mode else ""
-    decider = FastDecider(decider_spec) if decider_spec else None
     if guide_only:  # the connector refuses the others too
         mcp_tools = [t for t in mcp_tools if not t.name.startswith(desktop_guard.PREFIX) or t.name in mcp_read_only]
     if not vision:
@@ -2262,7 +2259,7 @@ def build_agent(
     asked_ids: set[str] = set()
     middleware = [
         PatchToolCallsMiddleware(),
-        DesktopOrderMiddleware(stop=stop, stream_exec=stream_exec, decider=decider),
+        DesktopOrderMiddleware(stop=stop, stream_exec=stream_exec),
         RealPathMiddleware(folder),
         # Plan mode's gate and private design docs, on the rewritten tool paths.
         *_plan_middleware(permission_mode, folder, thread_id or cache_key, mcp_read_only),

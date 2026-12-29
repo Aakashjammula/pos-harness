@@ -324,3 +324,66 @@ def test_desktop_step_is_internal_and_respects_guide_only():
     res2 = str(asyncio.run(server.call_tool("desktop_step", {"app": "chromium", "step": "press b"})))
     assert "guide only" in res2
     assert len(screen.did) == 2
+
+
+# -- DesktopOrderMiddleware + stream_exec ------------------------------------------------
+
+
+class _FakeStreamExec:
+    def __init__(self, remaining: str, err: str, done_count: int) -> None:
+        self.result = (remaining, err, done_count)
+        self.seen: list[tuple[str, str, str]] = []
+
+    def consume(self, call_id: str, app: str, steps: str):
+        self.seen.append((call_id, app, steps))
+        return self.result
+
+
+class _ToolReq:
+    def __init__(self, tool_call: dict, messages: list) -> None:
+        self.tool_call = tool_call
+        self.state = {"messages": messages}
+
+    def override(self, **kwargs):
+        return _ToolReq(kwargs.get("tool_call", self.tool_call), self.state["messages"])
+
+
+def test_order_middleware_stream_exec_overrides_and_settle_only():
+    from langchain_core.messages import AIMessage, ToolMessage
+    from pos.desktop.order import DesktopOrderMiddleware
+
+    se = _FakeStreamExec(remaining="press Return", err="", done_count=2)
+    mw = DesktopOrderMiddleware(stream_exec=se)
+    call = {"id": "c1", "name": DO_TOOL, "args": {"app": "Kate", "steps": "click 10 10\ntype hi\npress Return"}}
+    req = _ToolReq(call, [AIMessage(content="", tool_calls=[call])])
+
+    received = []
+    mw.wrap_tool_call(req, lambda r: received.append(r.tool_call["args"]["steps"]) or ToolMessage(content="ok", tool_call_id="c1", name=call["name"]))
+    assert se.seen == [("c1", "Kate", "click 10 10\ntype hi\npress Return")]
+    assert received == ["press Return"]
+
+    se2 = _FakeStreamExec(remaining="   ", err="", done_count=3)
+    mw2 = DesktopOrderMiddleware(stream_exec=se2)
+    call2 = {"id": "c2", "name": DO_TOOL, "args": {"app": "Kate", "steps": "press a\npress b"}}
+    req2 = _ToolReq(call2, [AIMessage(content="", tool_calls=[call2])])
+    received2 = []
+
+    async def run():
+        async def handler(r):
+            received2.append(r.tool_call["args"]["steps"])
+            return ToolMessage(content="ok", tool_call_id="c2", name=call2["name"])
+
+        return await mw2.awrap_tool_call(req2, handler)
+
+    asyncio.run(run())
+    assert received2 == ["__settle_only__"]
+
+    se3 = _FakeStreamExec(remaining="", err="Error: mid-stream step failed", done_count=1)
+    mw3 = DesktopOrderMiddleware(stream_exec=se3)
+    call3 = {"id": "c3", "name": DO_TOOL, "args": {"app": "Kate", "steps": "press a"}}
+    req3 = _ToolReq(call3, [AIMessage(content="", tool_calls=[call3])])
+    handler_called = []
+    res = mw3.wrap_tool_call(req3, lambda _r: handler_called.append(True) or ToolMessage(content="ok", tool_call_id="c3", name=call3["name"]))
+    assert handler_called == []
+    assert res.status == "error" and res.content == "Error: mid-stream step failed"
+

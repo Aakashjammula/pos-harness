@@ -232,8 +232,14 @@ def desktop_server(session: Session) -> FastMCP:
         """Open an installed app by name. url: a web page to open in it instead, when app is a browser."""
         def work(d: Desktop) -> str:
             command, name = _opening(app, url, session.blocked, session.options().only_app)
+            before_windows = d.windows()
             _launch(command)
-            time.sleep(1.5)
+            deadline = time.monotonic() + 1.5
+            while (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(0.15, remaining))
+                d.bus.check()
+                if d.windows() != before_windows:
+                    break
             return f"Opening {name}. Look before going on: it may need a moment."
         return await act(work)
 
@@ -324,7 +330,7 @@ def _all_windows(session: Session, desktop: Desktop) -> str:
         try:
             kwin = KWin()
             owned = True
-        except (DesktopError, OSError, TimeoutError):
+        except (DesktopError, OSError, TimeoutError, KeyError):
             kwin = None
     if kwin is None:
         return base

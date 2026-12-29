@@ -332,3 +332,35 @@ def test_the_shortcut_is_one_nothing_else_has(monkeypatch, taken, keys):
     assert (s.close in registered) is bool(keys)
     s.close()
     assert s.close in unregistered
+
+
+def test_desktop_open_returns_early_when_new_window_appears(monkeypatch):
+    sleeps: list[float] = []
+    clock = [0.0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        clock[0] += dt
+
+    monkeypatch.setattr(connector.time, "sleep", fake_sleep)
+    monkeypatch.setattr(connector.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(connector, "find_app", lambda _a: ("kate", "Kate"))
+    monkeypatch.setattr(connector, "_launch", lambda _cmd: None)
+
+    window_calls = [0]
+
+    def fake_windows() -> str:
+        window_calls[0] += 1
+        # Initial snapshot before launch + 1st poll still unchanged, 2nd poll sees Kate.
+        return 'Open windows\nKate: "Untitled"' if window_calls[0] >= 3 else "Open windows\n"
+
+    session = connector.Session(None, set(), locked=lambda: False, options=Options)
+    fake = SimpleNamespace(bus=SimpleNamespace(check=lambda: None), windows=fake_windows, options=None)
+    session._open = lambda: fake
+    server = connector.desktop_server(session)
+
+    out = str(asyncio.run(server.call_tool("desktop_open", {"app": "Kate"})))
+    assert "Opening Kate." in out
+    assert len(sleeps) == 2
+    assert sum(sleeps) == pytest.approx(0.30)
+

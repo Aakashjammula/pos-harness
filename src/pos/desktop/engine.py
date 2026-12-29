@@ -16,6 +16,7 @@ from __future__ import annotations
 import html
 import re
 import time
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,7 +32,7 @@ NAME_CHARS = 60
 VALUE_CHARS = 60
 LONG_VALUE_CHARS = 300  # a document or a multi-line box
 MAX_REFS = 5_000
-SETTLE = (0.15, 0.25, 0.4, 0.6)  # seconds between looks for a change
+SETTLE = (0.05, 0.1, 0.15, 0.25)  # seconds between looks for a change
 
 _CONTROLS = {
     "button", "push button", "toggle button", "check box", "radio button", "menu item", "check menu item",
@@ -51,7 +52,7 @@ _BROWSERS = ("firefox", "chrom", "brave", "edge", "opera", "vivaldi", "librewolf
 def clean(text: str, limit: int = 0) -> str:
     """One line of plain text: labels can carry markup and object marks."""
     text = html.unescape(re.sub(r"</?[a-zA-Z][^<>]{0,60}>", "", text)).replace("\ufffc", " ").replace('"', "'")
-    text = "".join(c if c.isprintable() else " " for c in text)
+    text = "".join("" if unicodedata.category(c) == "Cf" else c if c.isprintable() else " " for c in text)
     text = " ".join(text.split())
     return text[:limit].rstrip() + guard.CUT if limit and len(text) > limit else text
 
