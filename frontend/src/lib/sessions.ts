@@ -1,5 +1,5 @@
 import { API_URL } from "./config";
-import type { Approval, PendingPlan, SandboxLevel } from "./chatStream";
+import type { Approval, PendingPlan } from "./chatStream";
 import type { ToolCall, TurnAttachment, Usage } from "./types";
 
 export interface SessionSummary {
@@ -76,8 +76,9 @@ export async function fetchSession(
   turns: StoredTurn[];
   pending_approval?: Approval | null;
   pending_plan?: PendingPlan | null;
-  /** The level picked for this chat; null = pos's default. */
-  sandbox_level?: SandboxLevel | null;
+  /** The sandbox picked for this chat: "on"/"off", or an older level name
+   * (strict, local, packages, network, off) -- see normalizeSandbox. null = pos's default. */
+  sandbox_level?: string | null;
 }> {
   const res = await fetch(`${API_URL}/sessions/${id}`);
   if (!res.ok) throw new Error(`GET /sessions/${id} failed: ${res.status}`);

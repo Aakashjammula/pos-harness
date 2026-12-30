@@ -3,6 +3,7 @@ becomes a chat model. No program and no network: a scripted session stands in.""
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import types
 
@@ -338,3 +339,38 @@ def test_connector_tools_get_a_name_codex_accepts():
     asyncio.run(main())
     assert session.events.get_nowait() == ("tool", "a", name, {})
     assert codex_plan._codex_name("read_file") == codex_plan._pos_name("read_file") == "read_file"
+
+
+def test_stop_ends_a_model_that_is_silently_thinking():
+    import queue
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from pos.app import _Stopped, _StopHandler
+
+    stop = threading.Event()
+    threading.Timer(0.1, stop.set).start()
+    started = time.monotonic()
+    with pytest.raises(_Stopped):
+        plan_bridge._next_event(SimpleNamespace(events=queue.Queue()), SimpleNamespace(handlers=[_StopHandler(stop)]))
+    assert time.monotonic() - started < 2
+
+
+def test_the_model_list_carries_names_for_the_picker(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from pos import app as app_mod
+    from pos import models, providers
+
+    opus = {"id": "opus", "resolved": "claude-x", "efforts": ["low"], "label": "Opus 9", "detail": "For everything"}
+    monkeypatch.setattr(claude_plan, "_cache", (1e18, [opus], None))
+    entries = [replace(providers.get(p), enabled=True) for p in ("claude_plan", "llamacpp")]
+    monkeypatch.setattr(providers, "load_all", lambda: entries)
+    monkeypatch.setattr(type(entries[0]), "is_configured", lambda self: True)
+    monkeypatch.setattr(models, "provider_models", lambda e: (["opus"] if e.id == "claude_plan" else ["/m/a.gguf"], None, "online"))
+    found = TestClient(app_mod.app).get("/models", headers={"host": "localhost:8000"}).json()["models"]
+    plan = next(m for m in found if m["name"] == "claude_plan:opus")
+    local = next(m for m in found if m["name"] == "llamacpp:/m/a.gguf")
+    assert (plan["label"], plan["detail"], plan["local"]) == ("Opus 9", "For everything", False)
+    assert (local["label"], local["provider_name"], local["local"]) == (None, "llama.cpp", True)

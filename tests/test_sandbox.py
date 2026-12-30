@@ -69,8 +69,12 @@ def test_no_network_by_default(folder):
 
 
 def test_network_when_allowed(folder):
-    out = sh(folder, "python3 -c \"import socket; print(len(socket.if_nameindex()))\"", network=True)
-    assert int(out.strip()) > 1
+    # As in Claude Code, "any host" goes through the sandbox's proxy: the
+    # command still has only its own loopback, never the machine's network.
+    out = sh(folder, "python3 -c \"import os, socket; print(len(socket.if_nameindex()), os.environ.get('HTTPS_PROXY'))\"",
+             network=True)
+    count, proxy = out.split()
+    assert count == "1" and proxy.startswith("http://127.0.0.1:")
 
 
 def test_host_sockets_under_run_are_hidden(folder):

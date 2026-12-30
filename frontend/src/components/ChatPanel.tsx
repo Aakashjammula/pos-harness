@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TranscriptLine, TurnAttachment } from "@/lib/types";
-import { Dropdown } from "./Dropdown";
+import { ModelPicker } from "./ModelPicker";
 import { PlusMenu } from "./PlusMenu";
-import { PermissionPicker, type PermissionMode } from "./PermissionPicker";
+import { PermissionPicker } from "./PermissionPicker";
+import type { PermissionMode, SandboxSetting } from "@/lib/modes";
+import { findLabel, type ModelLabel } from "@/lib/modelNames";
 import { SandboxPicker } from "./SandboxPicker";
-import type { Approval, ImageAttachment, SandboxLevel } from "@/lib/chatStream";
+import type { Approval, ImageAttachment } from "@/lib/chatStream";
 import { ArrowDownIcon, FolderIcon, MenuIcon, MicIcon } from "./icons";
 import { ContextMeter } from "./ContextMeter";
 import { VoiceSetup } from "./VoiceSetup";
@@ -34,8 +36,8 @@ interface ChatPanelProps {
   ) => void;
   /** Current thread ID (used to group uploaded files in data/uploads/<thread_id>/). */
   threadId?: string | null;
-  /** Models that can see images, for the 👁 mark and the switch offer. */
-  visionModels: string[];
+  /** Desktop mode: no folder, but its clicks go by the permission mode. */
+  desktopMode?: boolean;
   /** The selected model accepts images. */
   vision: boolean;
   onOpenSettings: () => void;
@@ -49,17 +51,18 @@ interface ChatPanelProps {
   chatCostKnown?: boolean;
   chatCompactionUsd?: number;
   model: string;
-  models: string[]; // what the backend offers; one entry means no picker
+  models: ModelLabel[]; // what the backend offers
   onModelChange: (model: string) => void;
   levels: string[];
   level: string;
   permissionMode: PermissionMode;
   onPermissionModeChange: (m: PermissionMode) => void;
-  /** The chat's sandbox level (picked, else pos's default), and whether
-   * commands are sandboxed here at all. */
-  sandboxLevel: string;
+  /** The chat's sandbox switch (picked, else pos's default), whether
+   * commands can be sandboxed here at all, and if not, why. */
+  sandbox: SandboxSetting;
   sandboxAvailable: boolean;
-  onSandboxLevelChange: (l: SandboxLevel) => void;
+  sandboxReason?: string;
+  onSandboxChange: (s: SandboxSetting) => void;
   onLevelChange: (level: string) => void;
   folderName: string | null; // null = no folder open yet -- chat is locked until then
   folderPath: string | null; // the same folder's real path, for @-mention search
@@ -78,6 +81,8 @@ interface ChatPanelProps {
   onOpenFeatures?: () => void;
   /** General Chat mode (no project folder required). */
   chatMode?: boolean;
+  /** Shown above the composer all the time (Desktop mode's switches). */
+  banner?: ReactNode;
   /** The chat's folder is gone: show the transcript, refuse new messages. */
   readOnly: boolean;
   /** Shown above the composer, e.g. the missing-folder notice. */
@@ -112,6 +117,10 @@ interface ChatPanelProps {
   pendingApproval?: Approval | null;
   /** Approves or denies the open approval card (used by voice "yes"/"no"). */
   onAnswerApproval?: (decision: "approve" | "reject") => void;
+  /** Hides the panel with CSS while keeping it mounted (preserves drafts, attachments, and queue). */
+  hidden?: boolean;
+  /** True when any modal, dialog, drawer, or alternate view is open so Esc does not stop a reply. */
+  overlayOpen?: boolean;
 }
 
 /** What "/" offers at the start of the box. */
@@ -180,13 +189,113 @@ function saveDraft(key: string, text: string) {
   }
 }
 
+// An answer is every bot line between two of your messages: a reply that
+// paused for approval is stored once per resume, but it is one answer.
+type TranscriptItem = { kind: "line"; line: TranscriptLine } | { kind: "answer"; lines: TranscriptLine[] };
+
+interface TranscriptListProps {
+  items: TranscriptItem[];
+  empty: boolean;
+  settled: boolean;
+  locked: boolean;
+  chatMode: boolean;
+  replying: boolean;
+  readOnly: boolean;
+  activity: string | null;
+  onOpenFile: (path: string) => void;
+  folderPath: string | null;
+  onUndo?: (snapshot: string) => void;
+  onResend?: (turnId: number, text: string) => void;
+  onSwitchVersion?: (turnId: number) => void;
+}
+
+/** Memoized message list so typing in the composer does not re-render the transcript. */
+const TranscriptList = memo(function TranscriptList({
+  items,
+  empty,
+  settled,
+  locked,
+  chatMode,
+  replying,
+  readOnly,
+  activity,
+  onOpenFile,
+  folderPath,
+  onUndo,
+  onResend,
+  onSwitchVersion,
+}: TranscriptListProps) {
+  const canAct = !replying && !readOnly;
+  const undoHandler = onUndo && canAct ? onUndo : undefined;
+
+  return (
+    <div className="px-4 sm:px-6">
+      <div className="mx-auto max-w-[720px] pt-8 pb-4">
+        {empty && settled && (
+          <div className="pt-[20vh] text-center text-sm text-text-faint">
+            {locked ? "Open a folder to start chatting." : chatMode ? "How can I help you today?" : "Ask something."}
+          </div>
+        )}
+        {items.map((item, index) => {
+          const latest = index === items.length - 1;
+          if (item.kind === "answer") {
+            const streaming = replying && latest;
+            return (
+              <div key={item.lines[0].id} className="mb-8 text-[16px] leading-7 break-words">
+                <AssistantMessage
+                  lines={item.lines}
+                  streaming={streaming}
+                  latest={latest}
+                  activity={streaming ? activity : null}
+                  onOpenFile={onOpenFile}
+                  root={folderPath}
+                  onUndo={undoHandler}
+                />
+              </div>
+            );
+          }
+          const line = item.line;
+          if (line.who === "system") {
+            return (
+              <div key={line.id} className="mb-6 flex justify-center">
+                <span className="text-center text-[13px] text-text-faint italic">{line.text}</span>
+              </div>
+            );
+          }
+          if (line.who === "error") {
+            return (
+              <div key={line.id} className="mb-8">
+                <div
+                  role="alert"
+                  className="max-w-full rounded-lg border border-danger/40 bg-danger-tint px-3.5 py-2.5 text-[14px] break-words whitespace-pre-wrap text-danger"
+                >
+                  {line.text}
+                </div>
+              </div>
+            );
+          }
+          return (
+            <UserMessage
+              key={line.id}
+              line={line}
+              canAct={canAct}
+              onResend={onResend}
+              onSwitch={onSwitchVersion}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
 export function ChatPanel({
   lines,
   lineCountLabel,
   onSendText,
   threadId = null,
   vision,
-  visionModels,
+  desktopMode = false,
   onOpenSettings,
   replying,
   stopping,
@@ -204,9 +313,10 @@ export function ChatPanel({
   level,
   permissionMode,
   onPermissionModeChange,
-  sandboxLevel,
+  sandbox,
   sandboxAvailable,
-  onSandboxLevelChange,
+  sandboxReason,
+  onSandboxChange,
   onLevelChange,
   folderName,
   folderPath,
@@ -222,6 +332,7 @@ export function ChatPanel({
   onToggleFiles,
   onOpenFeatures,
   chatMode = false,
+  banner = null,
   readOnly,
   notice,
   restoreDraft,
@@ -239,6 +350,8 @@ export function ChatPanel({
   settingsVersion = 0,
   pendingApproval,
   onAnswerApproval,
+  hidden = false,
+  overlayOpen = false,
 }: ChatPanelProps) {
   const transcriptRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -265,10 +378,12 @@ export function ChatPanel({
   }, [restoreDraft, onDraftTaken]);
   // A message sent while a reply was still running; it goes when that ends.
   const [queued, setQueued] = useState<string | null>(null);
+  const queuedChatRef = useRef<number>(chatVersion);
   // A message queued in one chat must not be sent into the next one.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on chat change
     setQueued(null);
+    setQueuedVoice(null);
     setAttachments((prev) => {
       prev.forEach((a) => a.url && URL.revokeObjectURL(a.url));
       return [];
@@ -433,9 +548,9 @@ export function ChatPanel({
     }
   }, [voiceMode.active]);
 
-  // Flush queued voice turn as soon as the current reply finishes.
+  // Flush queued voice turn as soon as the current reply finishes (never while an approval is waiting).
   useEffect(() => {
-    if (replying || queuedVoice === null) return;
+    if (replying || pendingApproval || queuedVoice === null) return;
     lastTurnSentAtRef.current = performance.now();
     const timing =
       queuedVoice.speechEndMs !== undefined ? { speech_end_to_send_ms: queuedVoice.speechEndMs } : undefined;
@@ -443,7 +558,7 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- flush queue on reply end
     setQueuedVoice(null);
     setLevelChanged(false);
-  }, [replying, queuedVoice, onSendText]);
+  }, [replying, pendingApproval, queuedVoice, onSendText]);
 
   // Long tool filler: after 6 s of an active tool run with Speak replies on, say "Working on it." once per run.
   const toolRunning = !!activity;
@@ -598,9 +713,9 @@ export function ChatPanel({
   const menuItems: MenuItem[] = useMemo(() => {
     if (!menu) return [];
     if (menu.kind === "command") return [...availableCommands, ...customCommands, ...skillCommands].filter((c) => c.label.startsWith(`/${menu.query}`));
-    if (menu.kind === "model") return models.map((m) => ({ key: m, label: m, icon: m === model ? "✓" : visionModels.includes(m) ? "👁" : "" }));
+    if (menu.kind === "model") return models.map((m) => ({ key: m.id, label: m.name, icon: m === findLabel(models, model) ? "✓" : "" }));
     return fileItems;
-  }, [menu, availableCommands, customCommands, models, model, fileItems, skillCommands, visionModels]);
+  }, [menu, availableCommands, customCommands, models, model, fileItems, skillCommands]);
 
   // Files come from the server, a moment after typing pauses.
   const fileQuery = menu?.kind === "file" ? menu.query : null;
@@ -695,7 +810,7 @@ export function ChatPanel({
   // cached prefix, so the next message reprocesses the whole thread at the
   // uncached rate. Cleared once that message is sent.
   const [levelChanged, setLevelChanged] = useState(false);
-  const started = lines.some((l) => l.usage);
+  const started = useMemo(() => lines.some((l) => l.usage), [lines]);
 
   function handleLevelChange(next: string) {
     if (next !== level && started) setLevelChanged(true);
@@ -708,14 +823,14 @@ export function ChatPanel({
   // Ctrl+U opens the file chooser, as in Claude.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && !locked) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "u" && !locked && !hidden) {
         e.preventDefault();
         fileInputRef.current?.click();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [locked]);
+  }, [locked, hidden]);
 
   // Follows the reply as it streams -- but only while you are at the
   // bottom. Scrolled up to read, you stay put and get a "Jump to latest".
@@ -733,7 +848,12 @@ export function ChatPanel({
     setShowJump(!atBottom);
   };
   // A different chat, or a message you just sent, always goes to the end.
-  const lastYouId = [...lines].reverse().find((l) => l.who === "you")?.id;
+  const lastYouId = useMemo(() => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].who === "you") return lines[i].id;
+    }
+    return undefined;
+  }, [lines]);
   useEffect(() => {
     stuckRef.current = true;
   }, [chatVersion, lastYouId]);
@@ -741,11 +861,8 @@ export function ChatPanel({
     if (stuckRef.current) scrollToBottom();
   }, [lines, chatVersion, lastYouId]);
 
-  // An answer is every bot line between two of your messages: a reply that
-  // paused for approval is stored once per resume, but it is one answer.
-  type Item = { kind: "line"; line: TranscriptLine } | { kind: "answer"; lines: TranscriptLine[] };
   const items = useMemo(() => {
-    const out: Item[] = [];
+    const out: TranscriptItem[] = [];
     for (const line of lines) {
       const prev = out[out.length - 1];
       if (line.who === "bot" && prev?.kind === "answer") prev.lines.push(line);
@@ -755,15 +872,30 @@ export function ChatPanel({
     return out;
   }, [lines]);
 
-  // Esc stops a reply, as in Claude Code -- from anywhere on the page.
+  // Esc stops a reply, as in Claude Code -- from anywhere on the page,
+  // unless a menu, dialog, modal, drawer, or alternate view is open.
   useEffect(() => {
     if (!replying) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) onStop();
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (hidden || overlayOpen || menu !== null || voiceSetupOpen) return;
+      if (showHelp) {
+        e.preventDefault();
+        setShowHelp(false);
+        return;
+      }
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [aria-modal="true"]'
+        )
+      ) {
+        return;
+      }
+      onStop();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [replying, onStop]);
+  }, [replying, onStop, hidden, overlayOpen, menu, voiceSetupOpen, showHelp]);
 
   // Grows with the message, up to a cap, rather than a fixed one-line box.
   useEffect(() => {
@@ -789,9 +921,10 @@ export function ChatPanel({
         // Offer the vision model chosen in Settings, else the first one there is.
         const preferred = await fetchSettings().then((s) => s.vision_model).catch(() => "");
         if (chatVersionRef.current !== sendChatVersion) return;
-        const offer = visionModels.includes(preferred) ? preferred : visionModels[0];
+        const seeing = models.filter((m) => m.vision).map((m) => m.id);
+        const offer = seeing.includes(preferred) ? preferred : seeing[0];
         if (!offer) {
-          setAttachError(`${model} can't see images, and no model that can is available. Load one in LM Studio (e.g. Gemma 4 E4B).`);
+          setAttachError(`${findLabel(models, model)?.name ?? model} can't see images, and no model that can is available. Load one in LM Studio (e.g. Gemma 4 E4B).`);
           return;
         }
         setVisionOffer(offer);
@@ -848,6 +981,7 @@ export function ChatPanel({
     // as when this button turned into Stop under the cursor, cutting the
     // reply short.
     if (replying) {
+      queuedChatRef.current = chatVersion;
       setQueued(value);
       return;
     }
@@ -855,15 +989,20 @@ export function ChatPanel({
     setLevelChanged(false);
   }
 
-  // The queued message goes as soon as the reply in progress is over --
-  // however it ended.
+  // The queued message goes as soon as the reply in progress is over,
+  // unless an approval is waiting or the user switched chats.
   useEffect(() => {
-    if (replying || queued === null) return;
+    if (replying || pendingApproval || queued === null) return;
+    if (queuedChatRef.current !== chatVersion) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- drop stale queue from previous chat
+      setQueued(null);
+      return;
+    }
     onSendText(queued);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the queue empties as it sends
     setQueued(null);
     setLevelChanged(false);
-  }, [replying, queued, onSendText]);
+  }, [replying, pendingApproval, queued, chatVersion, onSendText]);
 
   // "Add file" mentions a file from the open folder: the agent reads files
   // in place, so there is nothing to upload -- an `@` opens the file picker.
@@ -878,7 +1017,7 @@ export function ChatPanel({
   }
 
   return (
-    <div className="flex h-dvh min-w-0 flex-1 flex-col">
+    <div className={`${hidden ? "hidden" : "flex"} h-dvh min-w-0 flex-1 flex-col`}>
       {/* topbar */}
       <div className="flex items-center justify-end gap-3 border-b border-border px-4 py-3 sm:px-6 sm:py-3.5">
         {onOpenSidebar && (
@@ -926,7 +1065,7 @@ export function ChatPanel({
             {activeProjectName}
           </button>
         )}
-        {lines.some((l) => l.usage) && (
+        {started && (
           <button
             type="button"
             onClick={onOpenTrace}
@@ -946,63 +1085,21 @@ export function ChatPanel({
       {/* transcript */}
       <div className="relative min-h-0 flex-1">
         <div className="chat-scroll h-full overflow-y-auto" ref={transcriptRef} onScroll={onTranscriptScroll}>
-          <div className="px-4 sm:px-6">
-            <div className="mx-auto max-w-[720px] pt-8 pb-4">
-              {lines.length === 0 && settled && (
-                <div className="pt-[20vh] text-center text-sm text-text-faint">
-                  {locked ? "Open a folder to start chatting." : chatMode ? "How can I help you today?" : "Ask something."}
-                </div>
-              )}
-              {items.map((item, index) => {
-                const latest = index === items.length - 1;
-                if (item.kind === "answer") {
-                  const streaming = replying && latest;
-                  return (
-                    <div key={item.lines[0].id} className="mb-8 text-[16px] leading-7 break-words">
-                      <AssistantMessage
-                        lines={item.lines}
-                        streaming={streaming}
-                        latest={latest}
-                        activity={activity}
-                        onOpenFile={onOpenFile}
-                        root={folderPath}
-                        onUndo={onUndo && !replying && !readOnly ? onUndo : undefined}
-                      />
-                    </div>
-                  );
-                }
-                const line = item.line;
-                if (line.who === "system") {
-                  return (
-                    <div key={line.id} className="mb-6 flex justify-center">
-                      <span className="text-center text-[13px] text-text-faint italic">{line.text}</span>
-                    </div>
-                  );
-                }
-                if (line.who === "error") {
-                  return (
-                    <div key={line.id} className="mb-8">
-                      <div
-                        role="alert"
-                        className="max-w-full rounded-lg border border-danger/40 bg-danger-tint px-3.5 py-2.5 text-[14px] break-words whitespace-pre-wrap text-danger"
-                      >
-                        {line.text}
-                      </div>
-                    </div>
-                  );
-                }
-                return (
-                  <UserMessage
-                    key={line.id}
-                    line={line}
-                    canAct={!replying && !readOnly}
-                    onResend={onResend}
-                    onSwitch={onSwitchVersion}
-                  />
-                );
-              })}
-            </div>
-          </div>
+          <TranscriptList
+            items={items}
+            empty={lines.length === 0}
+            settled={settled}
+            locked={locked}
+            chatMode={chatMode}
+            replying={replying}
+            readOnly={readOnly}
+            activity={activity}
+            onOpenFile={onOpenFile}
+            folderPath={folderPath}
+            onUndo={onUndo}
+            onResend={onResend}
+            onSwitchVersion={onSwitchVersion}
+          />
         </div>
         {showJump && lines.length > 0 && (
           <button
@@ -1040,6 +1137,7 @@ export function ChatPanel({
         {/* which folder this chat runs in -- required before you can chat at all.
             Clicking this opens the real native OS folder dialog (backend-driven,
             via POST /fs/pick) -- not a browser picker, which can't give a real path. */}
+        {banner && <div className="mx-auto max-w-[720px]">{banner}</div>}
         {notice && <div className="mx-auto max-w-[720px]">{notice}</div>}
         {(!chatMode || configError) && (
           <div className="mx-auto mb-2 flex max-w-[720px] flex-wrap items-center gap-x-2 gap-y-1">
@@ -1274,7 +1372,7 @@ export function ChatPanel({
           {visionOffer && (
             <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-bg px-3 py-2 text-[12.5px] text-text-muted">
               <span>
-                <span className="text-text">{model}</span> can&apos;t see images.
+                <span className="text-text">{findLabel(models, model)?.name ?? model}</span> can&apos;t see images.
               </span>
               <button
                 type="button"
@@ -1284,7 +1382,7 @@ export function ChatPanel({
                 }}
                 className="rounded-md bg-text px-2.5 py-1 text-[12.5px] font-medium text-bg"
               >
-                Use 👁 {visionOffer} for this
+                Use {findLabel(models, visionOffer)?.name ?? visionOffer} for this
               </button>
               <button
                 type="button"
@@ -1387,53 +1485,11 @@ export function ChatPanel({
               canMentionFiles={!chatMode}
             />
             <div className="flex flex-wrap items-center justify-end gap-1">
-              {models.length > 1 ? (
-                <Dropdown
-                  value={model}
-                  options={models}
-                  labels={Object.fromEntries(visionModels.map((m) => [m, `👁 ${m}`]))}
-                  onChange={onModelChange}
-                  triggerClassName="text-text"
-                  placement="top"
-                />
-              ) : (
-                <span className="rounded-md px-1.5 py-1 text-[12.5px] font-medium text-text">{model}</span>
-              )}
-              <span
-                className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-surface-sunken/70 px-1.5 py-1"
-                aria-label="Model capabilities"
-              >
-                <span
-                  title={levels.length > 0 ? "Thinking: available" : "Thinking: not available"}
-                  className={levels.length > 0 ? "text-text-muted" : "text-text-faint/35"}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M12 2a7 7 0 0 0-4 12.7V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.3A7 7 0 0 0 12 2z" />
-                    <path d="M9 21h6" />
-                  </svg>
-                </span>
-                <span title="Tools: enabled" className="text-text-muted">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
-                  </svg>
-                </span>
-                <span
-                  title={vision ? "Vision: available" : "Vision: not available"}
-                  className={vision ? "text-text-muted" : "text-text-faint/35"}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </span>
-              </span>
-              {levels.length > 0 && (
-                <Dropdown value={level} options={levels} onChange={handleLevelChange} triggerClassName="text-text-muted" placement="top" />
-              )}
+              <ModelPicker models={models} model={model} onModelChange={onModelChange} levels={levels} level={level} onLevelChange={handleLevelChange} />
+              {(!chatMode || desktopMode) && <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />}
               {!chatMode && (
                 <>
-                  <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />
-                  <SandboxPicker level={sandboxLevel} available={sandboxAvailable} onChange={onSandboxLevelChange} />
+                  <SandboxPicker value={sandbox} available={sandboxAvailable} reason={sandboxReason} onChange={onSandboxChange} />
                 </>
               )}
               <ContextMeter

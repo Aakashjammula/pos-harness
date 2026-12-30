@@ -9,6 +9,10 @@ const VERBS: Record<string, string> = {
   execute: "run a shell command",
   delete: "delete",
   schedule_task: "schedule a task",
+  mcp__desktop__desktop_click: "press something on your desktop",
+  mcp__desktop__desktop_type: "type on your desktop",
+  mcp__desktop__desktop_open: "open an app",
+  mcp__desktop__desktop_do: "use your mouse and keyboard",
 };
 
 function verbOf(tool: string): string {
@@ -16,6 +20,12 @@ function verbOf(tool: string): string {
 }
 
 function detailOf(args: Record<string, unknown>): string {
+  if (typeof args.app === "string" && typeof args.element === "string" && typeof args.ref === "string") {
+    // Desktop control: which control, in which app, and what is typed.
+    const where = `“${args.element}” in ${args.app}`;
+    if (typeof args.text !== "string") return where;
+    return `${where}${args.replace_all ? " (replaces everything in it)" : ""}\n\n${args.text}`;
+  }
   if (typeof args.when === "string" && typeof args.prompt === "string") {
     // schedule_task: what will run, when, and what it may do.
     const perm = { read_only: "Read only", auto: "Auto", full: "Full" }[String(args.permission ?? "read_only")] ?? String(args.permission);
@@ -27,6 +37,8 @@ function detailOf(args: Record<string, unknown>): string {
       String(args.prompt),
     ].join("\n");
   }
+  if (typeof args.app === "string" && typeof args.steps === "string") return `In ${args.app}:\n${args.steps}`;
+  if (typeof args.app === "string") return args.url ? `${String(args.url)} in ${args.app}` : args.app;
   return String(args.command ?? args.path ?? args.file_path ?? JSON.stringify(args));
 }
 

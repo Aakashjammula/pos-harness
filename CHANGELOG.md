@@ -8,6 +8,8 @@ minor bump can include breaking changes).
 ## [Unreleased]
 
 ### Added
+- **Desktop control (Linux)** — a built-in `desktop` connector that reads and uses the apps open on your desktop: it lists an app's controls by number, then presses and types by name, without screenshots or moving your mouse. For games and apps that name nothing it looks at the screen and uses the mouse and keyboard, with close-ups for small text, and rules it follows by itself in games too fast for a model; the best ones are remembered for each game. It can also circle things on your screen to show you where to click. `pos stop` ends whatever it is doing. Your own limits: guide only, private apps, one app or half the screen, and mouse speed. It stops while the screen is locked. Off until switched on in Settings → Plugins. Payments, credentials and terminals ask in every mode; password managers, permission dialogs and pos itself are off limits.
+- **Desktop mode and the bubble (Linux)** — a third mode beside Chat and Code for using your apps, and a small window that floats over them (`pos bubble`, or **Open bubble**): type or speak, watch what pos is doing, change its course or stop it, and answer approvals without going back to the page. Plain commands such as "scroll down" or "new tab" run at once, without a model; so do "show numbers" and "click 7", and routines you save. It can read replies out loud, and on KDE Meta+Shift+Backspace stops pos from any app. Notes for an app are passed to the model when it uses that app.
 - **Claude and ChatGPT plan providers** — chat on your own Claude or ChatGPT subscription through the Claude Code or Codex you installed and signed in to. pos's own tools, approvals and sandbox stay in charge, and pos never sees the login. Off until switched on in Settings → Providers; optional in the Docker image (`POS_CLAUDE_CODE=1`, `POS_CODEX=1`).
 - **Multi-provider registry & catalog** — 5 built-ins (`llamacpp`, `lmstudio`, `ollama`, `openai`, `azure_openai`) plus a searchable 26-provider catalog including native **Anthropic** (Claude) and **Google Gemini**, OpenRouter, DeepSeek, Groq, xAI, Mistral, Together, Fireworks, Cerebras, Perplexity, vLLM, MLX, and more; parallel model discovery and Ollama `/api/show` probing.
 - **Native thinking levels** — sends thinking/reasoning settings to Claude, Gemini, OpenAI, llama.cpp, and LM Studio (`gpt-oss` effort levels & toggles) in each provider's native format, with model capability icons (Think, Tools, Vision) in the composer.
@@ -37,6 +39,13 @@ minor bump can include breaking changes).
 - **Permission rules see every command in a line** — `Allow(Bash(pytest *))` no longer allows `pytest x && curl …`, and `Deny(Bash(git push *))` now stops `cd a && git push`, `sh -c 'git push'` and background commands. An unclear answer to an approval is refused instead of counting as a yes.
 - Hardened `browser_navigate` (blocks `file://` and IPv6/unspecified loopback origins), `web_url_read` & `mcp_auth.discover_auth_server` (redirect/SSRF guards), `GET /diff/file` & `/commands/memory` (symlink & secret checks), `files.py`/`subagent.py` (`DB_DIR` protection), `POST /mcp/servers` stdio arg blocking, `POST /fs/choose` dotfile/`DB_DIR` blocking, `HEAD /` auto-claim guard, and `/login` security header middleware ordering.
 - Auto-closing SQLite connections (`_ClosingConnection`), 8 new DB indexes, `busy_timeout=15000`, `synchronous=NORMAL`, shutdown WAL checkpoint/optimize, fixed `PATCH /providers/{id}` protocol/wire_api preservation, MCP restart task cleanup, thread-safe OAuth callback, and frontend stream/session/upload race & Object URL leak fixes.
+
+### Security
+- **Secret files ask in the terminal too** — a command that reads `.env`, a key or a login file (`cat .env`, `git show HEAD:.env`, `< .env`) asks each time, in Auto as well. Before, it counted as a plain read.
+- **A downloaded folder can't loosen its own approvals** — `.claude/settings.local.json` and `.pos/settings.local.json` grant nothing until you trust the folder; their `deny` and `ask` rules always count.
+- **Auto mode's safety check covers more** — for git and the package managers, only uses known to be fine skip it. Running or installing unknown packages, publishing, and throwing away work are checked.
+- **`Read(...)` deny and ask rules hold for shell readers** — `cat`, `grep`, `git show`, `< file` and the like.
+- **`rg --hostname-bin` asks**, as it runs a program; and the bubble keeps the permission mode you picked (Bypass still becomes Auto).
 
 ## [0.6.1] — 2026-11-29
 

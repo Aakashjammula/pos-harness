@@ -200,6 +200,8 @@ async def _list_models() -> tuple[list[dict[str, Any]], str | None]:
     return [
         {
             "id": m["id"],
+            "label": m.get("displayName") or "",
+            "detail": m.get("description") or "",
             "efforts": [
                 e["reasoningEffort"] for e in m.get("supportedReasoningEfforts") or [] if e.get("reasoningEffort") in EFFORTS
             ],

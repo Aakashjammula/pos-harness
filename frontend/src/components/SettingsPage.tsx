@@ -19,12 +19,14 @@ import { Dropdown } from "./Dropdown";
 import { SystemPromptView } from "./SystemPromptView";
 import { SystemSettings } from "./SystemSettings";
 import { Switch } from "./Switch";
+import { DesktopOptions } from "./DesktopOptions";
 import { ReadAloudSettings } from "./ReadAloudSettings";
 import { VoiceSetup } from "./VoiceSetup";
 import { ToolGraph, shortName } from "./ToolGraph";
 import { UsageDashboard } from "./UsageDashboard";
 import { exportSessionsUrl } from "@/lib/usage";
 import { useClickOutside } from "@/hooks/useClickOutside";
+import { normalizeSandbox } from "@/lib/modes";
 
 interface SettingsPageProps {
   models: ModelInfo[];
@@ -235,6 +237,8 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
           <div className="min-w-0 flex-1 overflow-y-auto px-7 py-6">
             {view.tab === "general" && (
               <General
+                settings={settings}
+                onUpdate={update}
                 models={models}
                 model={model}
                 onModelChange={onModelChange}
@@ -323,6 +327,13 @@ export function SettingsPage({ models, model, onModelChange, levels, level, onLe
 
 // -- pages -------------------------------------------------------------------
 
+const IMAGE_MODES: Record<UiSettings["image_reader"], string> = {
+  off: "Off",
+  ocr: "Read the text (OCR)",
+  vision: "Describe with a vision model",
+};
+const TESSERACT = "Tesseract (on this computer)";
+
 function General({
   models,
   model,
@@ -330,9 +341,16 @@ function General({
   levels,
   level,
   onLevelChange,
-}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged" | "onTrustChanged">) {
+  settings,
+  onUpdate,
+}: Omit<SettingsPageProps, "onBack" | "onProvidersChanged" | "onTrustChanged"> & {
+  settings: UiSettings | null;
+  onUpdate: (changes: Partial<UiSettings>) => void;
+}) {
   const usable = models.filter((m) => !m.error);
   const selected = models.find((m) => m.name === model);
+  const seeing = usable.filter((m) => m.vision).map((m) => m.name);
+  const mode = settings?.image_reader ?? "off";
   return (
     <>
       <Title>General</Title>
@@ -348,6 +366,42 @@ function General({
           {selected?.vision ? "Available" : "Not available"}
         </span>
       </Row>
+      <Row
+        label="Images for models that can't see"
+        hint="Off: the model is told it can't view the image. OCR: it gets the image's text. Vision model: it gets a description from a model that can see."
+      >
+        <Dropdown
+          value={mode}
+          options={Object.keys(IMAGE_MODES)}
+          labels={IMAGE_MODES}
+          onChange={(v) => onUpdate({ image_reader: v as UiSettings["image_reader"] })}
+          triggerClassName="text-text"
+        />
+      </Row>
+      {mode === "ocr" && (
+        <Row label="OCR with" hint="Tesseract reads only the characters. An OCR-tuned vision model (e.g. PaddleOCR-VL) handles harder layouts.">
+          <Dropdown
+            value={settings?.ocr_model || TESSERACT}
+            options={[TESSERACT, ...seeing]}
+            onChange={(v) => onUpdate({ ocr_model: v === TESSERACT ? "" : v })}
+            triggerClassName="text-text"
+          />
+        </Row>
+      )}
+      {mode === "vision" && (
+        <Row label="Vision model" hint={seeing.length ? "Any model that can see; small ones are enough." : "No model that can see is set up yet: add one under Providers."}>
+          {seeing.length ? (
+            <Dropdown
+              value={settings?.vision_model && seeing.includes(settings.vision_model) ? settings.vision_model : "Choose…"}
+              options={seeing}
+              onChange={(v) => onUpdate({ vision_model: v })}
+              triggerClassName="text-text"
+            />
+          ) : (
+            "—"
+          )}
+        </Row>
+      )}
       <Row label="Session data" hint="Download stored chats, turns, tool calls, and usage stats as JSON.">
         <a
           href={exportSessionsUrl()}
@@ -384,6 +438,7 @@ function General({
 }
 
 function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustChanged?: () => void }) {
+  const sandboxAvailable = !!sandbox && (sandbox.available ?? sandbox.ok);
   const [trusted, setTrusted] = useState<{ folder: string; trusted_at: string }[]>([]);
   const [rules, setRules] = useState<string[]>([]);
   const [newRule, setNewRule] = useState("");
@@ -428,16 +483,31 @@ function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustCha
   return (
     <>
       <Title>Safety</Title>
-      <Row label="Shell sandbox" hint={sandbox && !sandbox.ok ? sandbox.reason : "Only the open folder is writable; secrets and other folders are hidden."}>
-        {sandbox ? sandbox.ok ? <Badge tone="ok">On · {sandbox.level ?? "strict"}</Badge> : <Badge tone="warn">{sandbox.required ? "Off · refused" : "Off · asks"}</Badge> : "—"}
+      <Row
+        label="Shell sandbox"
+        hint={
+          sandbox && !sandboxAvailable
+            ? sandbox.reason
+            : "Off by default, as in Claude Code; switch it on per chat beside the permission mode. When on, only the open folder is writable and secrets and other folders are hidden."
+        }
+      >
+        {sandbox ? (
+          sandboxAvailable ? (
+            <Badge tone="ok">Available · new chats {normalizeSandbox(sandbox.level) ?? "off"}</Badge>
+          ) : (
+            <Badge tone="warn">{sandbox.required ? "Unavailable · refused" : "Unavailable · asks"}</Badge>
+          )
+        ) : (
+          "—"
+        )}
       </Row>
-      {sandbox?.ok && (
-        <Row label="Shell network" hint="Set with POS_SANDBOX in .env: strict, local, packages, network or off.">
+      {sandboxAvailable && (
+        <Row label="Shell network" hint="What commands can reach while the sandbox is on.">
           {sandbox.network ?? "none"}
         </Row>
       )}
-      <Row label="Asks before" hint="“Always allow in this chat” skips the question for that chat.">
-        shell commands, deletes, browser actions
+      <Row label="Asks before (Manual)" hint="“Always allow in this chat” skips the question for that chat.">
+        edits, shell commands, network requests
       </Row>
       <Row label="Never reachable" hint="For file tools and shell commands alike.">
         .env, keys, ~/.ssh, pos&apos;s own data
@@ -445,7 +515,7 @@ function Safety({ sandbox, onTrustChanged }: { sandbox?: SandboxInfo; onTrustCha
       <div className="mt-6">
         <h3 className="m-0 text-[13.5px] font-semibold text-text">Trusted folders</h3>
         <p className="m-0 mt-1 text-[12px] text-text-faint">
-          Untrusted folders ignore repo AGENTS.md and stay locked to Manual + Offline until you trust them.
+          Untrusted folders ignore repo AGENTS.md and stay locked to Manual with the sandbox on until you trust them.
         </p>
         <div className="mt-2.5 divide-y divide-border rounded-xl border border-border">
           {trusted.length === 0 ? (
@@ -563,14 +633,16 @@ interface PluginProps {
 }
 
 function EnabledSwitch({ name, status, settings, onUpdate }: { name: string; status: string } & Omit<PluginProps, "data">) {
-  const off = settings?.disabled.includes(name) ?? false;
+  // Desktop control starts off, so it has a setting of its own.
+  const desktop = name === "desktop";
+  const off = desktop ? !settings?.desktop_control : (settings?.disabled.includes(name) ?? false);
   return (
     <Switch
       label={`Enable ${name}`}
       on={!off}
       disabled={!settings || status.startsWith("not configured")}
       onChange={(on) =>
-        settings && onUpdate({ disabled: on ? settings.disabled.filter((d) => d !== name) : [...settings.disabled, name] })
+        settings && onUpdate(desktop ? { desktop_control: on } : { disabled: on ? settings.disabled.filter((d) => d !== name) : [...settings.disabled, name] })
       }
     />
   );
@@ -992,6 +1064,14 @@ function PluginDetail({ name, data, settings, onUpdate, onReload, onRemoved }: P
       <Row label="Enabled" hint={c.status.startsWith("not configured") ? c.status : "Off removes its tools from the agent."}>
         <EnabledSwitch name={c.name} status={c.status} settings={settings} onUpdate={onUpdate} />
       </Row>
+      {c.name === "desktop" && (
+        <p className="m-0 border-b border-border py-3 text-[12.5px] text-text-faint">
+          Lets the agent read and use the apps open on this computer. What it reads goes to the model you chat with. It asks
+          before each action in Manual mode, and always for payments, credentials and terminals. While on, your desktop&apos;s
+          accessibility service is switched on.
+        </p>
+      )}
+      {c.name === "desktop" && <DesktopOptions settings={settings} onUpdate={onUpdate} />}
       {c.name === "playwright" && (
         <Row label="Show the browser window" hint="Watch the agent browse. Off runs it hidden.">
           <Switch

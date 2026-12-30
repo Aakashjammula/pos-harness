@@ -1,9 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { searchSessions, type SessionSearchResult, type SessionSummary } from "@/lib/sessions";
-import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, FolderIcon, GearIcon, PencilIcon, TrashIcon } from "./icons";
+import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, DesktopIcon, FolderIcon, GearIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./icons";
 import { SystemStatus } from "./SystemStatus";
 
-export type AppMode = "chat" | "code";
+export type AppMode = "chat" | "code" | "desktop";
+
+const NAV_ROW =
+  "flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text";
+// Takes no room until the row is hovered or focused on mouse devices, so a title gets the whole width.
+// On touch devices (hover: none), keep actions visible and tappable since hover doesn't exist.
+const ROW_ACTION =
+  "w-0 shrink-0 overflow-hidden rounded py-1 text-text-faint opacity-0 group-hover:w-auto group-hover:px-1 group-hover:opacity-100 group-focus-within:w-auto group-focus-within:px-1 group-focus-within:opacity-100 [@media(hover:none)]:w-auto [@media(hover:none)]:px-1 [@media(hover:none)]:opacity-100";
 
 interface SidebarProps {
   appMode: AppMode;
@@ -211,12 +218,14 @@ export function Sidebar({
       />
     )}
     <aside
-      className={`flex h-dvh w-[260px] shrink-0 flex-col gap-0.5 overflow-y-auto bg-sidebar-bg p-2 max-[900px]:fixed max-[900px]:inset-y-0 max-[900px]:left-0 max-[900px]:z-50 max-[900px]:w-[min(280px,85vw)] max-[900px]:shadow-2xl max-[900px]:transition-transform max-[900px]:duration-200 ${
+      className={`flex h-dvh w-[260px] shrink-0 flex-col overflow-hidden bg-sidebar-bg max-[900px]:fixed max-[900px]:inset-y-0 max-[900px]:left-0 max-[900px]:z-50 max-[900px]:w-[min(280px,85vw)] max-[900px]:shadow-2xl max-[900px]:transition-transform max-[900px]:duration-200 ${
         open ? "" : "max-[900px]:-translate-x-full max-[900px]:shadow-none"
       }`}
       aria-label="Chats"
     >
-      <div className="flex items-center justify-between gap-2 px-2 pt-2 pb-3.5">
+      {/* The top and the bottom stay; only the chats scroll. */}
+      <div className="flex shrink-0 flex-col gap-0.5 px-2 pt-2">
+      <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-3">
         <div className="flex items-center gap-2">
           <BrandMark className="h-5 w-auto shrink-0" />
           <span className="font-mono text-sm font-semibold tracking-tight">pos</span>
@@ -250,31 +259,28 @@ export function Sidebar({
           >
             <CodeIcon className="h-3.5 w-3.5" />
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={appMode === "desktop"}
+            title="Desktop (use the apps on this computer)"
+            onClick={() => onAppModeChange("desktop")}
+            className={`flex items-center justify-center rounded-md px-2 py-1 transition-colors ${
+              appMode === "desktop" ? "bg-bg text-text shadow-xs" : "text-text-faint hover:text-text"
+            }`}
+          >
+            <DesktopIcon className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={close(onNewChat)}
-        className="mx-2 rounded-lg border border-border bg-surface-sunken px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:border-text-muted hover:text-text"
-      >
-        + New chat
+      <button type="button" onClick={close(onNewChat)} className={`${NAV_ROW} text-text`}>
+        <PlusIcon className="h-4 w-4 shrink-0" />
+        New chat
       </button>
 
-      <div className="mx-2 mt-1.5 flex items-center gap-1.5 rounded-lg border border-border bg-surface-sunken px-2 py-1 focus-within:border-accent">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          className="h-3.5 w-3.5 shrink-0 text-text-faint"
-          aria-hidden="true"
-        >
-          <circle cx="11" cy="11" r="8" />
-          <path d="m21 21-4.3-4.3" />
-        </svg>
+      <div className={`${NAV_ROW} focus-within:bg-surface-sunken`}>
+        <SearchIcon className="h-4 w-4 shrink-0" />
         <input
           type="text"
           value={searchQuery}
@@ -282,9 +288,9 @@ export function Sidebar({
           onKeyDown={(e) => {
             if (e.key === "Escape") setSearchQuery("");
           }}
-          placeholder="Search chats…"
+          placeholder="Search"
           aria-label="Search chats"
-          className="min-w-0 flex-1 bg-transparent text-[12.5px] text-text placeholder:text-text-faint outline-none"
+          className="min-w-0 flex-1 bg-transparent text-[13px] text-text placeholder:font-medium placeholder:text-text-muted outline-none"
         />
         {searchQuery && (
           <button
@@ -303,21 +309,19 @@ export function Sidebar({
         <button
           type="button"
           onClick={close(onOpenFolder)}
-          className="mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-text-muted transition-colors hover:bg-surface-sunken hover:text-text"
+          className={NAV_ROW}
         >
           <FolderIcon className="h-4 w-4 shrink-0" />
           Open folder
         </button>
       )}
 
-      {appMode === "chat" && onOpenProjects && (
+      {appMode !== "code" && onOpenProjects && (
         <button
           type="button"
           onClick={close(onOpenProjects)}
           aria-current={projectsOpen ? "page" : undefined}
-          className={`mx-2 mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
-            projectsOpen ? "bg-surface-sunken text-text" : "text-text-muted"
-          }`}
+          className={`${NAV_ROW} ${projectsOpen ? "bg-surface-sunken text-text" : ""}`}
         >
           <FolderIcon className="h-4 w-4 shrink-0" />
           Projects
@@ -328,15 +332,14 @@ export function Sidebar({
         type="button"
         onClick={close(onOpenScheduled)}
         aria-current={scheduledOpen ? "page" : undefined}
-        className={`mx-2 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors hover:bg-surface-sunken hover:text-text ${
-          scheduledOpen ? "bg-surface-sunken text-text" : "text-text-muted"
-        }`}
+        className={`${NAV_ROW} ${scheduledOpen ? "bg-surface-sunken text-text" : ""}`}
       >
         <ClockIcon className="h-4 w-4 shrink-0" />
         Scheduled
       </button>
+      </div>
 
-      <div className="mt-2 flex flex-col gap-0.5">
+      <div className="chat-scroll mt-3 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3">
         {trimmedQuery ? (
           <>
             <div className="flex items-center justify-between px-2 pt-1 pb-0.5 text-[11.5px] font-medium text-text-faint">
@@ -393,12 +396,12 @@ export function Sidebar({
           </>
         ) : sessions === null ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">Loading…</div>
-        ) : appMode === "chat" ? (
+        ) : appMode !== "code" ? (
           chatSessions.length === 0 ? (
             <div className="px-2 py-1 text-[12.5px] text-text-faint">No chats yet. Start typing to begin.</div>
           ) : (
             <>
-              <div className="px-2 pt-1 pb-0.5 text-[11.5px] font-medium text-text-faint">Recents</div>
+              <div className="px-2.5 pt-1 pb-1 text-[11.5px] font-medium text-text-faint">Recents</div>
               {chatSessions.map((s) => (
                 <div
                   key={s.id}
@@ -440,7 +443,7 @@ export function Sidebar({
                     onClick={() => startRename(s)}
                     aria-label={`Rename ${s.title || "Untitled chat"}`}
                     title="Rename chat"
-                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-text focus-within:opacity-100 focus-visible:opacity-100"
+                    className={`${ROW_ACTION} hover:text-text`}
                   >
                     <PencilIcon className="h-3.5 w-3.5" />
                   </button>
@@ -449,7 +452,7 @@ export function Sidebar({
                     onClick={() => onDeleteSession(s)}
                     aria-label={`Delete ${s.title || "Untitled chat"}`}
                     title="Delete chat"
-                    className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-within:opacity-100 focus-visible:opacity-100"
+                    className={`${ROW_ACTION} hover:text-danger`}
                   >
                     <TrashIcon className="h-3.5 w-3.5" />
                   </button>
@@ -539,7 +542,7 @@ export function Sidebar({
                         onClick={() => startRename(s)}
                         aria-label={`Rename ${s.title || "Untitled chat"}`}
                         title="Rename chat"
-                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-text focus-within:opacity-100 focus-visible:opacity-100"
+                        className={`${ROW_ACTION} hover:text-text`}
                       >
                         <PencilIcon className="h-3.5 w-3.5" />
                       </button>
@@ -550,7 +553,7 @@ export function Sidebar({
                         title="Delete chat"
                         // Hidden until the row is hovered or the button itself
                         // is focused, so it stays reachable by keyboard.
-                        className="shrink-0 rounded p-1 text-text-faint opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 hover:text-danger focus-within:opacity-100 focus-visible:opacity-100"
+                        className={`${ROW_ACTION} hover:text-danger`}
                       >
                         <TrashIcon className="h-3.5 w-3.5" />
                       </button>
@@ -562,12 +565,12 @@ export function Sidebar({
         )}
       </div>
 
-      <div className="mt-auto border-t border-border px-2 pt-2">
+      <div className="shrink-0 border-t border-border p-2">
         <SystemStatus onOpenSystemSettings={onOpenSystemSettings ? close(onOpenSystemSettings) : undefined} />
         <button
           type="button"
           onClick={close(onOpenSettings)}
-          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-text-muted hover:bg-surface-sunken hover:text-text"
+          className={`${NAV_ROW} w-full`}
         >
           <GearIcon className="h-4 w-4 shrink-0" />
           Settings

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import { costKnown } from "@/lib/format";
 import { useChatSession } from "@/hooks/useChatSession";
 import { useWorkspaceFolder } from "@/hooks/useWorkspaceFolder";
@@ -14,6 +14,7 @@ import {
   type SessionSummary,
 } from "@/lib/sessions";
 import { fetchModels, type ModelInfo } from "@/lib/models";
+import { labelModels } from "@/lib/modelNames";
 import { fetchTools } from "@/lib/tools";
 import { Sidebar, type AppMode } from "@/components/Sidebar";
 import { ChatPanel } from "@/components/ChatPanel";
@@ -36,12 +37,17 @@ import { FeaturesDialog } from "@/components/FeaturesDialog";
 import { FolderChooser } from "@/components/FolderChooser";
 import { PlanCard } from "@/components/PlanCard";
 import { PlanPanel } from "@/components/PlanPanel";
-import type { ImageAttachment, SandboxLevel } from "@/lib/chatStream";
+import type { ImageAttachment } from "@/lib/chatStream";
 import type { TurnAttachment } from "@/lib/types";
-import type { PermissionMode } from "@/components/PermissionPicker";
+import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, normalizeSandbox, restrictMode, type PermissionMode, type SandboxSetting } from "@/lib/modes";
+import { DesktopBar } from "@/components/DesktopBar";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
+
+const MODE_KEYS = { work: "pos.permissionMode", desktop: "pos.permissionMode.desktop" } as const;
+const MODEL_KEY = "pos.model";
 
 export default function Home() {
   const session = useChatSession();
@@ -58,6 +64,8 @@ export default function Home() {
   const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [activeProject, setActiveProject] = useState<ChatProject | null>(null);
   const [activeArtifact, setActiveArtifact] = useState<ArtifactItem | null>(null);
+  // Visible error banner for failed user-triggered actions (open/rename/delete/trust/project).
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     const onPreview = (ev: Event) => {
@@ -83,13 +91,14 @@ export default function Home() {
   useEffect(() => {
     const saved = localStorage.getItem("pos.appMode");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
-    if (saved === "chat" || saved === "code") setAppModeState(saved);
+    if (saved === "chat" || saved === "code" || saved === "desktop") setAppModeState(saved);
   }, []);
   const setAppMode = useCallback((next: AppMode) => {
     setAppModeState(next);
     localStorage.setItem("pos.appMode", next);
   }, []);
-  const isChatMode = appMode === "chat";
+  const isDesktopMode = appMode === "desktop";
+  const isChatMode = appMode !== "code"; // Desktop is chat mode too: no folder
   const [folderTrust, setFolderTrustState] = useState<{ folder: string; trusted: boolean; risks: string[] } | null>(null);
   const [trustDismissedFor, setTrustDismissedFor] = useState<string | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
@@ -121,25 +130,41 @@ export default function Home() {
     const path = workspace.folderPath;
     if (!path) return;
     setTrustBusy(true);
+    setActionError(null);
     try {
       await setFolderTrust(path, true);
       setFolderTrustState({ folder: path, trusted: true, risks: [] });
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Couldn't trust this folder.");
     } finally {
       setTrustBusy(false);
     }
   }, [workspace.folderPath]);
 
-  // Kept across chats and reloads -- except Full auto, which is never the
-  // remembered default: a reload falls back to the last safe mode.
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>("manual");
+  // Starts in Auto, as in the Claude Code app, and is kept across chats and
+  // reloads -- except Bypass permissions, which is never the remembered
+  // default: a reload falls back to the last other mode. Older saved names
+  // (manual, auto, plan; full was never saved) are moved to the new ones.
+  // Desktop keeps its own: Manual picked for code would ask at every click there.
+  const [permissionModes, setPermissionModes] = useState({ work: DEFAULT_PERMISSION_MODE, desktop: DEFAULT_PERMISSION_MODE });
   useEffect(() => {
-    const saved = localStorage.getItem("pos.permissionMode");
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
-    if (saved === "auto" || saved === "plan") setPermissionModeState(saved);
+    for (const [place, key] of Object.entries(MODE_KEYS)) {
+      const raw = localStorage.getItem(key);
+      const saved = normalizePermissionMode(raw);
+      if (saved && saved !== "bypassPermissions") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
+        setPermissionModes((all) => ({ ...all, [place]: saved }));
+        if (saved !== raw) localStorage.setItem(key, saved);
+      } else if (raw) {
+        localStorage.removeItem(key);
+      }
+    }
   }, []);
+  const modePlace = isDesktopMode ? "desktop" : "work";
+  const permissionMode = permissionModes[modePlace];
   const setPermissionMode = (m: PermissionMode) => {
-    setPermissionModeState(m);
-    if (m !== "full") localStorage.setItem("pos.permissionMode", m);
+    setPermissionModes((all) => ({ ...all, [modePlace]: m }));
+    if (m !== "bypassPermissions") localStorage.setItem(MODE_KEYS[modePlace], m);
   };
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -168,11 +193,21 @@ export default function Home() {
   // The models the backend can call, and which one is selected. Names come
   // from the backend's .env; everything else is looked up there.
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [model, setModel] = useState("");
+  const [model, setModelState] = useState("");
+  const setModel = useCallback((next: string) => {
+    setModelState(next);
+    try {
+      if (next) localStorage.setItem(MODEL_KEY, next);
+      else localStorage.removeItem(MODEL_KEY);
+    } catch {
+      // storage blocked
+    }
+  }, []);
   // The selected model's own thinking levels (Spark: Off/On; gpt-5:
   // Minimal..High; gpt-4.1: none, so no picker). A level picked under
   // another model falls back to this one's default instead of being sent.
   const selected = models.find((m) => m.name === model);
+  const modelLabels = useMemo(() => labelModels(models.filter((m) => !m.error)), [models]);
   const levels = (selected?.thinking ?? []).map(levelLabel);
   const fallbackLevel = selected?.thinking_default ?? selected?.thinking?.[0] ?? "";
   const effectiveLevel = levels.includes(level) ? level : fallbackLevel ? levelLabel(fallbackLevel) : "";
@@ -180,16 +215,24 @@ export default function Home() {
   const [configError, setConfigError] = useState<string | null>(null);
   // Shown when the agent's shell commands can't be sandboxed here.
   const [sandboxWarning, setSandboxWarning] = useState<string | null>(null);
-  // pos's own sandbox (POS_SANDBOX), and the level picked for this chat:
-  // null = pos's default. Each chat keeps its own (saved with the chat).
-  const [serverSandbox, setServerSandbox] = useState<{ ok: boolean; level: string }>({ ok: true, level: "strict" });
-  const [chatSandbox, setChatSandbox] = useState<SandboxLevel | null>(null);
+  // Whether shell commands can be sandboxed here, and pos's default for a
+  // chat (off, as in Claude Code, unless pos is set otherwise); then the
+  // switch picked for this chat: null = pos's default. Each chat keeps its
+  // own (saved with the chat).
+  const [serverSandbox, setServerSandbox] = useState<{ available: boolean; reason: string; setting: SandboxSetting }>({
+    available: true,
+    reason: "",
+    setting: "off",
+  });
+  const [chatSandbox, setChatSandbox] = useState<SandboxSetting | null>(null);
 
   useEffect(() => {
     fetchTools()
       .then(({ sandbox }) => {
-        if (sandbox) setServerSandbox({ ok: sandbox.ok, level: sandbox.level ?? "strict" });
-        if (sandbox && !sandbox.ok) {
+        if (!sandbox) return;
+        const available = sandbox.available ?? sandbox.ok;
+        setServerSandbox({ available, reason: sandbox.reason ?? "", setting: available ? normalizeSandbox(sandbox.level) ?? "off" : "off" });
+        if (!available) {
           setSandboxWarning(
             `Shell commands are not sandboxed: ${sandbox.reason}. ` +
               (sandbox.required ? "They are refused." : "Each one asks for your approval.")
@@ -225,7 +268,17 @@ export default function Home() {
     fetchModels()
       .then((d) => {
         setModels(d.models);
-        setModel((cur) => (cur && d.models.some((m) => m.name === cur) ? cur : d.default));
+        setModelState((cur) => {
+          if (cur && d.models.some((m) => m.name === cur && !m.error)) return cur;
+          let saved: string | null = null;
+          try {
+            saved = localStorage.getItem(MODEL_KEY);
+          } catch {
+            // storage blocked
+          }
+          if (saved && d.models.some((m) => m.name === saved && !m.error)) return saved;
+          return d.default;
+        });
         setConfigError(d.config_error);
       })
       .catch(() => {
@@ -375,8 +428,8 @@ export default function Home() {
             chatMode: false,
             reasoningEffort: effectiveLevel,
             model,
-            permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-            sandboxLevel: isRestricted ? "strict" : chatSandbox,
+            permissionMode: restrictMode(permissionMode, isRestricted),
+            sandbox: isRestricted ? "on" : chatSandbox,
             restricted: isRestricted,
           },
         );
@@ -432,11 +485,12 @@ export default function Home() {
             session.sendText(expanded ?? text, {
               folder: activeFolder,
               chatMode: isChatMode,
+              desktopMode: isDesktopMode,
               reasoningEffort: modelOverride ? "" : effectiveLevel,
               model: modelOverride ?? model,
               threadIdOverride,
-              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              permissionMode: restrictMode(permissionMode, isRestricted),
+              sandbox: isRestricted ? "on" : chatSandbox,
               restricted: isRestricted,
               projectId: isChatMode ? activeProject?.id ?? null : null,
             });
@@ -445,11 +499,12 @@ export default function Home() {
             session.sendText(text, {
               folder: activeFolder,
               chatMode: isChatMode,
+              desktopMode: isDesktopMode,
               reasoningEffort: modelOverride ? "" : effectiveLevel,
               model: modelOverride ?? model,
               threadIdOverride,
-              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              permissionMode: restrictMode(permissionMode, isRestricted),
+              sandbox: isRestricted ? "on" : chatSandbox,
               restricted: isRestricted,
               projectId: isChatMode ? activeProject?.id ?? null : null,
             });
@@ -459,20 +514,21 @@ export default function Home() {
       return session.sendText(text, {
         folder: isChatMode ? null : workspace.folderPath,
         chatMode: isChatMode,
+        desktopMode: isDesktopMode,
         reasoningEffort: modelOverride ? "" : effectiveLevel,
         model: modelOverride ?? model,
         images,
         attachments,
         threadIdOverride,
-        permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-        sandboxLevel: isRestricted ? "strict" : chatSandbox,
+        permissionMode: restrictMode(permissionMode, isRestricted),
+        sandbox: isRestricted ? "on" : chatSandbox,
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
         voice,
         voiceTiming,
       });
     },
-    [session, handleNewChat, handleSlashCommand, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+    [session, handleNewChat, handleSlashCommand, isChatMode, isDesktopMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // Edit and Retry: the same message settings, as a new version of that message.
@@ -481,15 +537,16 @@ export default function Home() {
       session.sendText(text, {
         folder: isChatMode ? null : workspace.folderPath,
         chatMode: isChatMode,
+        desktopMode: isDesktopMode,
         reasoningEffort: effectiveLevel,
         model,
-        permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-        sandboxLevel: isRestricted ? "strict" : chatSandbox,
+        permissionMode: restrictMode(permissionMode, isRestricted),
+        sandbox: isRestricted ? "on" : chatSandbox,
         restricted: isRestricted,
         projectId: isChatMode ? activeProject?.id ?? null : null,
         editOf: turnId,
       }),
-    [session, isChatMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
+    [session, isChatMode, isDesktopMode, isRestricted, activeProject, workspace.folderPath, effectiveLevel, model, permissionMode, chatSandbox]
   );
 
   // The ◀ n/N ▶ arrows: the chat (and the folder) as that version left it.
@@ -514,12 +571,13 @@ export default function Home() {
   const handleSelectSession = useCallback(
     async (summary: SessionSummary) => {
       const seq = ++selectSeqRef.current;
+      setActionError(null);
       try {
         const { turns, pending_approval, pending_plan, sandbox_level } = await fetchSession(summary.id);
         if (selectSeqRef.current !== seq) return;
-        setAppMode(summary.folder ? "code" : "chat");
+        setAppMode(summary.folder ? "code" : isDesktopMode ? "desktop" : "chat");
         workspace.setFolder(summary.folder);
-        setChatSandbox(sandbox_level ?? null);
+        setChatSandbox(normalizeSandbox(sandbox_level));
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
         setShowScheduled(false);
         setShowProjectsModal(false);
@@ -533,11 +591,13 @@ export default function Home() {
         setOpenedMissing(Boolean(summary.folder) && !summary.folder_exists);
         setNoticeDismissed(false);
         setRecreateError(null);
-      } catch {
-        // leave the current transcript alone if the reload fails
+      } catch (e) {
+        if (selectSeqRef.current === seq) {
+          setActionError(e instanceof Error ? e.message : "Couldn't open that chat.");
+        }
       }
     },
-    [session, workspace, refreshSessions, setAppMode]
+    [session, workspace, refreshSessions, setAppMode, isDesktopMode]
   );
 
   // "Open chat" in a task's history: the run's chat, wherever it is.
@@ -579,6 +639,7 @@ export default function Home() {
     const summary = pendingDelete;
     setPendingDelete(null);
     if (!summary) return;
+    setActionError(null);
     try {
       await deleteSession(summary.id);
       if (summary.id === session.threadId) {
@@ -590,8 +651,8 @@ export default function Home() {
         setOpenedMissing(false);
       }
       await refreshSessions();
-    } catch {
-      // leave the list alone if the delete failed
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Couldn't delete that chat.");
     }
   }, [pendingDelete, session, refreshSessions, workspace]);
 
@@ -605,7 +666,7 @@ export default function Home() {
       setShowScheduled(false);
       setShowProjectsModal(false);
       setShowTrace(false);
-      if (next === "chat") {
+      if (next !== "code") {
         setShowFiles(false);
         setShowFeatures(false);
       }
@@ -645,76 +706,131 @@ export default function Home() {
     }
   }, [session, refreshSessions]);
 
+  const hideChatPanel = showProjectsModal || showScheduled || showTrace;
+  const hasOverlayOpen =
+    showSettings ||
+    showTrace ||
+    showProjectsModal ||
+    showScheduled ||
+    showFeatures ||
+    sidebarOpen ||
+    workspace.choosing ||
+    Boolean(pendingDelete) ||
+    Boolean(pendingUndo) ||
+    showMemoryModal ||
+    showDoctorModal ||
+    Boolean(activeArtifact);
+
   return (
-    <div className="flex h-dvh items-stretch overflow-hidden">
-      <Sidebar
-        appMode={appMode}
-        onAppModeChange={handleAppModeChange}
-        sessions={sessions}
-        activeFolder={workspace.folderPath}
-        activeSessionId={session.threadId}
-        onSelectSession={handleSelectSession}
-        onNewChat={handleNewChat}
-        onNewChatInFolder={handleNewChatInFolder}
-        onDeleteSession={setPendingDelete}
-        onRenameSession={async (summary, title) => {
-          await renameSession(summary.id, title);
-          await refreshSessions();
-        }}
-        onOpenFolder={workspace.openFolder}
-        onOpenSettings={() => openSettings("general")}
-        onOpenSystemSettings={() => openSettings("system")}
-        onOpenScheduled={() => {
-          setShowProjectsModal(false);
-          setShowScheduled(true);
-        }}
-        scheduledOpen={showScheduled}
-        onOpenProjects={() => {
-          setShowScheduled(false);
-          setShowTrace(false);
-          setShowProjectsModal(true);
-        }}
-        projectsOpen={showProjectsModal}
-        open={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
-      {showProjectsModal ? (
-        <ProjectsPage
-          activeProjectId={activeProject?.id ?? null}
-          onSelectProject={async (proj) => {
-            setActiveProject(proj);
-            if (session.threadId) {
-              await assignSessionProject(session.threadId, proj?.id ?? null).catch(() => {});
+    <ErrorBoundary fullScreen>
+      <div className="relative flex h-dvh items-stretch overflow-hidden">
+        {actionError && (
+          <div
+            role="alert"
+            className="fixed top-3 left-1/2 z-50 flex max-w-[min(92vw,540px)] -translate-x-1/2 items-center gap-3 rounded-xl border border-danger/40 bg-danger-tint px-4 py-2.5 text-[13px] text-danger shadow-[var(--shadow)]"
+          >
+            <span className="min-w-0 flex-1 break-words">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 text-danger/80 hover:text-danger"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+        <Sidebar
+          appMode={appMode}
+          onAppModeChange={handleAppModeChange}
+          sessions={sessions}
+          activeFolder={workspace.folderPath}
+          activeSessionId={session.threadId}
+          onSelectSession={handleSelectSession}
+          onNewChat={handleNewChat}
+          onNewChatInFolder={handleNewChatInFolder}
+          onDeleteSession={setPendingDelete}
+          onRenameSession={async (summary, title) => {
+            setActionError(null);
+            try {
+              await renameSession(summary.id, title);
+              await refreshSessions();
+            } catch (e) {
+              setActionError(e instanceof Error ? e.message : "Couldn't rename that chat.");
             }
           }}
-          onStartChatInProject={(proj) => {
-            setActiveProject(proj);
+          onOpenFolder={workspace.openFolder}
+          onOpenSettings={() => openSettings("general")}
+          onOpenSystemSettings={() => openSettings("system")}
+          onOpenScheduled={() => {
             setShowProjectsModal(false);
-            session.newChat();
+            setShowScheduled(true);
           }}
-          onBack={() => setShowProjectsModal(false)}
-          onOpenSidebar={() => setSidebarOpen(true)}
+          scheduledOpen={showScheduled}
+          onOpenProjects={() => {
+            setShowScheduled(false);
+            setShowTrace(false);
+            setShowProjectsModal(true);
+          }}
+          projectsOpen={showProjectsModal}
+          open={sidebarOpen}
+          onClose={() => setSidebarOpen(false)}
         />
-      ) : showScheduled ? (
-        <ScheduledPage
-          folders={[...new Set((sessions ?? []).map((s) => s.folder).filter((f): f is string => !!f))]}
-          currentFolder={workspace.folderPath}
-          models={models}
-          defaultModel={model}
-          onOpenChat={handleOpenRunChat}
-          onBack={() => setShowScheduled(false)}
-          onOpenSidebar={() => setSidebarOpen(true)}
-        />
-      ) : showTrace ? (
-        <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
-      ) : (
+        {showProjectsModal && (
+          <ErrorBoundary name="Projects" onReset={() => setShowProjectsModal(false)} resetLabel="Back to chat">
+            <ProjectsPage
+              activeProjectId={activeProject?.id ?? null}
+              onSelectProject={async (proj) => {
+                const previous = activeProject;
+                setActiveProject(proj);
+                if (session.threadId) {
+                  setActionError(null);
+                  try {
+                    await assignSessionProject(session.threadId, proj?.id ?? null);
+                  } catch (e) {
+                    setActiveProject(previous);
+                    setActionError(e instanceof Error ? e.message : "Couldn't assign project to this chat.");
+                  }
+                }
+              }}
+              onStartChatInProject={(proj) => {
+                setActiveProject(proj);
+                setShowProjectsModal(false);
+                session.newChat();
+              }}
+              onBack={() => setShowProjectsModal(false)}
+              onOpenSidebar={() => setSidebarOpen(true)}
+            />
+          </ErrorBoundary>
+        )}
+        {!showProjectsModal && showScheduled && (
+          <ErrorBoundary name="Scheduled" onReset={() => setShowScheduled(false)} resetLabel="Back to chat">
+            <ScheduledPage
+              folders={[...new Set((sessions ?? []).map((s) => s.folder).filter((f): f is string => !!f))]}
+              currentFolder={workspace.folderPath}
+              models={models}
+              defaultModel={model}
+              onOpenChat={handleOpenRunChat}
+              onBack={() => setShowScheduled(false)}
+              onOpenSidebar={() => setSidebarOpen(true)}
+            />
+          </ErrorBoundary>
+        )}
+        {!showProjectsModal && !showScheduled && showTrace && (
+          <ErrorBoundary name="Trace" onReset={() => setShowTrace(false)} resetLabel="Back to chat">
+            <TracePage lines={session.lines} onBack={() => setShowTrace(false)} root={workspace.folderPath} />
+          </ErrorBoundary>
+        )}
         <ChatPanel
+          hidden={hideChatPanel}
+          overlayOpen={hasOverlayOpen}
           permissionMode={permissionMode}
           onPermissionModeChange={setPermissionMode}
-          sandboxLevel={chatSandbox ?? serverSandbox.level}
-          sandboxAvailable={serverSandbox.ok}
-          onSandboxLevelChange={setChatSandbox}
-          visionModels={models.filter((m) => !m.error && m.vision).map((m) => m.name)}
+          sandbox={chatSandbox ?? serverSandbox.setting}
+          sandboxAvailable={serverSandbox.available}
+          sandboxReason={serverSandbox.reason}
+          onSandboxChange={setChatSandbox}
+          desktopMode={isDesktopMode}
           vision={!!selected?.vision}
           lines={session.lines}
           lineCountLabel={session.lineCountLabel}
@@ -730,7 +846,7 @@ export default function Home() {
           chatCostKnown={chatCostKnown}
           chatCompactionUsd={chatCompactionUsd}
           model={model}
-          models={models.filter((m) => !m.error).map((m) => m.name)}
+          models={modelLabels}
           onModelChange={setModel}
           levels={levels}
           level={effectiveLevel}
@@ -738,6 +854,7 @@ export default function Home() {
           folderName={isChatMode ? null : workspace.folderName}
           folderPath={isChatMode ? null : workspace.folderPath}
           chatMode={isChatMode}
+          banner={isDesktopMode ? <DesktopBar model={model} permissionMode={permissionMode} threadId={session.threadId} onSettingsChanged={() => setSettingsVersion((v) => v + 1)} /> : null}
           onNewChat={handleNewChat}
           folderReady={workspace.ready}
           onOpenFolder={workspace.openFolder}
@@ -769,9 +886,10 @@ export default function Home() {
             session.sendText("", {
               folder: isChatMode ? null : workspace.folderPath,
               chatMode: isChatMode,
+              desktopMode: isDesktopMode,
               reasoningEffort: effectiveLevel,
-              permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-              sandboxLevel: isRestricted ? "strict" : chatSandbox,
+              permissionMode: restrictMode(permissionMode, isRestricted),
+              sandbox: isRestricted ? "on" : chatSandbox,
               restricted: isRestricted,
               model,
               resume: { decision, always: false },
@@ -789,16 +907,17 @@ export default function Home() {
                 }}
                 onAnswer={(answer) => {
                   // Approving switches the mode the build runs in.
-                  const picked = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "manual" : permissionMode;
-                  // An untrusted folder stays Manual + Offline, plan approved or not.
-                  const mode = isRestricted && (picked === "auto" || picked === "full") ? "manual" : picked;
+                  const picked: PermissionMode = answer.plan === "approve_auto" ? "auto" : answer.plan === "approve_manual" ? "default" : permissionMode;
+                  // An untrusted folder stays Manual + sandbox on, plan approved or not.
+                  const mode = restrictMode(picked, isRestricted);
                   if (mode !== permissionMode) setPermissionMode(mode);
                   session.sendText("", {
                     folder: isChatMode ? null : workspace.folderPath,
                     chatMode: isChatMode,
+                    desktopMode: isDesktopMode,
                     reasoningEffort: effectiveLevel,
                     permissionMode: mode,
-                    sandboxLevel: isRestricted ? "strict" : chatSandbox,
+                    sandbox: isRestricted ? "on" : chatSandbox,
                     restricted: isRestricted,
                     model,
                     resume: isRestricted && answer.plan === "approve_auto" ? { ...answer, plan: "approve_manual" } : answer,
@@ -812,9 +931,10 @@ export default function Home() {
                   session.sendText("", {
                     folder: isChatMode ? null : workspace.folderPath,
                     chatMode: isChatMode,
+                    desktopMode: isDesktopMode,
                     reasoningEffort: effectiveLevel,
-                    permissionMode: isRestricted && (permissionMode === "auto" || permissionMode === "full") ? "manual" : permissionMode,
-                    sandboxLevel: isRestricted ? "strict" : chatSandbox,
+                    permissionMode: restrictMode(permissionMode, isRestricted),
+                    sandbox: isRestricted ? "on" : chatSandbox,
                     restricted: isRestricted,
                     model,
                     resume: { decision, always },
@@ -846,26 +966,27 @@ export default function Home() {
             ) : null
           }
         />
-      )}
       {showSettings && (
-        <SettingsPage
-          initialTab={settingsTab}
-          models={models}
-          model={model}
-          onModelChange={setModel}
-          levels={levels}
-          level={effectiveLevel}
-          onLevelChange={setLevel}
-          onProvidersChanged={refreshModels}
-          onTrustChanged={() => {
-            setTrustDismissedFor(null);
-            setTrustVersion((v) => v + 1);
-          }}
-          onBack={() => {
-            setShowSettings(false);
-            setSettingsVersion((v) => v + 1);
-          }}
-        />
+        <ErrorBoundary name="Settings" onReset={() => setShowSettings(false)} resetLabel="Close settings">
+          <SettingsPage
+            initialTab={settingsTab}
+            models={models}
+            model={model}
+            onModelChange={setModel}
+            levels={levels}
+            level={effectiveLevel}
+            onLevelChange={setLevel}
+            onProvidersChanged={refreshModels}
+            onTrustChanged={() => {
+              setTrustDismissedFor(null);
+              setTrustVersion((v) => v + 1);
+            }}
+            onBack={() => {
+              setShowSettings(false);
+              setSettingsVersion((v) => v + 1);
+            }}
+          />
+        </ErrorBoundary>
       )}
       {planInPanel && !showTrace && !showSettings && !showProjectsModal && !showScheduled && (
         <PlanPanel
@@ -955,6 +1076,7 @@ export default function Home() {
           onClose={() => setActiveArtifact(null)}
         />
       )}
-    </div>
+      </div>
+    </ErrorBoundary>
   );
 }

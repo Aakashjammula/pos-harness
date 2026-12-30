@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClickOutside } from "@/hooks/useClickOutside";
+import { normalizeSandbox } from "@/lib/modes";
 import {
   getMemory,
   runDoctor,
@@ -329,7 +330,7 @@ export function DoctorModal({ folder, model, onClose }: DoctorModalProps) {
                 </div>
                 <p className="m-0 mt-1 text-[12px] text-text-muted">
                   {report.sandbox.available
-                    ? `Active (${report.sandbox.level ?? "strict"}, network: ${report.sandbox.network ?? "none"})`
+                    ? `New chats: sandbox ${normalizeSandbox(report.sandbox.level) ?? "off"} (network when on: ${report.sandbox.network ?? "none"})`
                     : report.sandbox.reason || "Shell commands run without sandbox isolation."}
                 </p>
               </div>

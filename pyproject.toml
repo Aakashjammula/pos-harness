@@ -54,6 +54,10 @@ tts = [
 claude = [
     "claude-agent-sdk>=0.2.200",
 ]
+# Desktop control (Linux): a small pure-Python D-Bus client.
+desktop = [
+    "jeepney>=0.9; sys_platform == 'linux'",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -102,6 +106,11 @@ claude = [
     "claude-agent-sdk>=0.2.200",
 ]
 
+# Desktop control, also the `desktop` extra for pip installs.
+desktop = [
+    "jeepney>=0.9; sys_platform == 'linux'",
+]
+
 [tool.uv]
 no-binary-package = ["claude-agent-sdk"]
-default-groups = ["dev", "browser", "voice", "tts", "claude"]
+default-groups = ["dev", "browser", "voice", "tts", "claude", "desktop"]

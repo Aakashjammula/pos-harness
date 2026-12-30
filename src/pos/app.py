@@ -12,6 +12,7 @@
                        `done {text, model, finish_reason,
                        reasoning_effort, usage, tool_calls}`,
                        `error {message}`.
+  POST /chat/stop-all  Stop every reply that is running (`pos stop`).
   POST /chat/stop      Stop a reply mid-way. The stream then ends with its
                        usual `done`, `finish_reason` "stopped".
   GET  /sessions       List past sessions, newest first.
@@ -38,6 +39,7 @@ import base64
 import concurrent.futures
 import dataclasses
 import importlib
+import inspect
 import json
 import logging
 import mimetypes
@@ -62,8 +64,11 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from pos import modes
 from pos import agent as agent_mod
 from pos import bg_procs
+from pos import claude_plan
+from pos import codex_plan
 from pos import config
 from pos import branches
 from pos import db
@@ -72,6 +77,7 @@ from pos import files
 from pos import folders
 from pos import hooks
 from pos import http_headers
+from pos import image_reader
 from pos import mcp
 from pos import meter as meter_mod
 from pos import models as models_mod
@@ -79,6 +85,7 @@ from pos import plan_bridge
 from pos import pricing
 from pos import projects as projects_mod
 from pos import prompt
+from pos import routes_bubble
 from pos import routes_commands
 from pos import routes_files
 from pos import routes_diff
@@ -102,6 +109,8 @@ from pos import features, snapshots
 from pos import titles
 from pos import trace as trace_mod
 from pos import usage
+from pos.desktop import guard as desktop_guard
+from pos.desktop.stream_exec import StreamExecutor
 
 
 # Enough of a tool's output to recognise it mid-stream; the full result is
@@ -187,19 +196,23 @@ class ChatBody(BaseModel):
     model: str | None = None
     images: list[ImageIn] = Field(default_factory=list, max_length=8)
     attachments: list[AttachmentIn] = Field(default_factory=list, max_length=16)
-    # "manual": ask before every action that changes things; "auto": run them
-    # and stop only for unsafe-looking ones (agent._looks_unsafe).
-    permission_mode: Literal["manual", "auto", "full", "plan"] = "manual"
-    # The chat's sandbox level, picked in the composer; None keeps the
-    # chat's saved one, else POS_SANDBOX. `off` is never accepted here:
-    # turning isolation off stays a setting in pos's .env.
-    sandbox_level: Literal["strict", "local", "packages", "network"] | None = None
+    # Claude Code's modes (modes.py); `manual` and `full` are the older names
+    # for `default` and `bypassPermissions`.
+    permission_mode: Literal["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions",
+                             "manual", "full"] = "default"
+    # The chat's sandbox, picked in the composer: "on" or "off" (the older
+    # strict/local/packages/network levels still work, as `on` with some
+    # hosts open). None keeps the chat's saved one, else pos's default
+    # (POS_SANDBOX, then `sandbox.enabled` in the settings files: off).
+    sandbox_level: Literal["on", "off", "strict", "local", "packages", "network"] | None = None
     # A new version of that earlier message of yours (Edit, or Retry with
     # the same text): the chat goes back to just before it (branches.py).
     edit_of: int | None = None
     # General Chat mode (like Claude Chat): no project folder required; runs
     # in an isolated scratch directory under POS_DATA_DIR/chats/<thread_id>.
     chat_mode: bool = False
+    # Desktop mode: a chat that only uses the apps on the screen (with chat_mode).
+    desktop_mode: bool = False
     # Untrusted workspace mode: skip repo AGENTS.md, enforce Manual + Offline.
     restricted: bool = False
     # Optional Chat Mode project id (injects project instructions & knowledge files).
@@ -260,6 +273,7 @@ class _StopHandler(BaseCallbackHandler):
     on_llm_new_token = _check
     on_chat_model_start = _check  # no new round once stopped
     on_tool_start = _check  # nor a tool that hasn't started yet
+    on_wait = _check  # a plan's model is silent while it thinks (plan_bridge)
 
 
 def _caused_by_stop(error: BaseException | None) -> bool:
@@ -293,6 +307,7 @@ def _stream_turn(
     stop: threading.Event,
     seen_results: set[str],
     out: dict[str, Any],
+    stream_exec: StreamExecutor | None = None,
 ) -> Iterator[str]:
     """Turns one run's stream into server-sent events, until done or stopped.
 
@@ -378,7 +393,17 @@ def _stream_turn(
                 # Time to the first token of any kind -- thinking and tool
                 # calls too, not just answer text (which may never come).
                 out.setdefault("first_token_at", last_piece)
-            if (progress := _tool_progress(event, drafts)) is not None:
+            progress = _tool_progress(event, drafts)
+            if stream_exec is not None and event.get("event") == "content-block-delta":
+                delta = event.get("delta") or {}
+                fields = delta.get("fields") if delta.get("type") == "block-delta" else None
+                if isinstance(fields, dict) and fields.get("type") == "tool_call_chunk":
+                    cid = fields.get("id")
+                    if cid and cid in drafts:
+                        draft = drafts[cid]
+                        if draft.get("tool"):
+                            stream_exec.feed(cid, draft["tool"], draft["args"])
+            if progress is not None:
                 yield _sse("activity_progress", progress)
                 continue
             kind, piece = _delta_of(event)
@@ -600,14 +625,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # gets it, any other browser needs this link.
     logger.info("Open pos in another browser with %s", http_headers.startup_link(port=os.environ.get("POS_PORT", "8000")))
     st = await asyncio.to_thread(sandbox.status)
-    if not st.ok:
+    if st.ok:
+        logger.info("Shell sandbox: on (%s), network: %s.", st.level, st.network)
+    elif st.enabled:
         logger.warning(
-            "Shell commands are NOT sandboxed: %s. %s",
+            "The shell sandbox is on but can't run: %s. %s",
             st.reason,
-            "They are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Each one asks for approval.",
+            "Commands are refused (POS_REQUIRE_SANDBOX)." if config.REQUIRE_SANDBOX else "Commands run unsandboxed.",
         )
     else:
-        logger.info("Shell sandbox: %s level, network: %s.", st.level, st.network)
+        logger.info("Shell sandbox: off by default, as in Claude Code (%s).",
+                    "a chat can turn it on" if st.available else st.reason)
     # Chats' shell /tmp folders nothing has used for a week.
     await asyncio.to_thread(sandbox.prune_tmp)
     with SqliteSaver.from_conn_string(str(db.DB_PATH)) as checkpointer:
@@ -622,6 +650,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            await asyncio.to_thread(routes_bubble.shutdown)
             await schedules.scheduler.stop()
             await starting
             await loading
@@ -656,6 +685,7 @@ app.include_router(routes_voice.router)
 app.include_router(routes_voice_session.router)
 app.include_router(routes_hf.router)
 app.include_router(routes_tts.router)
+app.include_router(routes_bubble.router)
 
 # Path operations are matched first; these files only answer what no route
 # claimed, and `fallback` hands unknown paths to index.html for the client
@@ -841,6 +871,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
     await lock.acquire()
     locked = True
     conn = None
+    stream_exec: StreamExecutor | None = None
     try:
         conn = db.connect()
         # One run per thread at a time. A reply still finishing (its
@@ -996,15 +1027,24 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         model_spec = body.model or config.MODEL_NAME
         # Once per turn: for LM Studio it is a request to the server.
         model_info = await asyncio.to_thread(models_mod.lookup, *config.split_model(model_spec))
+        # A model that can't see gets the images as text when Settings → General says how to read them.
+        image_texts: list[str] | None = None
         if body.images and not model_info.vision:
-            yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) to send images."})
-            return
+            reader = image_reader.reader_from(mcp.load_settings())
+            if reader is None:
+                yield _sse("error", {"message": f"{model_spec} can't see images. Pick a vision model (e.g. Qwen 3.5 4B) "
+                                     "to send images, or have them read as text in Settings → General."})
+                return
+            image_texts = [
+                await asyncio.to_thread(image_reader.read_image, reader, base64.b64decode(im.data), im.mime, im.name or "image")
+                for im in body.images
+            ]
         # Approving a plan picks the mode the build runs in.
-        permission_mode = body.permission_mode
+        permission_mode = modes.normalize(body.permission_mode)
         if unattended is not None:
             permission_mode = unattended.mode
         elif body.resume is not None and body.resume.plan in ("approve_auto", "approve_manual"):
-            permission_mode = "auto" if body.resume.plan == "approve_auto" else "manual"
+            permission_mode = "auto" if body.resume.plan == "approve_auto" else "default"
         # An approval card is waiting. The run resumes by re-checking which
         # of the model's calls need asking -- under a mode switched meanwhile
         # the answer could differ, and the user's answer would be dropped (a
@@ -1025,9 +1065,12 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             and (body.restricted or not await asyncio.to_thread(_folder_trusted, body.folder))
         )
         if restricted:
-            if permission_mode in ("auto", "full"):
-                permission_mode = "manual"
-            chat_level = "strict"
+            # An untrusted folder runs in Manual: its files can't be what decides.
+            if permission_mode in ("auto", "bypassPermissions", "acceptEdits"):
+                permission_mode = "default"
+            # An untrusted folder's commands always run sandboxed (no host
+            # added: its settings can't open any).
+            chat_level = "on"
         project_ctx = ""
         if is_chat_mode:
             try:
@@ -1047,9 +1090,17 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 project_ctx = ""
         # "Always allow in this chat", saved so it survives a restart.
         always_allowed = await asyncio.to_thread(db.allowed_tools, thread_id)
+        always_allowed |= desktop_guard.allowed_from_the_start(permission_mode, body.desktop_mode and unattended is None, os.environ)
         # Before the agent: its shell commands watch this too, so Stop
         # kills one that is running instead of waiting for it.
         stop = threading.Event()
+        if body.desktop_mode and unattended is None and (desktop_guard.PREFIX + "desktop_do") in always_allowed:
+            stream_exec = StreamExecutor(
+                lambda app_name, line: mcp.registry.call_internal(
+                    "desktop", "desktop_step", {"app": app_name, "step": line}
+                ),
+                stop=stop,
+            )
         voice_extra = project_ctx
         if body.voice:
             voice_extra = f"{project_ctx}\n\n{prompt.VOICE_PROMPT}" if project_ctx else prompt.VOICE_PROMPT
@@ -1060,6 +1111,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             send_effort = models_mod.lowest_effort(provider_name, model_info)
         else:
             send_effort = None
+        build_kwargs: dict[str, Any] = {}
+        if stream_exec is not None:
+            params = inspect.signature(agent_mod.build_agent).parameters
+            if "stream_exec" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+                build_kwargs["stream_exec"] = stream_exec
         try:
             # Off the event loop, like every other slow step here: a
             # blocked loop can't even read a /chat/stop request.
@@ -1084,6 +1140,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                     else None
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
+                allow_desktop=unattended is None,  # never with nobody watching
+                desktop_mode=body.desktop_mode and unattended is None,
                 sandbox_level=chat_level,
                 trusted=not restricted,
                 extra_instructions=voice_extra,
@@ -1091,6 +1149,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 # model without thinking, or a level saved under another
                 # model, gets nothing and so its own default.
                 reasoning_effort=send_effort,
+                **build_kwargs,
             )
         except Exception as e:  # noqa: BLE001 -- a bad key fails here, before any call
             yield _sse("error", {"message": errors.explain(e, model_spec)})
@@ -1174,7 +1233,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             agent_input = Command(resume={"decisions": [{"type": "reject", "message": text}] * len(pending)})
         else:
             agent_text = await asyncio.to_thread(files.expand_mentions, root_dir, text) if root_dir else text
-            if body.images:
+            if image_texts is not None:
+                agent_input = {"messages": [{"role": "user", "content": "\n\n".join([agent_text, *image_texts])}]}
+            elif body.images:
                 # LangChain's standard blocks: the text, then each image.
                 agent_input = {"messages": [{"role": "user", "content": [
                     {"type": "text", "text": agent_text},
@@ -1220,7 +1281,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
 
         def produce() -> None:
             try:
-                for chunk in _stream_turn(stream, stop, seen_results, out):
+                for chunk in _stream_turn(stream, stop, seen_results, out, stream_exec=stream_exec):
                     loop.call_soon_threadsafe(queue.put_nowait, chunk)
             except Exception as e:  # noqa: BLE001 -- reported as an error event
                 if _caused_by_stop(e):
@@ -1232,6 +1293,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 # it closes the graph, cancelling the in-flight model call.
                 if out.get("stopped"):
                     stream.abort()
+                if stream_exec is not None:
+                    stream_exec.close()
                 loop.call_soon_threadsafe(queue.put_nowait, None)
 
         async def finish() -> dict:
@@ -1422,6 +1485,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             if title or merged:
                 yield _sse("title", {"title": title, "usage": merged})
     finally:
+        if stream_exec is not None:
+            stream_exec.close()
         if conn is not None:
             # A message refused before its reply ran is a turn too; the
             # reply's own save refreshed already, and refreshing is
@@ -1457,7 +1522,18 @@ async def chat_stop(body: StopBody):
     if run is None or run.worker.done():
         return {"stopped": False}
     run.stop.set()
+    mcp.stop_desktop()  # a connector call in progress doesn't see run.stop
     return {"stopped": True}
+
+
+@app.post("/chat/stop-all")
+async def chat_stop_all():
+    """Stops every reply that is running: one command to put on a key (`pos stop`)."""
+    runs = [r for r in list(_RUNS.values()) if not r.worker.done()]
+    for run in runs:
+        run.stop.set()
+    mcp.stop_desktop()
+    return {"stopped": len(runs)}
 
 
 @app.get("/sessions")
@@ -2019,8 +2095,12 @@ def clear_deleted_usage():
 class SettingsBody(BaseModel):
     browser_visible: bool | None = None
     browser_keep_logins: bool | None = None  # the browser keeps cookies across restarts
+    desktop_control: bool | None = None  # the agent may use the apps on this desktop
+    desktop: dict[str, Any] | None = None  # how it may: desktop/options.py
     disabled: list[str] | None = None  # connectors switched off
     vision_model: str | None = None  # offered when a model that can't see gets an image
+    image_reader: Literal["off", "ocr", "vision"] | None = None  # what a model that can't see gets for an image
+    ocr_model: str | None = None  # "" = Tesseract; else an OCR-tuned vision model
     skills: dict[str, bool] | None = None  # skills switched on/off, by name
     private_design_folders: list[str] | None = None  # plan docs kept in pos's data folder
 
@@ -2044,11 +2124,27 @@ async def put_settings(body: SettingsBody):
     """Saves settings; connectors restart in the background to pick them up."""
     changes = body.model_dump(exclude_none=True)
     saved = mcp.save_settings(changes)
-    if changes.keys() & {"browser_visible", "browser_keep_logins", "disabled"}:  # only these change the connectors
+    if changes.keys() & {"browser_visible", "browser_keep_logins", "desktop_control", "disabled"}:  # only these change the connectors
         task = asyncio.create_task(asyncio.to_thread(_restart_mcp))
         _BACKGROUND.add(task)
         task.add_done_callback(_BACKGROUND.discard)
     return saved
+
+
+def sandbox_info() -> dict[str, Any]:
+    """The shell sandbox as GET /tools reports it."""
+    st = sandbox.status()
+    usable = st.ok or st.available
+    return {
+        "ok": usable,
+        "available": usable,
+        "level": "on" if st.enabled else "off",
+        "reason": "" if usable else st.reason,
+        # The default's older level label and what it reaches, for display.
+        "detail": st.level,
+        "network": st.network,
+        "required": config.REQUIRE_SANDBOX,
+    }
 
 
 @app.get("/tools")
@@ -2058,8 +2154,10 @@ def list_tools():
         "tools": agent_mod.active_tools(),
         "skills": agent_mod.available_skills(),
         "model": config.MODEL_NAME,
-        # Shown as a warning banner when shell commands aren't sandboxed.
-        "sandbox": {**dataclasses.asdict(sandbox.status()), "required": config.REQUIRE_SANDBOX},
+        # For the composer's on/off switch: `ok`/`available` say whether
+        # bubblewrap works here (the switch is usable), `level` is pos's
+        # default ("on" or "off"), `reason` why it can't run.
+        "sandbox": sandbox_info(),
         # Each connector's state ("running", "failed: <why>", "disabled").
         "mcp": mcp.registry.statuses(),
     }
@@ -2130,9 +2228,15 @@ def list_models():
             )
         else:
             plan = pricing.plan_for(spec)
+        # The plan providers name their models; other ids the page makes readable.
+        words = claude_plan.resolved(name) if provider == "claude_plan" else codex_plan.known(name) if provider == "chatgpt_plan" else {}
         out.append({
             "name": spec,
             "provider": provider,
+            "provider_name": prov.name if prov is not None else provider,
+            "local": bool(prov is not None and prov.local),
+            "label": words.get("label") or None,
+            "detail": words.get("detail") or None,
             "error": config.model_error(spec),
             "context_window": plan.context_window,
             "max_output": info.max_output,

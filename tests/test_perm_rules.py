@@ -95,7 +95,7 @@ class TestParseRule:
         "bad",
         [
             "",
-            "Ask(execute)",
+            "Maybe(execute)",
             "Allow()",
             "Allow(execute",
             "Allow(execute(foo)",
@@ -273,3 +273,12 @@ class TestCrudPersistence:
         assert len(rules) == 16
         for i in range(16):
             assert evaluate("execute", {"command": f"cmd_{i} foo"}) == "allow"
+
+
+def test_a_windows_path_is_covered_by_rules_written_with_slashes(monkeypatch):
+    import ntpath
+
+    monkeypatch.setattr(perm_rules, "os", type("os", (), {"path": ntpath, "sep": "\\"}))
+    forms = perm_rules._rule_forms("C:\\Users\\me\\x", "deny")
+    assert forms == ["C:/Users/me/x", "/c/Users/me/x", "/Users/me/x"]
+    assert "/Users/me/x" not in perm_rules._rule_forms("C:\\Users\\me\\x", "allow")

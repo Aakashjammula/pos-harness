@@ -1,7 +1,7 @@
-"""The allowlisting HTTP proxy behind the `local` and `packages` sandbox levels.
+"""The allowlisting HTTP proxy behind the shell sandbox's network.
 
 A sandboxed shell command has no network of its own (`--unshare-net`).
-At these levels it gets one way out: this proxy, which pos runs in-process
+It gets one way out: this proxy, which pos runs in-process
 on a Unix socket in a private folder. The socket is bound into the
 sandbox, where sandbox_relay.py exposes it on 127.0.0.1 and the command's
 HTTP_PROXY/HTTPS_PROXY point there. pip, uv, npm, curl and git honour
@@ -17,7 +17,11 @@ absolute URL. The requested host is checked against the allowlist before
 anything is connected, and a name that resolves to a private, loopback or
 link-local address is refused (no DNS rebinding into the LAN). Refusals
 get a 403 that says why and how to allow it. The same approach as Claude
-Code's sandbox on Linux.
+Code's sandbox on Linux, with its settings: `sandbox.network.allowedDomains`
+and `WebFetch(domain:...)` allow rules open hosts (an entry without a
+`:port` opens every port), `deniedDomains` and deny rules refuse them even
+inside an allowed wildcard, and `any_host` (bypassPermissions mode, or
+`WebFetch(domain:*)`) lets every other public host through.
 """
 
 from __future__ import annotations
@@ -52,13 +56,17 @@ PACKAGE_DOMAINS = (
 # 127.0.0.1. Plain `localhost` there is the sandbox's own loopback.
 HOST_ALIAS = "host.pos.internal"
 LOCALHOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-# Domains are reached on the web ports only.
+# The web ports, for the messages.
 WEB_PORTS = frozenset({80, 443})
 # Connections served at once, and how long one may sit idle.
 MAX_CONNECTIONS = 256
 IDLE_TIMEOUT = 300.0
 
 _DOMAIN = re.compile(r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+# Where a refused host is allowed, said in every refusal.
+ALLOW_HINT = ("To allow it, add a `WebFetch(domain:{name})` allow rule (permissions.allow) or \"{name}\" to "
+              "sandbox.network.allowedDomains, in ~/.claude/settings.json or the project's "
+              ".claude/settings.local.json (or POS_SANDBOX_DOMAINS in pos's .env), then start a new chat.")
 
 
 def _host(host: str) -> str:
@@ -80,17 +88,39 @@ def _is_public(ip: str) -> bool:
     return addr.is_global and not addr.is_multicast
 
 
-def clean_domains(raw: tuple[str, ...] | list[str]) -> tuple[str, ...]:
-    """POS_SANDBOX_DOMAINS entries that are host names or `*.` wildcards;
-    others (URLs, ports, IP addresses, typos) are dropped with a warning."""
+def split_entry(entry: str) -> tuple[str, int | None]:
+    """An allowlist entry as (host, port); port None means every port."""
+    name = _host(entry)
+    host, sep, port = name.rpartition(":")
+    if sep and port.isdigit() and ":" not in host:
+        return _host(host), int(port)
+    return name, None
+
+
+def clean_domains(raw: tuple[str, ...] | list[str], source: str = "POS_SANDBOX_DOMAINS") -> tuple[str, ...]:
+    """Entries that are host names or `*.` wildcards, each with an optional
+    `:port`; others (URLs, IP addresses, `example.*`, typos) are dropped
+    with a warning naming `source`."""
     kept = []
     for entry in raw:
-        name = _host(entry)
-        if _DOMAIN.match(name) and not _is_ip(name):
-            kept.append(name)
+        name, port = split_entry(str(entry))
+        if _DOMAIN.match(name) and not _is_ip(name) and (port is None or 1 <= port <= 65535):
+            kept.append(name if port is None else f"{name}:{port}")
         else:
-            logger.warning("POS_SANDBOX_DOMAINS: %r is not a host name (like example.com or *.example.com); ignored.", entry)
+            logger.warning("%s: %r is not a host name (like example.com, *.example.com or example.com:443); ignored.",
+                           source, entry)
     return tuple(dict.fromkeys(kept))
+
+
+def matches(name: str, port: int | None, entries: tuple[str, ...]) -> bool:
+    """Whether an entry covers name:port; port None ignores the entries' ports."""
+    for entry in entries:
+        host, only = split_entry(entry)
+        if port is not None and only is not None and only != port:
+            continue
+        if name.endswith(host[1:]) if host.startswith("*.") else name == host:
+            return True
+    return False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -98,19 +128,27 @@ class Allowlist:
     """Where a sandboxed command may connect through the proxy.
 
     Attributes:
-        domains: Host names, reached on ports 80 and 443. `*.example.com`
-            matches any name under example.com, not example.com itself.
+        domains: Host names, each with an optional `:port` (none: every
+            port). `*.example.com` matches any name under example.com, not
+            example.com itself.
         ports: This machine's ports, reached as HOST_ALIAS.
         closed_ports: This machine's ports that stay closed even if listed
             (pos's own server).
+        any_host: Every public host is allowed, apart from `denied`
+            (bypassPermissions mode, `WebFetch(domain:*)`, the `network` level).
+        denied: Hosts refused even when `domains` or `any_host` allow them.
+        note: Said after a refusal of an unlisted host (why pos didn't ask).
     """
 
     domains: tuple[str, ...] = ()
     ports: frozenset[int] = frozenset()
     closed_ports: frozenset[int] = frozenset()
+    any_host: bool = False
+    denied: tuple[str, ...] = ()
+    note: str = ""
 
-    def _listed(self, name: str) -> bool:
-        return any(name.endswith(d[1:]) if d.startswith("*.") else name == d for d in self.domains)
+    def _listed(self, name: str, port: int | None = None) -> bool:
+        return matches(name, port, self.domains)
 
     def refusal(self, host: str, port: int) -> str | None:
         """Why the proxy won't connect to host:port, or None if it will."""
@@ -127,11 +165,17 @@ class Allowlist:
         if name in LOCALHOSTS or name.endswith(".localhost") or _is_ip(name):
             return (f"this machine is reachable only as {HOST_ALIAS} (localhost is the sandbox's own), "
                     "and other hosts only by name.")
-        if port not in WEB_PORTS:
-            return f"only ports 80 and 443 are open to {'it' if self._listed(name) else 'other hosts'}."
-        if self._listed(name):
+        if matches(name, port, self.denied):
+            return (f"{name} is a denied host (sandbox.network.deniedDomains or a WebFetch(domain:...) deny rule); "
+                    "deny wins over every allow.")
+        if self._listed(name, port) or self.any_host:
             return None
-        return f"to allow it, add {name} to POS_SANDBOX_DOMAINS in pos's .env and restart pos."
+        if self._listed(name):
+            ports = sorted({p for e in self.domains for p in [split_entry(e)[1]]
+                            if p is not None and matches(name, None, (e,))})
+            return f"{name} is allowed only on port{'s' if len(ports) > 1 else ''} {', '.join(map(str, ports))}."
+        why = f"{name} is not one of the sandbox's allowed hosts. " + ALLOW_HINT.format(name=name)
+        return f"{why} {self.note}".rstrip()
 
     def allows(self, host: str, port: int) -> bool:
         return self.refusal(host, port) is None
@@ -139,7 +183,8 @@ class Allowlist:
 
 def allowlist_for(level: str, extra: tuple[str, ...] = (), ports: frozenset[int] = frozenset(),
                   closed: frozenset[int] = frozenset()) -> Allowlist | None:
-    """The allowlist of a sandbox level; None for levels without the proxy."""
+    """The allowlist of an older sandbox level; None for levels without the
+    proxy. (sandbox.config_for builds the allowlist from the settings.)"""
     if level not in ("local", "packages"):
         return None
     domains = (PACKAGE_DOMAINS if level == "packages" else ()) + clean_domains(extra)
@@ -264,7 +309,8 @@ class _Handler(socketserver.StreamRequestHandler):
         if why is None:
             return
         self.server.denied(host, port)
-        raise Refused(403, f"Blocked by the pos sandbox ({self.server.level} level): {_host(host)}:{port}. {why}")
+        level = f" ({self.server.level} level)" if self.server.level in ("local", "packages") else ""
+        raise Refused(403, f"Blocked by the pos sandbox{level}: {_host(host)}:{port}. {why}")
 
     def _reply(self, code: int, text: str) -> None:
         reason = {400: "Bad Request", 403: "Forbidden", 502: "Bad Gateway", 503: "Service Unavailable"}[code]
@@ -325,7 +371,7 @@ class _Server(socketserver.ThreadingMixIn, _UnixServer):
             if key in self._denied:
                 return
             self._denied.add(key)
-        logger.warning("Sandbox (%s level) blocked a shell command's connection to %s.", self.level, key)
+        logger.warning("Sandbox (%s) blocked a shell command's connection to %s.", self.level, key)
 
     def handle_error(self, request, client_address) -> None:  # noqa: ANN001
         logger.debug("sandbox proxy: a connection failed", exc_info=True)
@@ -404,7 +450,7 @@ def shared(allow: Allowlist, level: str) -> SandboxProxy:
                 except OSError:
                     pass
             proxy = _proxies[(allow, level)] = SandboxProxy(allow, level)
-            logger.info("Sandbox proxy (%s level) started on %s.", level, proxy.socket_path)
+            logger.info("Sandbox proxy (%s) started on %s.", level, proxy.socket_path)
         return proxy
 
 

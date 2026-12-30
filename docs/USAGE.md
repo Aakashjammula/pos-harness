@@ -218,6 +218,16 @@ run later outside it (git hooks, `.vscode` tasks, `AGENTS.md`) always ask.
 - Rules match the text of a command. They can't see what a script runs, or a
   command built while running (`git $(echo push)`). The sandbox is the real
   limit.
+- `Read(...)` deny and ask rules also hold for commands that name the file:
+  `cat`, `grep`, `git show`, `< file`.
+
+Commands that name a secret file (`.env`, keys, login files) ask each time, in
+Auto too, unless a rule of yours allows them, they run in the sandbox, or you
+picked Bypass. A script, or a search through a whole folder (`grep -r KEY .`),
+can still reach one without naming it: turn the sandbox on to stop that.
+
+In Auto, git and the package managers skip the safety check only for uses known
+to be fine: commits, tests, builds, installing what the project declares.
 
 ## Plan mode
 
@@ -289,6 +299,94 @@ profile, so log in to a site once. For web search, set `TAVILY_API_KEY`, or
 run [SearXNG](#searxng-optional) and set `SEARXNG_URL`.
 
 Connector tools that change things ask for approval in Manual and Auto (safe).
+
+### Desktop control (Linux)
+
+The built-in **desktop** connector lets the agent use the apps open on your computer. Switch it on in
+Settings → Plugins → **desktop**, open the app, then ask: "In KCalc, work out 12 x 7".
+
+- **By name** — it reads an app through the accessibility service that screen readers use, so it needs no screenshots or
+  vision model, and your mouse doesn't move. That service is switched on while the connector is on, and put back afterwards.
+- **By sight** — for games, drawings and apps that name nothing, it looks at your screen and uses the mouse and keyboard.
+  This needs a model that sees images. On Wayland your desktop first asks you to share the screen and allow control; that
+  needs GStreamer with its PipeWire plugin (`gstreamer`, `gst-plugin-pipewire`). On X11 it needs `libXtst`. The sharing
+  ends after ten minutes without use.
+- **Fast games** — the model writes rules such as "red in this area: press Up", and pos follows them many times a second,
+  for up to ten minutes at a time. Games with flat, clear colours suit this best. The rules that lasted longest in each
+  game are kept for next time, on your computer only, in `desktop/games.json` in pos's data folder. Delete it to forget them.
+- **Showing you** — ask "where do I click to…?" and it circles the place on your screen instead of clicking.
+- **Taking over** — move your mouse and it waits; once the mouse rests, it looks again and carries on (KDE only). Switch
+  windows, or keep moving for ten seconds, and it stops. Stop always works.
+  `uv run pos stop` stops everything. On KDE, while the bubble is open, **Meta+Shift+Backspace** does too (or
+  Meta+Backspace, where KDE doesn't use that; typing "help" in the bubble tells which). On other desktops, put `pos stop`
+  on a key yourself.
+- **What it asks** — Manual asks before each action. Auto asks before risky ones, such as delete, send or install,
+  before it presses Enter in a chat or mail app (it goes by the app's name and window title),
+  and, outside Desktop mode, before it first uses the mouse and keyboard in a chat (**Always allow** settles that).
+  In Desktop mode on KDE it doesn't ask for that: picking the mode is your yes. On other desktops it asks once per chat,
+  because pos can't tell there which button is under the mouse. Desktop mode starts in Auto and keeps its own setting,
+  apart from Chat and Code.
+  Payments, credentials and terminals ask in every mode, Full included.
+- **A locked screen** — pos stops when the screen locks, and does nothing until you unlock it.
+- **What it never touches** — password managers, permission dialogs, and pos itself. It doesn't type into password fields
+  the app marks as such.
+- **Privacy** — what it reads goes to the model you chat with. With a cloud model, that leaves your computer. A picture
+  shows your whole screen, so close what is private first. On KDE, password managers and permission dialogs are blacked out.
+- **Your own limits** — in Settings → Plugins → **desktop**. They count at once, and pos holds to them whatever a model asks:
+  - **Guide only** — it looks and points, and never clicks, types or opens anything.
+  - **Keep private** — words from app names or window titles. Those windows are never read or used, and are black in
+    pictures. Where windows can't be blacked out (not KDE), pos takes no picture while one is open.
+  - **Share only one app**, or **part of the screen** — the rest is black and off limits. One app by sight needs KDE.
+  - **Mouse speed** — slower, to follow what it does.
+- **Small models** — with a context window under 64,000 tokens, pos sends fewer and smaller pictures.
+- **Limits** — an app that shows no controls may need a
+  restart, or may not support accessibility. The risky-word list is English. Tested on KDE Plasma (Wayland) only; it uses
+  the same service on GNOME, X11 and Hyprland, but hasn't been run there. Not available in Docker, or to scheduled tasks.
+
+With pip, install the extra: `pip install pos-harness[desktop]`.
+
+#### Desktop mode and the bubble
+
+**Desktop** is the third button beside Chat and Code. It works like Chat (no folder) and is set up for using your apps. If
+desktop control is off, it offers to switch it on.
+
+**Open bubble** there, or `uv run pos bubble` in a terminal, opens a small window that floats over your other apps. pos
+must be running. Close it with its ×, or `uv run pos bubble --stop`; it also closes when pos stops.
+
+- **Use it** — click the pill to open it, type, and press Enter. It lists each step pos takes, what the
+  model is thinking, and how long it has been waiting, with a **Stop** button. Esc
+  stops too, once you have clicked the text field. **+** starts a new chat. Drag it anywhere; it remembers its place.
+- **Instant commands** — "scroll down", "new tab", "go back", "zoom in", "open Firefox" and the like run at once, without a
+  model or tokens, in the app in front. Also the volume, "pause the music", "copy", "save" and "switch window". "Again"
+  repeats the last one, "stop" stops, and "help" lists them all. English only.
+- **Numbers** — "show numbers" puts a number on each button of the app in front; "click 7" presses one. Risky buttons are
+  left to you. KDE and X11 only, for apps that say where their buttons are.
+- **Notes for an app** — "note for Thunderbird: sign as Aki" is told to the model whenever it reads or looks at that app.
+  "notes" lists them, "forget the notes for Thunderbird" removes them. Don't put passwords in one.
+- **Routines** — "save routine morning: open Firefox; new tab", then "run morning". Up to eight parts; without a model when
+  every part is an instant command. "routines" lists them, "forget routine morning" removes one.
+- **Change its mind** — send another message while it works. It stops what it is doing and carries on from what you said.
+- **Your keyboard stays in your app** — the bubble takes it only when you click its text field, and gives it back when you
+  send.
+- **Approvals** — they open in the bubble, and only a click on **Approve** or **Reject** answers them. Saying or typing
+  "yes" doesn't.
+- **Speaking** — the microphone button uses pos's voice mode (Settings → Voice input) for one message at a time. It needs
+  `parec` (PulseAudio tools) or `arecord` (ALSA tools).
+- **Reading replies out loud** — switch it on in Settings → Plugins → **desktop**. It uses the voice from Settings → Voice,
+  reads the start of long replies, and stops when you send something, speak or press Stop.
+- **Model and permission mode** — the ones picked on the page when you open it from there. From a terminal: the last chat's
+  model, and Auto. Bypass never carries over: it becomes Auto.
+- **A keyboard shortcut** — add one in your desktop's own shortcut settings for `uv run pos bubble`. pos doesn't set one.
+
+| Desktop | How it floats |
+| --- | --- |
+| KDE Plasma (Wayland) | An overlay above everything, full-screen apps included. |
+| Hyprland, Sway and other wlroots desktops | The same overlay, if KDE's `layer-shell-qt` is installed. Not tested. |
+| X11, and GNOME with XWayland | A window that asks to stay on top. Not tested on those desktops. |
+| No Qt `qml` program | A plain GTK 4 window. It can't stay on top or remember its place. |
+
+It needs Qt 6's `qml` program (`qt6-declarative`) or GTK 4 for Python (`python3-gi`, `gir1.2-gtk-4.0`). Not available in
+Docker: a container can't open a window on your desktop.
 
 ### SearXNG (optional)
 
@@ -460,7 +558,8 @@ Safety**, or in `~/.config/pos/permissions.json` (all folders) or
 ```
 
 Deny always wins. A project's deny rules always apply; its allow rules apply only
-once you trust the folder.
+once you trust the folder. The same goes for `.claude/settings.local.json` and
+`.pos/settings.local.json`: a folder you downloaded can hold one too.
 
 ## Hooks
 

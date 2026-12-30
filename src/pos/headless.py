@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import logging
 import json
 import os
 import sys
@@ -21,7 +22,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from pos import agent as agent_mod
-from pos import config, db, errors
+from pos import config, db, errors, folders, modes, perm_rules, settings_files
 
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 PERMISSION_MODES = (*agent_mod.PERMISSION_MODES, "read_only")
@@ -127,13 +128,15 @@ def run_headless(
     *,
     folder: str | None = None,
     model: str | None = None,
-    permission_mode: str = "auto",
+    permission_mode: str | None = None,
     sandbox_level: str | None = None,
     output_format: str = "text",
     max_turns: int = 25,
     resume: str | None = None,
     stdin_text: str | None = None,
     checkpointer: Any = None,
+    connectors: bool = True,
+    trusted: bool | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Runs one headless turn through the pos agent and prints formatted output.
 
@@ -142,12 +145,21 @@ def run_headless(
         folder: Working project folder. Defaults to `os.getcwd()`.
         model: Model spec (e.g. `openai:gpt-5`, `lmstudio:qwen3`). Defaults to
             `config.MODEL_NAME`.
-        permission_mode: One of `manual`, `auto`, `full`, `plan`, `read_only`.
-        sandbox_level: Optional sandbox level override (`strict`, `local`,
-            `packages`, `network`, `off`).
+        permission_mode: One of Claude Code's modes (modes.py), `manual`/`full`,
+            or `read_only`. None: `permissions.defaultMode` from the settings
+            files, else `default` (Manual) -- as `claude -p`, where an action
+            that would ask is refused.
+        sandbox_level: Optional sandbox override: `on` or `off` (the older
+            `strict`, `local`, `packages`, `network` still work, as `on`
+            with some hosts open). None leaves it to POS_SANDBOX and the
+            settings files' `sandbox.enabled` -- off by default, as in
+            Claude Code.
         output_format: One of `text`, `json`, `stream-json`.
         max_turns: Soft turn budget converted to LangGraph `recursion_limit`.
         resume: Existing `thread_id` to continue from the checkpointer.
+        connectors: Start pos's connectors (web search, browser, mcp.json)
+            for this run, as the server does at startup. Without them a
+            headless run had no web or browser tools at all.
         stdin_text: Optional piped stdin content combined with `prompt`.
         checkpointer: Optional LangGraph checkpointer (primarily for tests).
             When omitted, opens `SqliteSaver` at `db.DB_PATH`.
@@ -177,6 +189,12 @@ def run_headless(
             output_format=output_format,
         )
 
+    folder_path = Path(folder).expanduser().resolve() if folder else Path(os.getcwd()).resolve()
+    is_trusted = folders.is_trusted(str(folder_path)) if trusted is None else bool(trusted)
+
+    if permission_mode is None:
+        chosen = settings_files.load(folder_path, trusted=is_trusted).default_mode
+        permission_mode = modes.normalize(chosen, modes.HEADLESS_DEFAULT) if chosen else modes.HEADLESS_DEFAULT
     if permission_mode not in PERMISSION_MODES:
         msg = f"Invalid permission_mode {permission_mode!r}. Expected one of: {', '.join(PERMISSION_MODES)}."
         return _error_result(
@@ -186,6 +204,8 @@ def run_headless(
             output_format=output_format,
         )
 
+    if sandbox_level is not None:
+        sandbox_level = sandbox_level.strip().lower()
     if sandbox_level is not None and sandbox_level not in config.SANDBOX_LEVELS:
         msg = f"Invalid sandbox_level {sandbox_level!r}. Expected one of: {', '.join(config.SANDBOX_LEVELS)}."
         return _error_result(
@@ -195,7 +215,6 @@ def run_headless(
             output_format=output_format,
         )
 
-    folder_path = Path(folder).expanduser().resolve() if folder else Path(os.getcwd()).resolve()
     if not folder_path.is_dir():
         return _error_result(
             thread_id=thread_id,
@@ -223,6 +242,9 @@ def run_headless(
         else:
             cp = checkpointer
 
+        if connectors and _start_connectors():
+            stack.callback(_stop_connectors)
+
         try:
             compiled = agent_mod.build_agent(
                 cp,
@@ -231,6 +253,9 @@ def run_headless(
                 permission_mode=permission_mode,
                 thread_id=thread_id,
                 sandbox_level=sandbox_level,
+                headless=True,
+                trusted=is_trusted,
+                extra_instructions=agent_mod.HEADLESS_NOTE,
             )
         except Exception as exc:  # noqa: BLE001 -- config/model build failure
             return _error_result(
@@ -305,7 +330,8 @@ def run_headless(
                 waiting = interrupts[0].value
                 if isinstance(waiting, dict) and waiting.get("action_requests"):
                     pending = waiting["action_requests"]
-                    decisions = [{"type": "reject", "message": _HEADLESS_REJECT_MSG}] * len(pending)
+                    decisions = [{"type": "reject", "message": agent_mod.headless_reject_message(a)
+                                  if isinstance(a, dict) else _HEADLESS_REJECT_MSG} for a in pending]
                     agent_input = Command(resume={"decisions": decisions})
                     rounds += 1
                     continue
@@ -341,6 +367,33 @@ def run_headless(
     return 0, result
 
 
+def _start_connectors() -> bool:
+    """Starts the connectors (web search, browser, mcp.json) unless they run already.
+
+    True when this call started them, so the caller stops them at the end. A
+    connector that fails to start is skipped, as in the server.
+    """
+    from pos import mcp
+
+    if mcp.registry.tools():
+        return False
+    try:
+        mcp.registry.start(mcp.load_configs())
+    except Exception:  # noqa: BLE001 -- the run goes on without connectors
+        logging.getLogger(__name__).warning("connectors failed to start", exc_info=True)
+        return False
+    return True
+
+
+def _stop_connectors() -> None:
+    from pos import mcp
+
+    try:
+        mcp.registry.stop()
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).debug("connector shutdown", exc_info=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Builds the argument parser for headless execution."""
     parser = argparse.ArgumentParser(
@@ -352,15 +405,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-m", "--model", default=None, help="Model spec (e.g. openai:gpt-5, lmstudio:qwen3)")
     parser.add_argument(
         "--permission-mode",
+        "--mode",
+        dest="permission_mode",
         choices=PERMISSION_MODES,
-        default="auto",
-        help="Permission mode (default: auto)",
+        default=None,
+        help="Permission mode, as in Claude Code (default: permissions.defaultMode, else default)",
     )
+    parser.add_argument("--allowedTools", "--allowed-tools", dest="allowed_tools", nargs="+", action="extend",
+                        default=[], help='Rules that run without asking, e.g. "Bash(git log *)" Edit')
+    parser.add_argument("--disallowedTools", "--disallowed-tools", dest="disallowed_tools", nargs="+",
+                        action="extend", default=[], help='Rules that are refused, e.g. "Bash(git push *)"')
+    parser.add_argument("--dangerously-skip-permissions", dest="skip_permissions", action="store_true",
+                        help="Same as --permission-mode bypassPermissions")
     parser.add_argument(
         "--sandbox-level",
         choices=config.SANDBOX_LEVELS,
         default=None,
-        help="Sandbox level override",
+        help="Shell sandbox: on or off (default: POS_SANDBOX, then sandbox.enabled in settings, else off); "
+        "strict/local/packages/network are older names for on",
     )
     parser.add_argument(
         "--output-format",
@@ -399,6 +461,8 @@ def main_from_args(args: argparse.Namespace) -> int:
         )
         return 1
 
+    perm_rules.set_session_rules(list(getattr(args, "allowed_tools", None) or []),
+                                 list(getattr(args, "disallowed_tools", None) or []))
     max_turns_raw = getattr(args, "max_turns", 25)
     max_turns = 25 if max_turns_raw is None else int(max_turns_raw)
 
@@ -406,7 +470,8 @@ def main_from_args(args: argparse.Namespace) -> int:
         prompt,
         folder=getattr(args, "folder", None),
         model=getattr(args, "model", None),
-        permission_mode=getattr(args, "permission_mode", None) or "auto",
+        permission_mode="bypassPermissions" if getattr(args, "skip_permissions", False)
+        else getattr(args, "permission_mode", None),
         sandbox_level=getattr(args, "sandbox_level", None),
         output_format=output_format,
         max_turns=max_turns,

@@ -50,7 +50,9 @@ def doctor(folder: str | None = None, model: str | None = None) -> dict[str, Any
 
     st = sandbox.status()
     sandbox_info: dict[str, Any] = {
-        "available": st.ok,
+        "available": st.ok or st.available,
+        "enabled": st.enabled,
+        "sandboxed": st.ok,
         "reason": st.reason or None,
         "level": st.level,
         "network": st.network,

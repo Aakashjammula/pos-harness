@@ -16,6 +16,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from pos import config, headless
 
+_REAL_START_CONNECTORS = headless._start_connectors
+
 
 class ScriptedModel(BaseChatModel):
     """Fake chat model that records calls and returns scripted AIMessages."""
@@ -42,6 +44,12 @@ class ScriptedModel(BaseChatModel):
         idx = min(self.call_index, len(self.replies) - 1)
         self.call_index += 1
         return ChatResult(generations=[ChatGeneration(message=self.replies[idx])])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_connectors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests don't start the real connector processes (browser, search)."""
+    monkeypatch.setattr(headless, "_start_connectors", lambda: False)
 
 
 def _install_model(monkeypatch: pytest.MonkeyPatch, *replies: AIMessage) -> ScriptedModel:
@@ -342,3 +350,52 @@ def test_main_from_args_rejects_empty_prompt_and_tty_stdin(
     err = capsys.readouterr().err
     assert code == 1
     assert "empty" in err.lower()
+
+
+
+def test_headless_runs_start_and_stop_the_connectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Connectors started only in the server, so `pos -p` had no web search or browser tools."""
+    from pos import mcp
+
+    events: list[str] = []
+    monkeypatch.setattr(headless, "_start_connectors", _REAL_START_CONNECTORS)
+    monkeypatch.setattr(mcp.registry, "tools", lambda: [])
+    monkeypatch.setattr(mcp, "load_configs", lambda: [])
+    monkeypatch.setattr(mcp.registry, "start", lambda configs: events.append("start"))
+    monkeypatch.setattr(mcp.registry, "stop", lambda: events.append("stop"))
+    _install_model(monkeypatch, AIMessage(content="ok"), AIMessage(content="ok"))
+    code, _ = headless.run_headless("hi", folder=str(tmp_path), model="lmstudio:m", checkpointer=InMemorySaver())
+    assert code == 0 and events == ["start", "stop"]
+    events.clear()
+    headless.run_headless("hi", folder=str(tmp_path), model="lmstudio:m", checkpointer=InMemorySaver(), connectors=False)
+    assert events == []
+
+
+def test_run_headless_respects_folder_trust(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Untrusted folders must not be blindly trusted in headless mode."""
+    from pos import folders
+
+    proj = tmp_path / "untrusted_repo"
+    proj.mkdir()
+    seen: dict[str, Any] = {}
+    orig_build = headless.agent_mod.build_agent
+
+    def spy_build(*args, **kwargs):
+        seen.update(kwargs)
+        return orig_build(*args, **kwargs)
+
+    monkeypatch.setattr(headless.agent_mod, "build_agent", spy_build)
+    _install_model(monkeypatch, AIMessage(content="ok"))
+
+    code, _ = headless.run_headless("hi", folder=str(proj), model="lmstudio:m", checkpointer=InMemorySaver())
+    assert code == 0
+    assert seen["trusted"] is False
+
+    # Once the folder is trusted, run_headless passes trusted=True.
+    folders.remember(str(proj))
+    folders.trust_folder(str(proj))
+    seen.clear()
+    _install_model(monkeypatch, AIMessage(content="ok"))
+    code, _ = headless.run_headless("hi", folder=str(proj), model="lmstudio:m", checkpointer=InMemorySaver())
+    assert code == 0
+    assert seen["trusted"] is True

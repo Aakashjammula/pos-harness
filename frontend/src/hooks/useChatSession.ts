@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { API_URL } from "@/lib/config";
-import { stopChat, streamChat, type Approval, type PendingPlan, type Resume, type SandboxLevel } from "@/lib/chatStream";
+import { stopChat, streamChat, type Approval, type PendingPlan, type Resume } from "@/lib/chatStream";
+import { DEFAULT_PERMISSION_MODE, type PermissionMode, type SandboxSetting } from "@/lib/modes";
 import { toolPath, WRITING_TOOLS } from "@/lib/files";
 import type { StoredTurn } from "@/lib/sessions";
 import { latencyOf, type TranscriptLine, type TurnAttachment, type Usage } from "@/lib/types";
@@ -27,15 +28,17 @@ interface SendOptions {
   attachments?: TurnAttachment[];
   /** Thread ID allocated during pre-upload for a new chat. */
   threadIdOverride?: string;
-  permissionMode?: "manual" | "auto" | "full" | "plan";
-  /** The chat's sandbox level; null/undefined keeps the chat's saved one. */
-  sandboxLevel?: SandboxLevel | null;
+  permissionMode?: PermissionMode;
+  /** The chat's sandbox switch; null/undefined keeps the chat's saved one. */
+  sandbox?: SandboxSetting | null;
   /** A new version of this earlier message of yours (Edit or Retry): the
    * transcript drops it and everything after, and the reply starts again. */
   editOf?: number;
   /** General Chat mode (no project folder required). */
   chatMode?: boolean;
-  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + Offline. */
+  /** Desktop mode: chat mode, set up to use the apps on this computer. */
+  desktopMode?: boolean;
+  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + sandbox on. */
   restricted?: boolean;
   /** Optional Chat Mode project id. */
   projectId?: string | null;
@@ -81,6 +84,22 @@ export function useChatSession() {
   const [refusedDraft, setRefusedDraft] = useState<string | null>(null);
   const threadIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Set while switching chats so a queued-message effect flushing in the same
+  // commit cannot send the previous chat's queued message into the new chat.
+  const switchingChatRef = useRef(false);
+  // Set when a turn pauses for approval so a queued-message effect flushing as
+  // `replying` turns false cannot auto-send a normal message (which rejects it).
+  const approvalPauseGuardRef = useRef(false);
+
+  useEffect(() => {
+    switchingChatRef.current = false;
+  }, [chatVersion]);
+
+  useEffect(() => {
+    if (!replying) {
+      approvalPauseGuardRef.current = false;
+    }
+  }, [replying, pendingApproval]);
 
   const setThreadId = useCallback((id: string | null) => {
     threadIdRef.current = id;
@@ -106,6 +125,12 @@ export function useChatSession() {
       const value = text.trim();
       const images = options.images ?? [];
       if ((!value && !images.length && !options.attachments?.length && !options.resume) || abortRef.current) return;
+      if (switchingChatRef.current) return;
+      if (approvalPauseGuardRef.current && !options.resume) {
+        if (value) setRefusedDraft(value);
+        return;
+      }
+      approvalPauseGuardRef.current = false;
       setPendingApproval(null);
       setPendingPlan(null);
       // The lines an edit takes off the end, kept until the server accepts
@@ -203,14 +228,15 @@ export function useChatSession() {
           ...(options.resume ? { resume: options.resume } : {}),
           ...(options.editOf != null ? { edit_of: options.editOf } : {}),
           ...(options.chatMode ? { chat_mode: true } : {}),
+          ...(options.desktopMode ? { desktop_mode: true } : {}),
           ...(options.restricted ? { restricted: true } : {}),
           ...(options.projectId ? { project_id: options.projectId } : {}),
           ...(options.voice ? { voice: true } : {}),
           ...(options.voiceTiming ? { voice_timing: options.voiceTiming } : {}),
           ...(images.length ? { images } : {}),
           ...(attachments.length ? { attachments } : {}),
-          permission_mode: options.permissionMode ?? "manual",
-          ...(options.sandboxLevel ? { sandbox_level: options.sandboxLevel } : {}),
+          permission_mode: options.permissionMode ?? DEFAULT_PERMISSION_MODE,
+          ...(options.sandbox ? { sandbox_level: options.sandbox } : {}),
         },
         {
           onSession: (id) => {
@@ -300,6 +326,7 @@ export function useChatSession() {
               tool_calls: calls,
             };
             patchLine(botId, (l) => ({ ...l, text: d.text, usage, latency: latencyOf(d.usage) }));
+            approvalPauseGuardRef.current = Boolean(d.approval);
             setPendingApproval(d.approval ?? null);
             setPendingPlan(d.plan ?? null);
           },
@@ -383,6 +410,8 @@ export function useChatSession() {
   }, []);
 
   const newChat = useCallback(() => {
+    switchingChatRef.current = true;
+    approvalPauseGuardRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
     setThreadId(null);
@@ -402,6 +431,11 @@ export function useChatSession() {
    * new messages continue that same thread. */
   const loadHistory = useCallback(
     (id: string, turns: StoredTurn[], pending: Approval | null = null, plan: PendingPlan | null = null) => {
+      // Clicking the chat that is already active while a reply is streaming
+      // must be a no-op so we don't abort the running reply.
+      if (id === threadIdRef.current && abortRef.current !== null) return;
+      switchingChatRef.current = true;
+      approvalPauseGuardRef.current = false;
       abortRef.current?.abort();
       abortRef.current = null;
       setReplying(false);

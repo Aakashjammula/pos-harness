@@ -1,5 +1,6 @@
 import { API_URL } from "./config";
 import type { ToolCall, TurnAttachment, Usage } from "./types";
+import type { PermissionMode, SandboxSetting } from "./modes";
 
 export interface ChatDone {
   text: string;
@@ -68,14 +69,17 @@ export interface ChatRequest {
   images?: ImageAttachment[];
   /** Uploaded document attachments saved in data/uploads/<thread_id>/. */
   attachments?: TurnAttachment[];
-  permission_mode?: "manual" | "auto" | "full" | "plan";
-  /** The chat's sandbox level; left out, the chat keeps its saved one. */
-  sandbox_level?: SandboxLevel;
+  /** Claude Code's mode names (the backend also takes the old manual/full). */
+  permission_mode?: PermissionMode;
+  /** The chat's sandbox switch; left out, the chat keeps its saved one. */
+  sandbox_level?: SandboxSetting;
   /** Sent as a new version of this earlier message (Edit or Retry). */
   edit_of?: number;
   /** General Chat mode (no project folder required). */
   chat_mode?: boolean;
-  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + Offline. */
+  /** Desktop mode: chat mode, set up to use the apps on this computer. */
+  desktop_mode?: boolean;
+  /** Untrusted folder: skip repo AGENTS.md, enforce Manual + sandbox on. */
   restricted?: boolean;
   /** Optional Chat Mode project id. */
   project_id?: string | null;
@@ -84,9 +88,6 @@ export interface ChatRequest {
   /** Optional client-measured voice turn timings. */
   voice_timing?: { speech_end_to_send_ms?: number };
 }
-
-/** The sandbox levels a chat can pick. `off` is only ever set in pos's .env. */
-export type SandboxLevel = "strict" | "local" | "packages" | "network";
 
 export interface ImageAttachment {
   name: string;

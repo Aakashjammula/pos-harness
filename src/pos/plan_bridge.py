@@ -58,6 +58,7 @@ MAX_WAITING = 4
 # (which includes the user answering an approval card).
 IDLE_SECONDS = 10 * 60
 PENDING_SECONDS = 60 * 60
+STOP_CHECK_SECONDS = 0.2
 # No event at all for this long means the program hung. Long: a model can
 # think for minutes, and the program retries failed requests by itself.
 SILENCE_SECONDS = 15 * 60
@@ -350,6 +351,19 @@ atexit.register(shutdown)
 # -- the chat model ------------------------------------------------------
 
 
+def _next_event(session: Session, run_manager: Any) -> tuple:
+    """What the program says next. A Stop meanwhile is raised by the callbacks' `on_wait`."""
+    deadline = time.monotonic() + SILENCE_SECONDS
+    waits = [h.on_wait for h in getattr(run_manager, "handlers", ()) if hasattr(h, "on_wait")]
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            return session.events.get(timeout=min(left, STOP_CHECK_SECONDS))
+        except queue.Empty:
+            for wait in waits:
+                wait()
+    raise PlanError("No answer for 15 minutes; the request was given up. Try again.")
+
+
 class PlanChatModel(BaseChatModel):
     """A LangChain chat model over a `Session`."""
 
@@ -425,10 +439,7 @@ class PlanChatModel(BaseChatModel):
                 session.send(rest)
 
             while not finished:
-                try:
-                    event = session.events.get(timeout=SILENCE_SECONDS)
-                except queue.Empty:
-                    raise PlanError("No answer for 15 minutes; the request was given up. Try again.") from None
+                event = _next_event(session, run_manager)
                 kind = event[0]
                 if kind == "text":
                     text.append(event[1])

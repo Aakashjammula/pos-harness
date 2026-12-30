@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
@@ -27,11 +28,14 @@ from mcp.shared.exceptions import McpError
 from mcp.types import CONNECTION_CLOSED
 
 from pos import db
+from pos.desktop import options as desktop_options
 
 logger = logging.getLogger(__name__)
 
 START_TIMEOUT = 10.0  # seconds, per server
 CALL_TIMEOUT = 120.0  # seconds, per tool call
+# Watching a game may take ten minutes (desktop/hands.py); Stop still ends it at once.
+LONG_CALLS = {"mcp__desktop__desktop_do": 660.0}
 # Waits before a failed start is tried again: in Docker a helper container
 # may still be booting when pos starts (`depends_on` is not readiness).
 RETRY_DELAYS = (2.0, 5.0)
@@ -76,6 +80,17 @@ BUILTINS = (
             "browser_wait_for", "browser_navigate_back", "browser_tabs", "browser_close",
         ),
         read_only_tools=("browser_snapshot", "browser_wait_for"),
+        builtin=True,
+    ),
+    # The apps on the user's desktop (Linux). Off until switched on in
+    # Settings → Plugins: see desktop_unavailable.
+    ServerConfig(
+        name="desktop",
+        command=sys.executable,
+        args=("-m", "pos.servers.desktop"),
+        tools=("desktop_windows", "desktop_snapshot", "desktop_click", "desktop_type", "desktop_open", "desktop_screen",
+               "desktop_do", "desktop_point"),
+        read_only_tools=("desktop_windows", "desktop_snapshot", "desktop_screen", "desktop_point"),
         builtin=True,
     ),
     # Search connectors: offered, but each switches on only once configured
@@ -129,7 +144,7 @@ def _parse(name: str, raw: dict[str, Any]) -> ServerConfig:
 # cookie (XAUTHORITY -- without it X refuses the connection), and D-Bus.
 _DISPLAY_VARS = ("DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS")
 
-SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "disabled": [], "vision_model": "", "skills": {}, "private_design_folders": []}
+SETTINGS_DEFAULTS: dict[str, Any] = {"browser_visible": False, "browser_keep_logins": True, "desktop_control": False, "desktop": {}, "disabled": [], "vision_model": "", "image_reader": "off", "ocr_model": "", "skills": {}, "private_design_folders": []}
 
 
 def load_settings() -> dict[str, Any]:
@@ -146,9 +161,13 @@ def save_settings(changes: dict[str, Any]) -> dict[str, Any]:
     changes = {k: v for k, v in changes.items() if k in SETTINGS_DEFAULTS}
     if isinstance(changes.get("skills"), dict):  # per-skill switches merge, so quick toggles all stick
         changes["skills"] = {**current["skills"], **changes["skills"]}
+    if isinstance(changes.get("desktop"), dict):
+        changes["desktop"] = desktop_options.merge(current["desktop"], changes["desktop"])
     settings = {**current, **changes}
     db.DB_DIR.mkdir(parents=True, exist_ok=True)
-    (db.DB_DIR / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    new = db.DB_DIR / "settings.json.tmp"  # the desktop connector reads it at any moment: never half-written
+    new.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    new.replace(db.DB_DIR / "settings.json")
     return settings
 
 
@@ -168,6 +187,39 @@ def browser_installed() -> bool:
     return importlib.util.find_spec("playwright") is not None
 
 
+def desktop_unavailable() -> str | None:
+    """Why desktop control can't run here, or None when it can."""
+    import importlib
+    import importlib.util
+
+    if sys.platform != "linux":
+        return "desktop control works on Linux only"
+    if Path("/.dockerenv").exists():
+        return "not possible in Docker: a container can't reach your desktop"
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not (runtime and Path(runtime, "bus").exists()):
+        return "no desktop session found; start pos from your desktop"
+    importlib.invalidate_caches()
+    if importlib.util.find_spec("jeepney") is None:
+        return "install it with `uv sync` (pip: `pip install pos-harness[desktop]`)"
+    return None
+
+
+def desktop_stop_file() -> Path:
+    return db.DB_DIR / "desktop" / "stop"
+
+
+def stop_desktop() -> None:
+    """Ends a desktop action that is running now (the chat's Stop button)."""
+    path = desktop_stop_file()
+    try:
+        if path.parent.is_dir():  # made when desktop control is on
+            path.touch()
+            os.utime(path)
+    except OSError as e:
+        logger.warning("Could not stop desktop control: %s", e)
+
+
 def _expand_builtin(b: ServerConfig) -> ServerConfig:
     missing = [v for v in b.needs if not os.environ.get(v, "").strip()]
     if missing:
@@ -183,6 +235,17 @@ def _expand_builtin(b: ServerConfig) -> ServerConfig:
             "POS_BLOCKED_ORIGINS": f"http://localhost:{port};http://127.0.0.1:{port};http://[::1]:{port};http://0.0.0.0:{port}",
         },
     )
+    if b.name == "desktop":
+        if reason := desktop_unavailable():
+            return replace(b, enabled=False, unavailable=reason)
+        if not load_settings()["desktop_control"]:
+            return replace(b, enabled=False)
+        desktop_stop_file().parent.mkdir(parents=True, exist_ok=True)
+        session = {k: os.environ[k] for k in _DISPLAY_VARS if os.environ.get(k)}
+        if os.environ.get("PYTHONPATH"):
+            session["PYTHONPATH"] = os.environ["PYTHONPATH"]
+        return replace(b, env={**b.env, **session, "XDG_SESSION_TYPE": os.environ.get("XDG_SESSION_TYPE", ""),
+                             "POS_DESKTOP_STOP": str(desktop_stop_file()), "POS_DESKTOP_OPTIONS": str(db.DB_DIR / "settings.json")})
     if b.name == "playwright":
         if not browser_installed():
             return replace(b, enabled=False, unavailable=BROWSER_INSTALL_HINT)
@@ -488,6 +551,7 @@ class _Server:
     config: ServerConfig
     status: str
     tools: list[BaseTool] = field(default_factory=list)
+    internal: dict[str, BaseTool] = field(default_factory=dict)  # tools pos calls itself; no model is offered them
 
 
 def _initial_status(c: ServerConfig) -> str:
@@ -589,6 +653,8 @@ class Registry:
             async with client.session(cfg.name) as session:
                 loaded = await load_mcp_tools(session, server_name=cfg.name)
                 if cfg.tools is not None:
+                    if cfg.builtin:
+                        server.internal = {t.name: t for t in loaded if t.name not in cfg.tools}
                     loaded = [t for t in loaded if t.name in cfg.tools]
                 server.tools = loaded
                 if not ready.done():
@@ -649,7 +715,7 @@ class Registry:
 
         def func(**kwargs: Any) -> Any:
             try:
-                return self._call(tool.coroutine(**kwargs))
+                return self._call(tool.coroutine(**kwargs), LONG_CALLS.get(name, CALL_TIMEOUT))
             except Exception as e:  # never abort the chat turn
                 return self._failed_call(server, name, e)
 
@@ -659,7 +725,7 @@ class Registry:
                 return self._failed_call(server, name, RuntimeError("MCP is not running"))
             fut = asyncio.run_coroutine_threadsafe(tool.coroutine(**kwargs), self._loop)
             try:
-                return await asyncio.wait_for(asyncio.wrap_future(fut), CALL_TIMEOUT)
+                return await asyncio.wait_for(asyncio.wrap_future(fut), LONG_CALLS.get(name, CALL_TIMEOUT))
             except Exception as e:
                 fut.cancel()
                 return self._failed_call(server, name, e)
@@ -675,16 +741,25 @@ class Registry:
             handle_tool_error=tool.handle_tool_error,
         )
 
-    def _call(self, coro: Any) -> Any:
+    def _call(self, coro: Any, timeout: float = CALL_TIMEOUT) -> Any:
         if self._loop is None:
             coro.close()
             raise RuntimeError("MCP is not running")
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
         try:
-            return fut.result(timeout=CALL_TIMEOUT)
+            return fut.result(timeout=timeout)
         except BaseException:
             fut.cancel()  # a timed-out call must not keep running on the session
             raise
+
+    def call_internal(self, server: str, tool: str, args: dict[str, Any]) -> str:
+        """Calls a tool of a connector pos ships that isn't offered to models. Returns its text."""
+        found = self._servers.get(server)
+        if found is None or found.status != "running" or tool not in found.internal:
+            raise RuntimeError(f"The {server} connector isn't running.")
+        result = self._call(found.internal[tool].coroutine(**args))
+        content = result[0] if isinstance(result, tuple) else result
+        return content if isinstance(content, str) else "".join(b.get("text") or "" for b in content if isinstance(b, dict))
 
     def _failed_call(self, server: str, tool: str, e: BaseException) -> tuple[str, None]:
         """The model's view of a failed call: an error message, never an exception.
@@ -696,7 +771,7 @@ class Registry:
             # The server answered, with an error (bad arguments, a failing tool): it is alive.
             return f"Error: {e}"[:2000], None
         if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
-            msg = f"Error: {tool} timed out after {CALL_TIMEOUT:g}s."
+            msg = f"Error: {tool} timed out after {LONG_CALLS.get(tool, CALL_TIMEOUT):g}s."
         else:
             msg = f"Error: {tool} failed ({_reason(e)}). The {server} connector is unavailable."
             with self._lock:
