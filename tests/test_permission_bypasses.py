@@ -695,7 +695,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def decide(root: Path, command: str, mode: str, allowed: tuple[str, ...] = ()) -> str:
-    command = command.replace("@ROOT@", str(root))
+    command = command.replace("@ROOT@", root.as_posix())  # as Git Bash takes it on Windows
     return agent.permission_decision("execute", {"command": command}, set(allowed), mode, str(root), set(), True)[0]
 
 

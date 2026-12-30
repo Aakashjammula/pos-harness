@@ -8,6 +8,7 @@ rules; deny wins; the permission mode decides unlisted hosts.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -254,7 +255,7 @@ def test_writable_folders_from_settings(home, project, tmp_path):
     })
     c = cfg(project)
     assert set(c.write) == {str(extra.resolve()), str(other.resolve())}
-    assert "/etc/hostname" in c.deny_read and str(Path.home() / ".npmrc") in c.deny_read
+    assert os.path.normpath("/etc/hostname") in c.deny_read and str(Path.home() / ".npmrc") in c.deny_read
     assert str(project / "locked") in c.deny_write
 
 

@@ -506,6 +506,18 @@ def _glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(out if "*" in last or "?" in last else out + "(?:/.*)?")
 
 
+def _rule_forms(path: str, action: str) -> list[str]:
+    """How an absolute path may be written in a rule. On Windows `C:\\x` is also
+    `/c/x`, and for a deny or ask rule `/x`, which names no drive."""
+    drive, rest = os.path.splitdrive(path)
+    forms = [path.replace(os.sep, "/")]
+    if drive:
+        rest = rest.replace(os.sep, "/")
+        forms += [f"/{drive[0].lower()}{rest}"] if drive.endswith(":") else []
+        forms += [rest] if action != "allow" else []
+    return forms
+
+
 def path_matches(pattern: str, rel: str, folder: str | None, action: str = "deny") -> bool:
     """Whether a Read/Edit rule's path covers `rel` (a path inside `folder`).
 
@@ -516,7 +528,7 @@ def path_matches(pattern: str, rel: str, folder: str | None, action: str = "deny
     Through a symlink, as Claude Code: an allow rule must cover both the path
     asked for and the file it leads to; a deny or ask rule covers either."""
     raw = rel.replace("\\", "/")
-    is_abs_host = raw.startswith("/") or raw == "~" or raw.startswith("~/")
+    is_abs_host = raw.startswith("/") or raw == "~" or raw.startswith("~/") or os.path.isabs(raw)
     norm_rel = _normalize_file_target(raw)
     host = os.path.normpath(os.path.expanduser(raw)) if is_abs_host else None
     # The path asked for, as an absolute path: in the folder, or (for an absolute path) on the host.
@@ -540,8 +552,9 @@ def path_matches(pattern: str, rel: str, folder: str | None, action: str = "deny
 
     if pattern.startswith("//") or pattern.startswith("~/") or pattern == "~":
         base = os.path.expanduser(pattern[1:] if pattern.startswith("//") else pattern)
-        regex = _glob_regex(base)
-        asked_forms, led_forms = asked, led
+        regex = _glob_regex(base.replace(os.sep, "/"))
+        asked_forms = [f for p in asked for f in _rule_forms(p, action)]
+        led_forms = [f for p in led for f in _rule_forms(p, action)]
     else:
         if pattern.startswith("./"):
             pattern = pattern[2:]

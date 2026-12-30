@@ -8,6 +8,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -122,7 +123,7 @@ def test_the_bubble_is_never_clicked(tmp_path):
     assert "own bubble" in h.do("chromium", "click 750 750")[1] and screen.did == []
     assert "own bubble" in h.do("chromium", "drag 10 10 750 750")[1] and not any(d[0] == "button" for d in screen.did)
     assert "Did 1 step." in h.do("chromium", "click 600 600")[1]
-    gone = subprocess.Popen(["true"])
+    gone = subprocess.Popen([sys.executable, "-c", ""])
     gone.wait()
     (tmp_path / "bubble-rect.json").write_text(json.dumps({**place, "pid": gone.pid}))
     assert "Did 1 step." in h.do("chromium", "click 750 750")[1]
@@ -263,7 +264,8 @@ def test_the_best_rules_of_a_game_are_kept(tmp_path):
     games.keep("chromium", "Runner - Score 0", "if 3 3 is red: press Up\n", 40)
     assert Games(tmp_path / "games.json").best("chromium", "Runner - Score 5")[1] == 40
     assert games.best("chromium", "Another game") is None
-    assert (tmp_path / "games.json").stat().st_mode & 0o077 == 0
+    if sys.platform != "win32":  # Windows has no such mode bits
+        assert (tmp_path / "games.json").stat().st_mode & 0o077 == 0
 
 
 def test_short_runs_and_typed_text_are_not_kept(tmp_path):

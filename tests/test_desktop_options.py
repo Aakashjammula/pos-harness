@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -271,6 +272,7 @@ def test_a_long_reply_is_read_to_the_end_of_a_sentence():
     assert len(short) <= speaker.MAX_SPOKEN and short.endswith("here.")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the bubble's speaker is Linux only")
 def test_the_speaker_plays_what_pos_sends(tmp_path):
     from websockets.sync.server import serve
 
@@ -302,6 +304,7 @@ def test_the_shortcut_stops_everything():
     assert ("POST", "/chat/stop-all", {}) in calls
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="D-Bus is Linux only")
 def test_no_shortcut_service_is_no_problem(monkeypatch):
     import jeepney.io.blocking
 
@@ -310,6 +313,7 @@ def test_no_shortcut_service_is_no_problem(monkeypatch):
 
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="D-Bus is Linux only")
 @pytest.mark.parametrize(("taken", "keys"), [(0, "Meta+Shift+Backspace"), (1, "Meta+Backspace"), (2, "")])
 def test_the_shortcut_is_one_nothing_else_has(monkeypatch, taken, keys):
     import atexit

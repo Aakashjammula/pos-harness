@@ -254,12 +254,12 @@ def test_headless_finish_check_nudges_a_question_once():
         assert len(calls) == 1
 
 
-def test_headless_runs_get_the_finish_check(monkeypatch):
+def test_headless_runs_get_the_finish_check(monkeypatch, tmp_path):
     from pos import headless
 
     seen = {}
     monkeypatch.setattr(headless.agent_mod, "build_agent", lambda *a, **k: seen.update(k) or (_ for _ in ()).throw(RuntimeError("stop")))
-    headless.run_headless("hi", folder="/tmp", model="lmstudio:x", output_format="json", connectors=False)
+    headless.run_headless("hi", folder=str(tmp_path), model="lmstudio:x", output_format="json", connectors=False)
     assert seen["headless"] is True and "non-interactive" in seen["extra_instructions"]
 
 

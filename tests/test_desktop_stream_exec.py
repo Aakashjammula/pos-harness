@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -304,6 +305,7 @@ def test_hands_do_settle_only_returns_fresh_screenshot_without_steps():
     assert screen.did == []
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="D-Bus is Linux only")
 def test_desktop_step_is_internal_and_respects_guide_only():
     assert "desktop_step" not in next(b for b in mcp.BUILTINS if b.name == "desktop").tools
 

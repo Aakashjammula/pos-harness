@@ -35,6 +35,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import psutil
+
 from pos.desktop import guard
 from pos.desktop.atspi import App, DesktopError
 from pos.desktop.engine import Desktop, clean, is_pos_title, label
@@ -575,7 +577,8 @@ class Hands:
             return None
         try:
             place = json.loads(self._token_file.parent.with_name("bubble-rect.json").read_text(encoding="utf-8"))
-            os.kill(int(place["pid"]), 0)  # one that was killed leaves the file behind
+            if not psutil.pid_exists(int(place["pid"])):  # one that was killed leaves the file behind
+                return None
             return {k: float(place[k]) for k in ("x", "y", "width", "height")}
         except (OSError, ValueError, KeyError, TypeError):
             return None

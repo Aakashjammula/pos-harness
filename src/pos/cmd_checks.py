@@ -484,6 +484,11 @@ def is_read_only(line: str, dirs: list[str | Path] | None = None, cwd: str | Pat
 _RM = re.compile(r"(?:^|[\s;&|(`{])(?:sudo\s+)?(?:[^\s;&|(`{]*/)?\\*(rm|rmdir)\s+([^;&|\n`)]*)")
 
 
+def _is_top(path: str) -> bool:
+    """Whether `path` is the top of a drive: `/`, and on Windows also `\\` and `C:\\`."""
+    return bool(path) and os.path.dirname(path) == path
+
+
 def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str | None = None) -> str:
     """The critical path an `rm`/`rmdir` in `line` would remove, or ""."""
     home_dir = os.path.normpath(home or os.path.expanduser("~"))
@@ -532,10 +537,10 @@ def critical_removal(line: str, dirs: list[str | Path] | None = None, home: str 
             target = os.path.normpath(glob_parent if glob_parent is not None else stripped) if stripped else ""
             if not target:
                 continue
-            if not os.path.isabs(target):
+            if not os.path.isabs(target) and not target.startswith(os.sep):  # Windows: \usr has no drive
                 if not folders:
                     continue
                 target = os.path.normpath(os.path.join(folders[0], target))  # rm -rf . / .. / ./*
-            if target == "/" or os.path.dirname(target) == "/" or target == home_dir or target in parents:
+            if _is_top(target) or _is_top(os.path.dirname(target)) or target == home_dir or target in parents:
                 return raw
     return ""

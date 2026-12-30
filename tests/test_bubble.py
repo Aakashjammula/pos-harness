@@ -478,6 +478,7 @@ def test_the_state_server_needs_its_key():
         server.close()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the bubble's window is Linux only")
 def test_the_next_view_is_tried_when_one_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     server = views.ViewServer(lambda after, wait: {"v": 1}, lambda body: None)

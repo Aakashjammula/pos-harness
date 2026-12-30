@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -236,7 +237,12 @@ def test_gemini_second_review_2026_12_28(tmp_path):
     from pos import agent, cmd_checks, perm_rules
 
     r = str(tmp_path)
-    os.symlink("/etc", tmp_path / "link")
+    outside = Path("/etc")
+    if sys.platform == "win32":  # no /etc there
+        outside = tmp_path.with_name(tmp_path.name + "-outside")
+        outside.mkdir()
+        (outside / "passwd").write_text("x\n")
+    os.symlink(outside, tmp_path / "link")
     (tmp_path / "sub").mkdir()
     os.symlink("/etc/passwd", tmp_path / "sub" / "passwd_link")
     (tmp_path / "a.txt").write_text("x\n")

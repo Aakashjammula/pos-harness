@@ -8,6 +8,7 @@ sends the rest to a classifier; `dontAsk` refuses what would ask;
 
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -308,7 +309,8 @@ def test_untrusted_repo_cannot_whitelist_root_via_additional_directories(tmp_pat
     assert agent.permission_decision("execute", {"command": "cp a /etc/b"}, set(), "acceptEdits", str(proj), set(), trusted=False)[0] == "ask"
     assert agent.permission_decision("execute", {"command": "cat /etc/passwd"}, set(), "auto", str(proj), set(), trusted=False)[0] == "classify"
     # Trusted: additionalDirectories is honored.
-    assert agent.permission_decision("execute", {"command": "cat /etc/passwd"}, set(), "default", str(proj), set(), trusted=True)[0] == "allow"
+    if sys.platform != "win32":  # there "/" is only the current drive
+        assert agent.permission_decision("execute", {"command": "cat /etc/passwd"}, set(), "default", str(proj), set(), trusted=True)[0] == "allow"
 
 
 @pytest.mark.parametrize("cmd", [
