@@ -137,11 +137,14 @@ def _merge_sandbox(into: dict[str, Any], new: dict[str, Any]) -> None:
 _CACHE: dict[tuple, Settings] = {}
 
 
-def _stamp(path: Path) -> tuple[str, float]:
+def _stamp(path: Path) -> tuple[str, int, int, int]:
+    """Changes when the file does. The time alone isn't enough: two saves
+    within one tick of Windows' clock carry the same one."""
     try:
-        return str(path), path.stat().st_mtime
+        st = path.stat()
     except OSError:
-        return str(path), -1.0
+        return str(path), -1, -1, -1
+    return str(path), st.st_mtime_ns, st.st_size, st.st_ino
 
 
 def load(folder: str | Path | None = None, *, trusted: bool = False,

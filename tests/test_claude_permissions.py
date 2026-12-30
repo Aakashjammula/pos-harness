@@ -455,3 +455,14 @@ def test_six_security_fixes_2026_12_29(claude_home, tmp_path):
     for s in ("rg --hostname-bin sh x .", "rg --hostname-bin=./evil x .", "rg --hostname=sh x ."):
         assert not cmd_checks.is_read_only(s, [r], r), s
         assert pd(s, "default")[0] == "ask", s
+
+
+def test_two_saves_at_the_same_clock_tick_are_both_seen(claude_home):
+    """Windows' file times are coarse: a second save can carry the first one's time."""
+    import os
+
+    path = claude_home / "settings.json"
+    for rules in (["Bash(ls *)"], ["Bash(ls *)", "Bash(git push *)"]):
+        _write(path, {"permissions": {"deny": rules}})
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        assert settings_files.load().deny == rules
