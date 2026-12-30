@@ -183,9 +183,9 @@ def test_title_usage_lands_on_its_own_reply_not_the_newest_turn(tmp_path: Path, 
     monkeypatch.setattr(config, "TITLE_MODEL", "openai:gpt-title")
     app_mod.app.state.checkpointer = InMemorySaver()
 
-    def generate(*_: Any) -> tuple[str, dict]:
+    def generate(*_: Any) -> tuple[str, dict, str]:
         _add("t", "assistant", "2026-12-10 10:00:00", None, text="newer", usage_json=json.dumps(_usage()))
-        return "Title", {"input_tokens": 50, "output_tokens": 5, "model_name": "gpt-title"}
+        return "Title", {"input_tokens": 50, "output_tokens": 5, "model_name": "gpt-title"}, "openai:gpt-title"
 
     monkeypatch.setattr(titles, "generate", generate)
     folder = tmp_path / "p"

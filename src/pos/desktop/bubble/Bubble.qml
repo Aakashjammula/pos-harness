@@ -89,7 +89,7 @@ Item {
         if (JSON.stringify(next.turns || []) !== JSON.stringify(turns)) turns = next.turns || [];
         if (JSON.stringify(next.sessions || []) !== JSON.stringify(sessions)) sessions = next.sessions || [];
         if (next.line !== waitedFor) { waitedFor = next.line; waited = 0; }
-        if (first) { linked = true; seenOpen = next.open; placed(next.right, next.bottom); }
+        if (first) { linked = true; seenOpen = 0; placed(next.right, next.bottom); }
         if (next.open !== seenOpen) { seenOpen = next.open; open = true; }
         if (next.approval && next.approval.id !== seenApproval) {
             seenApproval = next.approval.id;

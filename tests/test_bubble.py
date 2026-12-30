@@ -42,6 +42,7 @@ class MockPos:
         self.sessions_list: list[dict] = []
         self.seen: list[tuple[str, dict, dict]] = []
         self.stopped = threading.Event()
+        self.followed: list[str] = []
         mock = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -56,6 +57,10 @@ class MockPos:
                 self.wfile.write(raw)
 
             def do_GET(self):
+                if self.path.startswith("/chat/follow"):
+                    mock.followed.append(self.path.partition("=")[2])
+                    self._reply(mock.replies.pop(0), None)
+                    return
                 if self.path == "/sessions":
                     self._json(mock.sessions_list)
                     return
@@ -69,7 +74,9 @@ class MockPos:
                     mock.stopped.set()
                     self._json({"stopped": True})
                     return
-                reply = mock.replies.pop(0)
+                self._reply(mock.replies.pop(0), body)
+
+            def _reply(self, reply, body):
                 if isinstance(reply, int):
                     self._json({"detail": "Missing or wrong API token. Reload pos."}, reply)
                     return
@@ -385,7 +392,8 @@ def test_multi_turn_history_is_preserved_and_cleared_on_new_chat(talk, pos_mock)
 
 
 def test_list_sessions_and_switch_session(talk, pos_mock, tmp_path):
-    pos_mock.sessions_list = [{"id": f"s{i}", "title": f"Chat {i}"} for i in range(20)]
+    pos_mock.sessions_list = [{"id": "c", "title": "Not a desktop chat", "desktop": False}]
+    pos_mock.sessions_list += [{"id": f"s{i}", "title": f"Chat {i}", "desktop": True} for i in range(20)]
     pos_mock.sessions["s2"] = {
         "title": "Chat 2",
         "turns": [
@@ -413,6 +421,36 @@ def test_list_sessions_and_switch_session(talk, pos_mock, tmp_path):
         ("assistant", "next a"),
     ]
     assert json.loads((tmp_path / "bubble.json").read_text())["thread_id"] == "s2"
+
+
+def test_a_task_given_on_the_page_is_shown_as_it_is_done(talk, pos_mock):
+    going = threading.Event()
+
+    def reply(send, _body):
+        send("session", {"id": "t9"})
+        send("activity", {"id": "c1", "tool": "mcp__desktop__desktop_open", "args": {"app": "Shop"}})
+        going.wait(5)
+        send("done", {"text": "Opened.", "finish_reason": "stop"})
+
+    # Its old request was just answered on the page: not shown again.
+    pos_mock.sessions["t9"] = {"turns": [{"role": "user", "text": "open the shop"}], "pending_approval": {**PAY, "items": [PAY]}}
+    pos_mock.replies = [reply]
+    talk.follow("t9")
+    state = _until(lambda: (s := talk.state())["steps"] and s)
+    assert state["busy"] and state["asked"] == "open the shop" and not state["approval"]
+    talk.follow("t9")  # told again: nothing starts over
+    going.set()
+    state = _idle(talk)
+    assert [(t["role"], t["text"]) for t in state["turns"]] == [("user", "open the shop"), ("assistant", "Opened.")]
+    assert pos_mock.followed == ["t9"] and not pos_mock.bodies()
+
+
+def test_a_task_that_was_over_at_once_is_read_from_the_chat(talk, pos_mock):
+    pos_mock.sessions["t9"] = {"turns": [{"role": "user", "text": "q"}, {"role": "assistant", "text": "a"}]}
+    pos_mock.replies = [409]
+    talk.follow("t9")
+    state = _until(lambda: (s := talk.state())["reply"] and not s["busy"] and s)
+    assert state["reply"] == "a" and not state["error"]
 
 
 # -- the window ---------------------------------------------------------------------
@@ -523,7 +561,7 @@ def test_window_actions(talk, pos_mock, tmp_path, monkeypatch):
     assert talk.state()["live_voice"] is True and started == [True]
     act({"do": "live", "on": False})
     assert talk.state()["live_voice"] is False and len(stopped) == 1
-    pos_mock.sessions_list = [{"id": "s9", "title": "Nine"}]
+    pos_mock.sessions_list = [{"id": "s9", "title": "Nine", "desktop": True}]
     pos_mock.sessions["s9"] = {"title": "Nine", "turns": [{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hey"}]}
     act({"do": "sessions"})
     _until(lambda: talk.state()["sessions"] == [{"id": "s9", "title": "Nine"}])
@@ -673,21 +711,23 @@ def test_the_route_needs_the_token(stub):
 
 def test_start_twice_then_stop(client, stub, monkeypatch):
     monkeypatch.setitem(http_headers._state, "claimed", False)
-    assert client.get("/bubble").json() == {"running": False, "unavailable": None}
+    assert client.get("/bubble").json() == {"running": False, "closed": False, "unavailable": None}
     r = client.post("/bubble/start", json={"model": "m1", "permission_mode": "full"})
     assert r.json() == {"running": True, "desktop_control": False}
     assert http_headers._state["claimed"]  # a page load no longer gets the token for free
     pid = process.bubble._process.pid
-    client.post("/bubble/start", json={"model": "m2", "permission_mode": "manual"})
+    client.post("/bubble/start", json={"model": "m2", "permission_mode": "manual", "thread_id": "t1", "working": True})
     assert process.bubble._process.pid == pid
     assert client.get("/bubble").json()["running"]
     assert client.post("/bubble/stop").json() == {"stopped": True}
+    assert client.get("/bubble").json()["closed"]  # by the user: the page leaves it so
     first, again, end = stub.read_text().splitlines()
     first, again = json.loads(first), json.loads(again)
     assert first["token"] == http_headers.api_token()
     assert first["permission_mode"] == "auto"  # Full never carries over
     assert "Desktop control is off" in first["notice"]
     assert (again["model"], again["permission_mode"]) == ("m2", "default") and "token" not in again
+    assert (again["thread_id"], again["working"]) == ("t1", True)
     assert end == "closed"
     assert client.post("/bubble/stop").json() == {"stopped": False}
 

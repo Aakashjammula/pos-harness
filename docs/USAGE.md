@@ -348,10 +348,13 @@ With pip, install the extra: `pip install pos-harness[desktop]`.
 #### Desktop mode and the bubble
 
 **Desktop** is the third button beside Chat and Code. It works like Chat (no folder) and is set up for using your apps. If
-desktop control is off, it offers to switch it on.
+desktop control is off, it offers to switch it on. Its chats have a list of their own, apart from Chat's; from before that
+was so, a chat is listed under Desktop if it used your apps.
 
-**Open bubble** there, or `uv run pos bubble` in a terminal, opens a small window that floats over your other apps. pos
-must be running. Close it with its ×, or `uv run pos bubble --stop`; it also closes when pos stops.
+The bubble is a small window that floats over your other apps. In Desktop mode it opens by itself: small when you switch to
+another tab or window, and opened up when you give pos a task, which it then shows step by step. What you go on to do in
+the bubble shows on the page too. Close it with its ×, or `uv run pos bubble --stop`, and it stays closed until your next
+task; it also closes when pos stops. `uv run pos bubble` in a terminal opens it at any time, while pos is running.
 
 - **Use it** — click the pill to open it, type, and press Enter. It lists each step pos takes, what the
   model is thinking, and how long it has been waiting, with a **Stop** button. Esc
@@ -374,7 +377,7 @@ must be running. Close it with its ×, or `uv run pos bubble --stop`; it also cl
   `parec` (PulseAudio tools) or `arecord` (ALSA tools).
 - **Reading replies out loud** — switch it on in Settings → Plugins → **desktop**. It uses the voice from Settings → Voice,
   reads the start of long replies, and stops when you send something, speak or press Stop.
-- **Model and permission mode** — the ones picked on the page when you open it from there. From a terminal: the last chat's
+- **Model and permission mode** — the ones picked on the page when it opens from there. From a terminal: the last chat's
   model, and Auto. Bypass never carries over: it becomes Auto.
 - **A keyboard shortcut** — add one in your desktop's own shortcut settings for `uv run pos bubble`. pos doesn't set one.
 
@@ -650,7 +653,7 @@ All settings live in `.env`; [`.env.example`](../.env.example) documents each.
 | `POS_ROOT_DIR` | Folder the agent uses when none is opened |
 | `POS_DATA_DIR` | Where pos keeps chats, settings and snapshots |
 | `POS_USER_SKILLS_DIR` | Your personal skills folder (default `~/.config/pos/skills`) |
-| `POS_TITLE_MODEL` | A cheaper model for chat titles |
+| `POS_TITLE_MODEL` | The model that names new chats. Not set: a small one of the chat's provider, else the chat's own |
 | `POS_SPEECH_IDLE_SECONDS` | Seconds an unused speech model stays in memory (default 600; `0` keeps it loaded) |
 | `POS_SANDBOX` | Sandbox level: `strict`, `local`, `packages`, `network`, `off` |
 | `POS_SANDBOX_PORTS`, `POS_SANDBOX_DOMAINS` | This machine's ports and extra hosts for `local`/`packages` |

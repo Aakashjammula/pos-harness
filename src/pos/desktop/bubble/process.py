@@ -50,6 +50,13 @@ class Bubble:
         self._command = command
         self._lock = threading.Lock()
         self._process: subprocess.Popen | None = None
+        self._stopped = False
+
+    @property
+    def closed(self) -> bool:
+        """Closed by the user (its ×, or `pos bubble --stop`): it stays so
+        until there is something new to show."""
+        return self._stopped or (self._process is not None and not self.running)
 
     @property
     def running(self) -> bool:
@@ -62,9 +69,10 @@ class Bubble:
     def start(self, config: dict) -> None:
         """Opens the bubble, or opens it up again if it is already there."""
         with self._lock:
+            self._stopped = False
             if self.running:
                 try:
-                    self._tell({k: v for k, v in config.items() if k in ("model", "permission_mode", "notice")})
+                    self._tell({k: v for k, v in config.items() if k in ("model", "permission_mode", "notice", "thread_id", "working")})
                     return
                 except OSError:  # it was just closing
                     self._end()
@@ -93,6 +101,7 @@ class Bubble:
     def stop(self) -> bool:
         with self._lock:
             was = self.running
+            self._stopped = self._stopped or self._process is not None
             self._end()
             return was
 

@@ -102,8 +102,11 @@ def _follow(talk: Talk, quit_: threading.Event) -> None:
             continue
         talk.model = body.get("model") or talk.model
         talk.permission_mode = body.get("permission_mode") or talk.permission_mode
-        if isinstance(tid := body.get("thread_id"), str) and tid and tid != talk._thread:
-            threading.Thread(target=talk.switch_session, args=(tid,), daemon=True).start()
+        if isinstance(tid := body.get("thread_id"), str) and tid:
+            if body.get("working"):
+                threading.Thread(target=talk.follow, args=(tid,), daemon=True).start()
+            elif tid != talk._thread:
+                threading.Thread(target=talk.switch_session, args=(tid,), daemon=True).start()
         talk.update(
             open=talk.state()["open"] + 1,
             notice=body.get("notice") or "",
@@ -133,6 +136,8 @@ def main() -> int:
     if isinstance(tid := config.get("thread_id"), str) and tid:
         talk._thread = tid
         talk._save(thread_id=tid)
+        if config.get("working"):
+            talk.update(open=1)
     mic = Mic(talk.pos.url, talk.pos.headers, talk.update, talk.send, on_stop=talk.stop)
     talk.update(mic=mic.available)
     rect = Path(config["store"]).with_name("bubble-rect.json")
@@ -146,7 +151,10 @@ def main() -> int:
         print("ready", flush=True)
         if shortcut.open():
             talk.stop_keys = shortcut.keys
-        threading.Thread(target=talk.restore, daemon=True).start()
+        if tid and config.get("working"):
+            threading.Thread(target=talk.follow, args=(tid,), daemon=True).start()
+        else:
+            threading.Thread(target=talk.restore, daemon=True).start()
         threading.Thread(target=_follow, args=(talk, quit_), daemon=True).start()
         while not quit_.wait(0.5) and window.process and window.process.poll() is None:
             pass

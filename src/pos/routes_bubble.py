@@ -1,6 +1,6 @@
 """REST routes for the bubble: the small window that floats over other apps.
 
-  GET  /bubble        Whether it is open, and why it can't be if it can't.
+  GET  /bubble        Whether it is open, whether the user closed it, and why it can't open if it can't.
   POST /bubble/start  Opens it (or opens it up again).
   POST /bubble/quick  Does a command that needs no model ("scroll down"), or says it isn't one.
   POST /bubble/stop   Closes it. It also closes when pos stops.
@@ -25,6 +25,7 @@ _OFF = "Desktop control is off, so pos can only chat here. Switch it on in pos: 
 class StartBody(BaseModel):
     model: str | None = None  # the page's current pick; None: the last chat's
     thread_id: str | None = None  # the page's open chat, so the bubble picks up the same session
+    working: bool = False  # pos is answering there now: show it as it happens
     permission_mode: Literal["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions",
                              "manual", "full"] = "auto"
 
@@ -46,7 +47,7 @@ def _own_url(request: Request) -> str:
 
 @router.get("")
 def get_bubble() -> dict:
-    return {"running": process.bubble.running, "unavailable": process.unavailable()}
+    return {"running": process.bubble.running, "closed": process.bubble.closed, "unavailable": process.unavailable()}
 
 
 @router.post("/start")
@@ -63,6 +64,7 @@ def start_bubble(body: StartBody, request: Request) -> dict:
             "store": str(db.DB_DIR / "bubble.json"),
             "model": body.model or _last_model(),
             "thread_id": body.thread_id,
+            "working": body.working,
             # Keep the user's chosen mode; bypass never carries over from the page.
             "permission_mode": (
                 "auto" if (norm_mode := modes.normalize(body.permission_mode)) == "bypassPermissions" else norm_mode

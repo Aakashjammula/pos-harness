@@ -12,6 +12,8 @@
                        `done {text, model, finish_reason,
                        reasoning_effort, usage, tool_calls}`,
                        `error {message}`.
+  GET  /chat/follow    A running reply again, for a second window (the bubble).
+  GET  /chat/state     Whether a chat is answering, and its newest turn.
   POST /chat/stop-all  Stop every reply that is running (`pos stop`).
   POST /chat/stop      Stop a reply mid-way. The stream then ends with its
                        usual `done`, `finish_reason` "stopped".
@@ -229,6 +231,35 @@ class StopBody(BaseModel):
     thread_id: str
 
 
+class _Feed:
+    """What a running reply has said so far, for a second window (the
+    bubble) to read from the start and then along with the first."""
+
+    def __init__(self) -> None:
+        self.said: list[str] = []
+        self.ended = False
+        self._more = asyncio.Event()
+
+    def add(self, chunk: str | None) -> None:
+        """On the event loop only; None ends it."""
+        if chunk is None:
+            self.ended = True
+        else:
+            self.said.append(chunk)
+        self._more.set()
+        self._more = asyncio.Event()
+
+    async def read(self) -> AsyncIterator[str]:
+        at = 0
+        while True:
+            while at < len(self.said):
+                at += 1
+                yield self.said[at - 1]
+            if self.ended:
+                return
+            await self._more.wait()
+
+
 @dataclasses.dataclass
 class _Run:
     """A reply still being generated.
@@ -244,6 +275,15 @@ class _Run:
     # Saves the turn once the worker ends -- a task of its own, so it
     # finishes even when the browser that asked for the reply has left.
     finished: asyncio.Task | None = None
+    feed: _Feed = dataclasses.field(default_factory=_Feed)
+    # Windows showing it: the one that asked, and those following along.
+    # The last one to leave stops it.
+    watchers: int = 1
+
+    def left(self) -> None:
+        self.watchers -= 1
+        if self.watchers <= 0 and not self.worker.done():
+            self.stop.set()
 
 
 class _Stopped(Exception):
@@ -535,13 +575,47 @@ def _delta_of(event: dict) -> tuple[str | None, str]:
     return None, ""
 
 
+async def _name_chat(thread_id: str, shown: str, text: str, spec: str,
+                     after: asyncio.Task | None = None) -> tuple[str | None, dict | None, str]:
+    """Has a model name the chat (titles.generate), once `after` -- its first
+    reply -- is over. A name the user gave it meanwhile stays. Never raises."""
+    if after is not None:
+        await asyncio.wait([after])
+    title, usage, used = await asyncio.to_thread(titles.generate, text, spec)
+    try:
+        if title and not await asyncio.to_thread(_replace_title, thread_id, shown, title):
+            title = None
+    except sqlite3.Error:
+        logger.exception("Could not save the name of %s", thread_id)
+        title = None
+    return title, usage, used
+
+
+def _replace_title(thread_id: str, old: str | None, new: str) -> bool:
+    """Puts `new` in place of `old`, unless the chat isn't called that any more."""
+    with db.connect() as conn:
+        return conn.execute("UPDATE sessions SET title = ? WHERE id = ? AND title IS ?", (new, thread_id, old)).rowcount > 0
+
+
+async def _count_naming(thread_id: str, naming: asyncio.Task) -> None:
+    _title, usage, spec = await naming
+    if usage:
+        await asyncio.to_thread(_record_naming, thread_id, usage, spec)
+
+
+def _record_naming(thread_id: str, usage: dict, spec: str) -> None:
+    call = meter_mod.priced(meter_mod.TITLE, spec, usage, usage.get("model_name"))
+    db.record_chat_usage(thread_id, meter_mod.TITLE, usage.get("model_name") or config.split_model(spec)[1],
+                         meter_mod.summarize([call]))
+
+
 def _add_title_usage(usage: dict, title_usage: dict, spec: str) -> dict:
     """Folds the title call's tokens into a turn's usage.
 
     Args:
         usage: The turn's usage, as built by trace.build_trace.
         title_usage: `usage_metadata` from the title call.
-        spec: The title model (POS_TITLE_MODEL), whose rates price the
+        spec: The model that named the chat, whose rates price the
             extra tokens -- not the chat's model's.
 
     Returns:
@@ -657,6 +731,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await asyncio.to_thread(bg_procs.manager.stop_all)
             await asyncio.to_thread(mcp.registry.stop)
             await asyncio.to_thread(plan_bridge.shutdown)
+            app.state.checkpointer = None  # closed from here on
     await asyncio.to_thread(_sqlite_shutdown_maintenance)
 
 
@@ -872,6 +947,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
     locked = True
     conn = None
     stream_exec: StreamExecutor | None = None
+    feed = _Feed()
+    naming: asyncio.Task | None = None  # a model finding the chat's name
     try:
         conn = db.connect()
         # One run per thread at a time. A reply still finishing (its
@@ -885,12 +962,12 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         new_session = stored is None and body.resume is None
         provisional = ""
         if new_session:
-            # Named from the first message right away -- no model call
-            # (see titles.from_message). POS_TITLE_MODEL may refine it later.
+            # Its first message, until a model has named it (below).
             provisional = titles.from_message(text)
             conn.execute(
-                "INSERT INTO sessions (id, folder, title, sandbox_level) VALUES (?, ?, ?, ?)",
-                (thread_id, None if is_chat_mode else body.folder, provisional, body.sandbox_level),
+                "INSERT INTO sessions (id, folder, title, sandbox_level, desktop) VALUES (?, ?, ?, ?, ?)",
+                (thread_id, None if is_chat_mode else body.folder, provisional, body.sandbox_level,
+                 int(is_chat_mode and body.desktop_mode)),
             )
             stats.refresh(conn, thread_id)
             conn.commit()
@@ -915,6 +992,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             if stored["folder"] and not _same_folder(stored["folder"], body.folder):
                 yield _sse("error", {"message": f"This chat belongs to another folder ({stored['folder']}). Start a new chat to work in {body.folder}."})
                 return
+            if is_chat_mode and body.desktop_mode:  # one from before chats were marked
+                conn.execute("UPDATE sessions SET desktop = 1 WHERE id = ?", (thread_id,))
             if body.sandbox_level:
                 conn.execute("UPDATE sessions SET sandbox_level = ? WHERE id = ?", (body.sandbox_level, thread_id))
                 conn.commit()
@@ -1013,6 +1092,24 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             conn.commit()
         if user_turn_id is not None:
             yield _sse("turn", _turn_event(conn, thread_id, user_turn_id))
+
+        name_spec = body.model or config.MODEL_NAME
+
+        def name_it(after: asyncio.Task | None = None) -> None:
+            nonlocal naming
+            naming = asyncio.create_task(_name_chat(thread_id, provisional, text, name_spec, after))
+            _BACKGROUND.add(naming)
+            naming.add_done_callback(_BACKGROUND.discard)
+
+            def tell(task: asyncio.Task) -> None:
+                if not feed.ended and task.result()[0]:
+                    feed.add(_sse("title", {"title": task.result()[0], "usage": None}))
+
+            naming.add_done_callback(tell)
+
+        name_after = new_session and bool(text) and titles.is_local(config.TITLE_MODEL or name_spec)
+        if new_session and text and not name_after:
+            name_it()
 
         # Checked again here: waiting on a previous run can take seconds,
         # and a folder deleted meanwhile would be half-recreated by the
@@ -1269,10 +1366,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             yield _sse("error", {"message": errors.explain(e, model_spec)})
             return
 
-        # The worker thread runs the stream and hands each event over a
-        # queue, so the event loop stays free -- for /chat/stop above all.
+        # The worker thread runs the stream and hands each event to a
+        # feed, so the event loop stays free -- for /chat/stop above all.
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue = asyncio.Queue()
         out = {"text": "", "round": ""}
         # Results already in the thread belong to earlier turns; without
         # this every turn re-announced the last one's tool results.
@@ -1282,7 +1378,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         def produce() -> None:
             try:
                 for chunk in _stream_turn(stream, stop, seen_results, out, stream_exec=stream_exec):
-                    loop.call_soon_threadsafe(queue.put_nowait, chunk)
+                    loop.call_soon_threadsafe(feed.add, chunk)
             except Exception as e:  # noqa: BLE001 -- reported as an error event
                 if _caused_by_stop(e):
                     out["stopped"] = "yes"
@@ -1295,7 +1391,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                     stream.abort()
                 if stream_exec is not None:
                     stream_exec.close()
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                loop.call_soon_threadsafe(feed.add, None)
 
         async def finish() -> dict:
             """Waits for the run, then saves the turn. Independent of the
@@ -1424,7 +1520,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         # The reply's turn id, once saved: the title's usage goes on exactly
         # that turn, whatever was written to the chat since.
         reply_turn: dict[str, int] = {}
-        run = _Run(stop=stop, worker=loop.run_in_executor(None, produce))
+        run = _Run(stop=stop, worker=loop.run_in_executor(None, produce), feed=feed)
         run.finished = loop.create_task(finish())
         _BACKGROUND.add(run.finished)
         _RUNS[thread_id] = run
@@ -1435,56 +1531,56 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 _RUNS.pop(thread_id, None)
 
         run.finished.add_done_callback(forget)
+        if name_after:
+            # The one model there is: naming the chat beside its reply would
+            # slow the reply down.
+            name_it(run.finished)
         # The run is registered; the next request for this chat may now
         # take the lock and will wait for this run through _RUNS.
         lock.release()
         locked = False
 
         try:
-            while (chunk := await queue.get()) is not None:
+            async for chunk in feed.read():
                 yield chunk
         finally:
             # The browser went away mid-reply (closed tab, new chat):
-            # nobody is listening, so stop generating. `finish` still
-            # saves what was produced.
-            if not run.worker.done():
-                stop.set()
+            # unless the bubble shows it too, nobody is listening, so stop
+            # generating. `finish` still saves what was produced.
+            run.left()
         result = await asyncio.shield(run.finished)
         if "error" in result:
             yield _sse("error", {"message": result["error"]})
             return
         payload = result
-        full_text = payload["text"]
-
         yield _sse("done", payload)
 
-        if new_session and not config.TITLE_MODEL:
-            # Already named from the first message; tell the sidebar.
-            yield _sse("title", {"title": provisional, "usage": None})
-        elif new_session:
-            # Off the event loop: it is a whole model call.
-            title, title_usage = await asyncio.to_thread(titles.generate, text, full_text)
-            if title:
-                conn.execute("UPDATE sessions SET title = ? WHERE id = ?", (title, thread_id))
-                conn.commit()
-            # Titling is a real billed request. It runs after `done`, so
-            # its tokens are folded into the turn that triggered it and
-            # sent along for the UI to add -- otherwise the app's totals
-            # sit one call below the provider's on every new chat. By that
-            # turn's id: the chat's lock is released by now, and the newest
-            # turn may already be the next message's.
+        if naming is not None:
+            title, title_usage, title_spec = await asyncio.shield(naming)
+            # Naming is a real billed request. Its tokens are folded into
+            # the first reply and sent along for the UI to add -- otherwise
+            # the app's totals sit one call below the provider's on every
+            # new chat. By that turn's id: the chat's lock is released by
+            # now, and the newest turn may already be the next message's.
             merged = None
             if title_usage and reply_turn.get("id") is not None:
-                merged = _add_title_usage(payload["usage"], title_usage, config.TITLE_MODEL)
+                merged = _add_title_usage(payload["usage"], title_usage, title_spec)
+                naming = None  # counted
                 conn.execute(
                     "UPDATE turns SET usage_json = ? WHERE id = ? AND thread_id = ?",
                     (json.dumps(merged), reply_turn["id"], thread_id),
                 )
                 stats.refresh(conn, thread_id)
                 conn.commit()
-            if title or merged:
-                yield _sse("title", {"title": title, "usage": merged})
+            yield _sse("title", {"title": title, "usage": merged})
+        elif new_session:
+            yield _sse("title", {"title": provisional, "usage": None})  # so the sidebar looks again
     finally:
+        if naming is not None:
+            # No reply to count it with, or nobody waited for it.
+            counting = asyncio.create_task(_count_naming(thread_id, naming))
+            _BACKGROUND.add(counting)
+            counting.add_done_callback(_BACKGROUND.discard)
         if stream_exec is not None:
             stream_exec.close()
         if conn is not None:
@@ -1526,6 +1622,55 @@ async def chat_stop(body: StopBody):
     return {"stopped": True}
 
 
+async def _current_run(thread_id: str) -> _Run | None:
+    """The chat's running reply, waiting for one that is just starting."""
+    # Held from the moment a message arrives until its run is in _RUNS.
+    while (lock := _LOCKS.get(thread_id)) is not None and lock.locked():
+        await asyncio.sleep(0.05)
+    run = _RUNS.get(thread_id)
+    return None if run is None or run.feed.ended else run
+
+
+@app.get("/chat/follow")
+async def chat_follow(thread_id: str):
+    """A reply another window asked for: all it has said, then the rest as it
+    comes, in the events of /chat/stream. 409 when the chat has none running."""
+    run = await _current_run(thread_id)
+    if run is None:
+        raise HTTPException(status_code=409, detail="Nothing is running in this chat.")
+
+    async def events() -> AsyncIterator[str]:
+        run.watchers += 1
+        try:
+            yield _sse("session", {"id": thread_id})
+            async for chunk in run.feed.read():
+                yield chunk
+        finally:
+            run.left()
+        result = await asyncio.shield(run.finished)
+        yield _sse("error", {"message": result["error"]}) if "error" in result else _sse("done", result)
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.get("/chat/state")
+async def chat_state(thread_id: str):
+    """Whether a chat is answering, and its newest turn: how the page notices
+    what was done in the bubble."""
+    lock = _LOCKS.get(thread_id)
+    row = await asyncio.to_thread(_head_turn, thread_id)
+    return {"running": thread_id in _RUNS or bool(lock and lock.locked()), "head": row}
+
+
+def _head_turn(thread_id: str) -> int | None:
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT head_turn_id FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+    finally:
+        conn.close()
+    return row["head_turn_id"] if row else None
+
+
 @app.post("/chat/stop-all")
 async def chat_stop_all():
     """Stops every reply that is running: one command to put on a key (`pos stop`)."""
@@ -1543,17 +1688,17 @@ def list_sessions(folder: str | None = None):
     try:
         if folder is not None:
             rows = conn.execute(
-                "SELECT id, folder, title, created_at, schedule_id, unread FROM sessions WHERE folder = ? ORDER BY created_at DESC",
+                "SELECT id, folder, title, created_at, schedule_id, unread, desktop FROM sessions WHERE folder = ? ORDER BY created_at DESC",
                 (folder,),
             ).fetchall()
         else:
             rows = conn.execute(
-                "SELECT id, folder, title, created_at, schedule_id, unread FROM sessions ORDER BY created_at DESC"
+                "SELECT id, folder, title, created_at, schedule_id, unread, desktop FROM sessions ORDER BY created_at DESC"
             ).fetchall()
         # Whether each chat can still run: a folder deleted or moved since
         # leaves the chat readable but read-only until it's recreated.
         return [
-            {**dict(r), "unread": bool(r["unread"]), "folder_exists": folders.folder_exists(r["folder"])}
+            {**dict(r), "unread": bool(r["unread"]), "desktop": bool(r["desktop"]), "folder_exists": folders.folder_exists(r["folder"])}
             for r in rows
         ]
     finally:
@@ -1654,7 +1799,7 @@ def get_session(session_id: str):
     """One session's stored turns, oldest first."""
     conn = db.connect()
     try:
-        session = conn.execute("SELECT id, sandbox_level FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        session = conn.execute("SELECT id, sandbox_level, desktop FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         turns = []
@@ -1688,7 +1833,7 @@ def get_session(session_id: str):
             turn["attachments"] = json.loads(attachments_json) if attachments_json else []
             turns.append(turn)
         return {"turns": turns, "pending_approval": _pending_approval(session_id), "pending_plan": _pending_plan(session_id),
-                "sandbox_level": session["sandbox_level"]}
+                "sandbox_level": session["sandbox_level"], "desktop": bool(session["desktop"]), "running": session_id in _RUNS}
     finally:
         conn.close()
 
@@ -1950,6 +2095,42 @@ def rename_session(session_id: str, body: RenameBody):
         conn.close()
     if cur.rowcount == 0:
         raise HTTPException(status_code=404, detail="session not found")
+    return {"id": session_id, "title": title}
+
+
+class NameBody(BaseModel):
+    model: str | None = None  # the page's pick; None: the chat's last one
+
+
+@app.post("/sessions/{session_id}/name")
+async def name_session(session_id: str, body: NameBody):
+    """Has a model name a chat again, from what was said in it so far."""
+    def read() -> tuple[str | None, list[Any]] | None:
+        conn = db.connect()
+        try:
+            row = conn.execute("SELECT title FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            return (row["title"], [dict(t) for t in branches.path(conn, session_id)]) if row else None
+        finally:
+            conn.close()
+
+    found = await asyncio.to_thread(read)
+    if found is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    shown, turns = found
+    first = next((i for i, t in enumerate(turns) if t["role"] == "user" and t["text"].strip()), None)
+    if first is None:
+        raise HTTPException(status_code=409, detail="There is nothing in this chat to name it by.")
+    spec = body.model or next((t["model"] for t in reversed(turns) if t["model"]), None) or config.MODEL_NAME
+    if problem := config.model_error(config.TITLE_MODEL or spec):
+        raise HTTPException(status_code=409, detail=problem)
+    text = titles.conversation(turns[first]["text"], [(t["role"], t["text"]) for t in turns[first + 1:]])
+    title, usage, used = await asyncio.to_thread(titles.generate, text, spec)
+    if usage:
+        await asyncio.to_thread(_record_naming, session_id, usage, used)
+    if not title:
+        raise HTTPException(status_code=502, detail="The model didn't come up with a name. Try again, or type one.")
+    if not await asyncio.to_thread(_replace_title, session_id, shown, title):
+        raise HTTPException(status_code=409, detail="The chat was renamed meanwhile.")
     return {"id": session_id, "title": title}
 
 

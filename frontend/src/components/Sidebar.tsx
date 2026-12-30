@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { searchSessions, type SessionSearchResult, type SessionSummary } from "@/lib/sessions";
-import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, DesktopIcon, FolderIcon, GearIcon, PencilIcon, PlusIcon, SearchIcon, TrashIcon } from "./icons";
+import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, DesktopIcon, FolderIcon, GearIcon, PencilIcon, PlusIcon, SearchIcon, SparkIcon, TrashIcon } from "./icons";
 import { SystemStatus } from "./SystemStatus";
 
 export type AppMode = "chat" | "code" | "desktop";
@@ -11,6 +11,44 @@ const NAV_ROW =
 // On touch devices (hover: none), keep actions visible and tappable since hover doesn't exist.
 const ROW_ACTION =
   "w-0 shrink-0 overflow-hidden rounded py-1 text-text-faint opacity-0 group-hover:w-auto group-hover:px-1 group-hover:opacity-100 group-focus-within:w-auto group-focus-within:px-1 group-focus-within:opacity-100 [@media(hover:none)]:w-auto [@media(hover:none)]:px-1 [@media(hover:none)]:opacity-100";
+
+/** A chat's name being typed, with a button that has a model write one. */
+function RenameField({ value, onChange, onDone, onCancel, onNameAgain }: {
+  value: string;
+  onChange: (value: string) => void;
+  onDone: () => void;
+  onCancel: () => void;
+  onNameAgain: () => void;
+}) {
+  return (
+    <>
+      <input
+        autoFocus
+        value={value}
+        maxLength={100}
+        aria-label="Chat title"
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={onDone}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) onDone();
+          else if (e.key === "Escape") onCancel();
+        }}
+        className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-1 text-[13px] text-text outline-none focus:border-accent"
+      />
+      <button
+        type="button"
+        // Before the field loses the focus, which would save what is typed.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onNameAgain}
+        aria-label="Write a name from the chat"
+        title="Write a name from the chat"
+        className="shrink-0 rounded p-1 text-text-faint hover:text-text"
+      >
+        <SparkIcon className="h-3.5 w-3.5" />
+      </button>
+    </>
+  );
+}
 
 interface SidebarProps {
   appMode: AppMode;
@@ -24,6 +62,8 @@ interface SidebarProps {
   onDeleteSession: (session: SessionSummary) => void;
   /** Saves a new title; rejects if the server refuses it. */
   onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
+  /** Has a model name the chat from what was said in it. */
+  onNameSession: (session: SessionSummary) => Promise<void>;
   onOpenFolder: () => void;
   onOpenSettings: () => void;
   onOpenSystemSettings?: () => void;
@@ -60,6 +100,7 @@ export function Sidebar({
   onNewChatInFolder,
   onDeleteSession,
   onRenameSession,
+  onNameSession,
   onOpenFolder,
   onOpenSettings,
   onOpenSystemSettings,
@@ -78,6 +119,7 @@ export function Sidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [remoteResults, setRemoteResults] = useState<SessionSearchResult[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [naming, setNaming] = useState<string | null>(null); // the chat a model is naming
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const trimmedQuery = searchQuery.trim();
@@ -155,6 +197,13 @@ export function Sidebar({
     onSelectSession(summary);
   };
 
+  const nameAgain = async (s: SessionSummary) => {
+    setRenaming(null);
+    setNaming(s.id);
+    await onNameSession(s);
+    setNaming((id) => (id === s.id ? null : id));
+  };
+
   const startRename = (s: SessionSummary) => {
     setRenaming(s.id);
     setDraft(s.title || "");
@@ -171,10 +220,10 @@ export function Sidebar({
   };
 
   // Code mode: folder-grouped chats (only chats that belong to a folder).
-  // Chat mode: flat Recents list (chats with no folder).
+  // Chat and Desktop: a flat Recents list each (chats with no folder).
   const chatSessions = useMemo(
-    () => (sessions ?? []).filter((s) => !s.folder),
-    [sessions],
+    () => (sessions ?? []).filter((s) => !s.folder && Boolean(s.desktop) === (appMode === "desktop")),
+    [sessions, appMode],
   );
   const groups = useMemo(() => {
     const byFolder = new Map<string, SessionSummary[]>();
@@ -410,19 +459,7 @@ export function Sidebar({
                   }`}
                 >
                   {renaming === s.id ? (
-                    <input
-                      autoFocus
-                      value={draft}
-                      maxLength={100}
-                      aria-label="Chat title"
-                      onChange={(e) => setDraft(e.target.value)}
-                      onBlur={() => finishRename(s)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) finishRename(s);
-                        else if (e.key === "Escape") setRenaming(null);
-                      }}
-                      className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-1 text-[13px] text-text outline-none focus:border-accent"
-                    />
+                    <RenameField value={draft} onChange={setDraft} onDone={() => finishRename(s)} onCancel={() => setRenaming(null)} onNameAgain={() => nameAgain(s)} />
                   ) : (
                     <button
                       type="button"
@@ -434,7 +471,7 @@ export function Sidebar({
                       } ${s.unread ? "font-medium" : ""}`}
                     >
                       {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
-                      <span className="truncate">{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
+                      <span className={`truncate ${naming === s.id ? "animate-pulse" : ""}`}>{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
                       {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
                     </button>
                   )}
@@ -508,19 +545,7 @@ export function Sidebar({
                       }`}
                     >
                       {renaming === s.id ? (
-                        <input
-                          autoFocus
-                          value={draft}
-                          maxLength={100}
-                          aria-label="Chat title"
-                          onChange={(e) => setDraft(e.target.value)}
-                          onBlur={() => finishRename(s)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" && !e.nativeEvent.isComposing) finishRename(s);
-                            else if (e.key === "Escape") setRenaming(null);
-                          }}
-                          className="min-w-0 flex-1 rounded border border-border bg-bg px-1.5 py-1 text-[13px] text-text outline-none focus:border-accent"
-                        />
+                        <RenameField value={draft} onChange={setDraft} onDone={() => finishRename(s)} onCancel={() => setRenaming(null)} onNameAgain={() => nameAgain(s)} />
                       ) : (
                         <button
                           type="button"
@@ -533,7 +558,7 @@ export function Sidebar({
                         >
                           {/* A scheduled run's chat: a clock, and a dot until it is opened. */}
                           {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
-                          <span className="truncate">{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
+                          <span className={`truncate ${naming === s.id ? "animate-pulse" : ""}`}>{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
                           {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
                         </button>
                       )}

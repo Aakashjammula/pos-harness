@@ -71,6 +71,8 @@ export function useChatSession() {
   // knows to reload what it shows.
   const [filesVersion, setFilesVersion] = useState(0);
   const [historyVersion, setHistoryVersion] = useState(0);
+  // Goes up once per reply, when the server has taken the message.
+  const [replyVersion, setReplyVersion] = useState(0);
   const [threadId, setThreadIdState] = useState<string | null>(null);
   // Set when the server refuses because this chat's folder is gone.
   const [folderMissing, setFolderMissing] = useState(false);
@@ -217,6 +219,18 @@ export function useChatSession() {
       abortRef.current = controller;
       setReplying(true);
       let afterTools = false; // tool calls ran since the last text
+      let begun = false;
+      const begin = () => {
+        if (!begun) setReplyVersion((v) => v + 1);
+        begun = true;
+      };
+      const finished = () => {
+        if (abortRef.current !== controller) return;
+        abortRef.current = null;
+        setReplying(false);
+        setStopping(false);
+        setActivity(null);
+      };
 
       streamChat(
         {
@@ -247,6 +261,7 @@ export function useChatSession() {
           },
           onTurn: (id, versions, serverCanEdit) => {
             accepted = true;
+            begin();
             // The server says whether an edit will work (a plan answer, a
             // message with images, or a new chat's first message whose reply
             // never ran can't be sent again). Older servers don't say.
@@ -254,6 +269,7 @@ export function useChatSession() {
             patchLine(youId, (l) => ({ ...l, turnId: id, versions, canEdit, createdAt: l.createdAt ?? new Date().toISOString() }));
           },
           onToken: (piece) => {
+            begin();
             if (newRoundPending) {
               liveRound += 1;
               newRoundPending = false;
@@ -266,6 +282,7 @@ export function useChatSession() {
             patchLine(botId, (l) => ({ ...l, text: l.text && gap && !l.text.endsWith("\n\n") ? l.text + gap + piece : l.text + piece }));
           },
           onReasoning: (piece) => {
+            begin();
             setActivity(null); // generating thinking, not running a tool
             if (newRoundPending) {
               liveRound += 1;
@@ -288,6 +305,7 @@ export function useChatSession() {
             upsertCall(id, tool, { ...(path ? { file_path: path } : {}) }, chars);
           },
           onActivity: (id, tool, args) => {
+            begin();
             afterTools = true;
             // Show the most telling argument (a path, a query) rather than
             // the whole blob -- this is a one-line status, not a trace.
@@ -329,6 +347,7 @@ export function useChatSession() {
             approvalPauseGuardRef.current = Boolean(d.approval);
             setPendingApproval(d.approval ?? null);
             setPendingPlan(d.plan ?? null);
+            finished(); // what follows is only the chat's name
           },
           onTitle: (_title, titleUsage) => {
             setHistoryVersion((v) => v + 1); // the sidebar's row label just changed
@@ -373,21 +392,14 @@ export function useChatSession() {
           );
         })
         .catch((e: unknown) => {
-          if ((e as Error).name === "AbortError") return; // a new chat started mid-reply
+          if (ended || (e as Error).name === "AbortError") return; // a new chat started mid-reply
           if (!accepted && removed.length) {
             // The edit never reached the server: the old messages still stand.
             setLines((prev) => [...prev.filter((l) => l.id !== botId && l.id !== youId), ...removed]);
           } else setLines((prev) => prev.filter((l) => l.id !== botId || l.text !== ""));
           addLine("error", `Connection problem: ${(e as Error).message}`);
         })
-        .finally(() => {
-          if (abortRef.current === controller) {
-            abortRef.current = null;
-            setReplying(false);
-            setStopping(false);
-            setActivity(null);
-          }
-        });
+        .finally(finished);
     },
     [addLine, patchLine, setThreadId]
   );
@@ -430,11 +442,14 @@ export function useChatSession() {
   /** Loads a past session's stored turns into the transcript, and makes
    * new messages continue that same thread. */
   const loadHistory = useCallback(
-    (id: string, turns: StoredTurn[], pending: Approval | null = null, plan: PendingPlan | null = null) => {
+    (id: string, turns: StoredTurn[], pending: Approval | null = null, plan: PendingPlan | null = null, again = false) => {
       // Clicking the chat that is already active while a reply is streaming
       // must be a no-op so we don't abort the running reply.
       if (id === threadIdRef.current && abortRef.current !== null) return;
-      switchingChatRef.current = true;
+      // `again`: the chat on show, gone on elsewhere. What is typed or
+      // attached here stays.
+      if (again && id !== threadIdRef.current) return;
+      if (!again) switchingChatRef.current = true;
       approvalPauseGuardRef.current = false;
       abortRef.current?.abort();
       abortRef.current = null;
@@ -445,7 +460,7 @@ export function useChatSession() {
       setFolderMissing(false);
       setPendingApproval(pending); // the card comes back after a reload
       setPendingPlan(plan);
-      setChatVersion((v) => v + 1);
+      if (!again) setChatVersion((v) => v + 1);
       setThreadId(id);
       // Chats saved before plan answers were stored: a reply that follows a
       // plan directly was the build the user approved -- say so between them.
@@ -518,6 +533,7 @@ export function useChatSession() {
     pendingApproval,
     pendingPlan,
     chatVersion,
+    replyVersion,
     folderMissing,
     clearFolderMissing,
     refusedDraft,
