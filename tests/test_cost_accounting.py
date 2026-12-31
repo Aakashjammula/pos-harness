@@ -153,6 +153,7 @@ def test_unknown_price_is_unknown_not_zero(priced):
 def chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, priced):
     monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
     monkeypatch.setattr(config, "build_model", lambda *a, **k: Scripted())
+    monkeypatch.setattr(app_mod.titles, "generate", lambda text, spec: (None, None, spec))  # only the replies' calls
     app_mod.app.state.checkpointer = InMemorySaver()
     folder = tmp_path / "project"
     folder.mkdir()

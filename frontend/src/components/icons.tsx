@@ -145,6 +145,14 @@ export function UndoIcon({ className }: { className?: string }) {
   );
 }
 
+export function SparkIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" />
+    </svg>
+  );
+}
+
 export function RetryIcon({ className }: { className?: string }) {
   return (
     <svg {...stroke} className={className} aria-hidden="true">

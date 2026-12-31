@@ -276,6 +276,7 @@ def connect() -> sqlite3.Connection:
                 _add_branch_columns(conn)
                 _add_schedule_columns(conn)
                 _add_schedule_limit_columns(conn)
+                _add_desktop_column(conn)
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_turns_thread_parent ON turns (thread_id, parent_id)")
                 _backfill_session_stats(conn)
                 conn.commit()
@@ -321,6 +322,29 @@ def _add_schedule_limit_columns(conn: sqlite3.Connection) -> None:
             except sqlite3.OperationalError as e:
                 if "duplicate column" not in str(e):  # another connection just did it
                     raise
+
+
+def _add_desktop_column(conn: sqlite3.Connection) -> None:
+    """Marks the chats made in Desktop mode, which has a list of its own.
+    Older databases never kept that: there, a chat that used the desktop's
+    tools is one."""
+    if "desktop" in {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}:
+        return
+    # One transaction, as in _add_branch_columns: the column without the
+    # marks would look finished, and the marks would never be made.
+    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if "desktop" not in {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}:
+            conn.execute("ALTER TABLE sessions ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                """UPDATE sessions SET desktop = 1 WHERE folder IS NULL AND id IN
+                   (SELECT thread_id FROM turns WHERE instr(tool_calls_json, '"name": "mcp__desktop__') > 0)"""
+            )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def _add_schedule_columns(conn: sqlite3.Connection) -> None:

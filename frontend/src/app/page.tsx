@@ -8,6 +8,7 @@ import {
   fetchSessions,
   markSessionRead,
   recreateFolder,
+  nameSession,
   renameSession,
   restoreSnapshot,
   switchVersion,
@@ -41,6 +42,7 @@ import type { ImageAttachment } from "@/lib/chatStream";
 import type { TurnAttachment } from "@/lib/types";
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, normalizeSandbox, restrictMode, type PermissionMode, type SandboxSetting } from "@/lib/modes";
 import { DesktopBar } from "@/components/DesktopBar";
+import { useDesktop } from "@/hooks/useDesktop";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
@@ -263,6 +265,23 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- sets state only when the fetch completes
     refreshSessions();
   }, [refreshSessions]);
+
+  const loadHistory = session.loadHistory;
+  const desktop = useDesktop({
+    active: isDesktopMode,
+    model,
+    permissionMode,
+    threadId: session.threadId,
+    replying: session.replying,
+    replyVersion: session.replyVersion,
+    onChatChanged: (id, running) => {
+      fetchSession(id)
+        // While it runs, its approval card is the bubble's.
+        .then((r) => loadHistory(id, r.turns, running ? null : r.pending_approval ?? null, running ? null : r.pending_plan ?? null, true))
+        .catch(() => {});
+    },
+    onReturn: () => void refreshSessions(),
+  });
 
   const refreshModels = useCallback(() => {
     fetchModels()
@@ -573,9 +592,9 @@ export default function Home() {
       const seq = ++selectSeqRef.current;
       setActionError(null);
       try {
-        const { turns, pending_approval, pending_plan, sandbox_level } = await fetchSession(summary.id);
+        const { turns, pending_approval, pending_plan, sandbox_level, desktop: madeInDesktop } = await fetchSession(summary.id);
         if (selectSeqRef.current !== seq) return;
-        setAppMode(summary.folder ? "code" : isDesktopMode ? "desktop" : "chat");
+        setAppMode(summary.folder ? "code" : madeInDesktop ? "desktop" : "chat");
         workspace.setFolder(summary.folder);
         setChatSandbox(normalizeSandbox(sandbox_level));
         session.loadHistory(summary.id, turns, pending_approval ?? null, pending_plan ?? null);
@@ -597,7 +616,7 @@ export default function Home() {
         }
       }
     },
-    [session, workspace, refreshSessions, setAppMode, isDesktopMode]
+    [session, workspace, refreshSessions, setAppMode]
   );
 
   // "Open chat" in a task's history: the run's chat, wherever it is.
@@ -750,6 +769,15 @@ export default function Home() {
           onNewChat={handleNewChat}
           onNewChatInFolder={handleNewChatInFolder}
           onDeleteSession={setPendingDelete}
+          onNameSession={async (summary) => {
+            setActionError(null);
+            try {
+              await nameSession(summary.id, model);
+            } catch (e) {
+              setActionError(e instanceof Error ? e.message : "Couldn't name that chat.");
+            }
+            await refreshSessions();
+          }}
           onRenameSession={async (summary, title) => {
             setActionError(null);
             try {
@@ -854,7 +882,7 @@ export default function Home() {
           folderName={isChatMode ? null : workspace.folderName}
           folderPath={isChatMode ? null : workspace.folderPath}
           chatMode={isChatMode}
-          banner={isDesktopMode ? <DesktopBar model={model} permissionMode={permissionMode} threadId={session.threadId} onSettingsChanged={() => setSettingsVersion((v) => v + 1)} /> : null}
+          banner={isDesktopMode ? <DesktopBar desktop={desktop} onSettingsChanged={() => setSettingsVersion((v) => v + 1)} /> : null}
           onNewChat={handleNewChat}
           folderReady={workspace.ready}
           onOpenFolder={workspace.openFolder}

@@ -101,8 +101,15 @@ class Pos:
             conn.close()
 
     def stream(self, body: dict) -> Iterator[tuple[str, dict[str, Any]]]:
+        yield from self._events("POST", "/chat/stream", body)
+
+    def follow(self, thread: str) -> Iterator[tuple[str, dict[str, Any]]]:
+        """A reply the page asked for, from its start."""
+        yield from self._events("GET", f"/chat/follow?thread_id={quote(thread, safe='')}", None)
+
+    def _events(self, method: str, path: str, body: dict | None) -> Iterator[tuple[str, dict[str, Any]]]:
         # No read timeout: a local model can think for minutes between events.
-        conn, res = self._send("POST", "/chat/stream", body, None)
+        conn, res = self._send(method, path, body, None)
         try:
             yield from events(iter(res.readline, b""))
         except (OSError, http.client.HTTPException) as e:
@@ -373,7 +380,7 @@ class Talk:
             return self._state["sessions"]
         sessions: list[dict[str, str]] = []
         for item in raw:
-            if isinstance(item, dict) and item.get("id"):
+            if isinstance(item, dict) and item.get("id") and item.get("desktop"):
                 sessions.append({"id": str(item["id"]), "title": str(item.get("title") or "Untitled")})
                 if len(sessions) >= _MAX_SESSIONS:
                     break
@@ -405,14 +412,30 @@ class Talk:
         )
         self.restore()
 
+    def follow(self, thread_id: str) -> None:
+        """Shows the task just given on pos's page, as it is done."""
+        with self._changed:
+            if self._state["busy"] and self._thread == thread_id:
+                return  # already showing it
+        if self._thread == thread_id:
+            self.restore(running=True)
+        else:
+            self.switch_session(thread_id)
+        with self._changed:
+            if self._state["busy"] or self._thread != thread_id:
+                return
+            run = self._begin()
+        threading.Thread(target=self._read, args=(run, None), daemon=True).start()
+
     def move(self, right: int, bottom: int) -> None:
         self._save(right=right, bottom=bottom)
         with self._changed:  # the window is already there: nothing to redraw
             self._state.update(right=right, bottom=bottom)
 
-    def restore(self) -> None:
+    def restore(self, running: bool = False) -> None:
         """Picks the last chat up again: all its turns, its last reply, and a
-        request that is still waiting for an answer."""
+        request that is still waiting for an answer (`running`: it has just
+        been given one)."""
         thread = self._thread
         if not thread:
             return
@@ -455,7 +478,7 @@ class Talk:
             thread_id=thread,
             asked=labels.one_line(user_turns[-1]["text"], 200) if user_turns else "",
             reply=assistant_turns[-1]["text"] if assistant_turns else "",
-            approval=self._approval(saved.get("pending_approval")),
+            approval=None if running or saved.get("running") else self._approval(saved.get("pending_approval")),
         )
 
     # -- one reply -------------------------------------------------------------------
@@ -483,20 +506,27 @@ class Talk:
         }
         threading.Thread(target=self._read, args=(run, body), daemon=True).start()
 
-    def _read(self, run: int, body: dict) -> None:
+    def _read(self, run: int, body: dict | None) -> None:
+        """Shows one reply: to `body`, or (None) the one the chat is giving now."""
         ended = False
         try:
-            for name, data in self.pos.stream(body):
+            for name, data in self.pos.stream(body) if body is not None else self.pos.follow(self._thread or ""):
                 if name == "session":
                     self._named(run, str(data.get("id") or ""))
                 if run != self._run:
                     continue  # read to the end all the same: pos is saving the reply
                 ended = self._on_event(name, data) or ended
+                if ended:
+                    break  # after it comes only the chat's name
             if not ended and run == self._run:
                 self.update(error=_LOST)
         except PosError as e:
             if run == self._run:
-                self.update(error=str(e))
+                if body is None and e.status == 409:  # it was over before we looked
+                    self.update(busy=False)
+                    self.restore()
+                else:
+                    self.update(error=str(e))
         except Exception:
             logger.exception("The bubble could not read a reply")
             if run == self._run:
@@ -558,6 +588,8 @@ class Talk:
             before = [s for s in self._state["steps"] if not new["id"] or s["id"] != new["id"]]
             self._thought = ""
             self._line(labels.live(tool, args), steps=[*before, new][-_MAX_STEPS:], thought="")
+        elif name == "title" and data.get("title"):
+            self.update(session_title=str(data["title"]))
         elif name == "error":
             self.update(error=str(data.get("message") or "Something went wrong."))
             return True

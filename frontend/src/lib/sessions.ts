@@ -9,6 +9,8 @@ export interface SessionSummary {
   created_at: string;
   /** False when the chat's folder was deleted or moved: readable, not runnable. */
   folder_exists: boolean;
+  /** Made in Desktop mode, which lists its own chats. */
+  desktop?: boolean;
   /** Set when a scheduled task made this chat (one per run). */
   schedule_id?: number | null;
   /** A scheduled run's chat nobody has opened yet. */
@@ -79,9 +81,17 @@ export async function fetchSession(
   /** The sandbox picked for this chat: "on"/"off", or an older level name
    * (strict, local, packages, network, off) -- see normalizeSandbox. null = pos's default. */
   sandbox_level?: string | null;
+  desktop?: boolean;
 }> {
   const res = await fetch(`${API_URL}/sessions/${id}`);
   if (!res.ok) throw new Error(`GET /sessions/${id} failed: ${res.status}`);
+  return res.json();
+}
+
+/** Whether a chat is answering now, and its newest turn. */
+export async function fetchChatState(id: string): Promise<{ running: boolean; head: number | null }> {
+  const res = await fetch(`${API_URL}/chat/state?thread_id=${encodeURIComponent(id)}`);
+  if (!res.ok) throw new Error(`GET /chat/state failed: ${res.status}`);
   return res.json();
 }
 
@@ -109,6 +119,18 @@ export async function renameSession(id: string, title: string): Promise<{ id: st
   });
   if (!res.ok) throw new Error(`Couldn't rename the chat (HTTP ${res.status}).`);
   return res.json();
+}
+
+/** Has a model name a chat from what was said in it; returns the name. */
+export async function nameSession(id: string, model: string | null): Promise<string> {
+  const res = await fetch(`${API_URL}/sessions/${id}/name`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: model || null }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(typeof body?.detail === "string" ? body.detail : `Couldn't name the chat (HTTP ${res.status}).`);
+  return body.title;
 }
 
 /** Shows another version of one of your messages; returns the chat as it

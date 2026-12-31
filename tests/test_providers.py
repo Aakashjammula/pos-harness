@@ -391,18 +391,22 @@ def test_titles_reasoning_effort_gating_and_model_name(isolated_providers, monke
     monkeypatch.setattr(config, "build_model", fake_build)
 
     # Arbitrary openai_compatible gateway: must NOT pass reasoning_effort.
-    monkeypatch.setattr(titles, "_title_model", None)
     monkeypatch.setattr(config, "TITLE_MODEL", "openrouter:meta-llama/llama-3.3-70b")
-    title, usage = titles.generate("hello", "world")
+    title, usage, used = titles.generate("hello", "lmstudio:x")
+    assert used == "openrouter:meta-llama/llama-3.3-70b"
     assert title == "Short chat title"
     assert usage == {"input_tokens": 10, "output_tokens": 3, "model_name": "gpt-4o-mini-2024-07-18"}
     assert "reasoning_effort" not in seen_kwargs[-1]
 
-    # Supported provider (openai): passes reasoning_effort="none".
-    monkeypatch.setattr(titles, "_title_model", None)
+    # A model that thinks: as little as it can, with room for it.
+    monkeypatch.setattr(config, "TITLE_MODEL", "openai:gpt-5-nano")
+    titles.generate("hello", "lmstudio:x")
+    assert seen_kwargs[-1]["reasoning_effort"] == "minimal" and seen_kwargs[-1]["max_tokens"] >= 500
+
+    # One that doesn't: OpenAI refuses the setting there.
     monkeypatch.setattr(config, "TITLE_MODEL", "openai:gpt-4o-mini")
-    titles.generate("hello", "world")
-    assert seen_kwargs[-1].get("reasoning_effort") == "none"
+    titles.generate("hello", "lmstudio:x")
+    assert "reasoning_effort" not in seen_kwargs[-1]
 
 
 def test_meter_usage_of_extracts_reasoning_tokens_from_llm_output():
