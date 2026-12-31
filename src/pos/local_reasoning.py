@@ -24,8 +24,8 @@ from langchain_openai import ChatOpenAI
 FIELD = "reasoning_content"
 
 
-def _sending() -> bool:
-    return os.environ.get("POS_SEND_REASONING", "1").strip() != "0"
+def _sending() -> str:
+    return os.environ.get("POS_SEND_REASONING", "1").strip().lower()
 
 
 def _get(obj: Any, key: str) -> Any:
@@ -67,13 +67,24 @@ class ReasoningChatOpenAI(ChatOpenAI):
     def _get_request_payload(self, input_: Any, *, stop: list[str] | None = None, **kwargs: Any) -> dict:
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
         sent = payload.get("messages")
-        if not _sending() or not isinstance(sent, list):
+        mode = _sending()
+        if mode == "0" or not isinstance(sent, list):
             return payload
         messages = self._convert_input(input_).to_messages()
         if len(messages) != len(sent):
             return payload
         last_user = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
-        for i in range(last_user + 1, len(messages)):
+        if mode == "all":
+            indices = list(range(last_user + 1, len(messages)))
+        else:
+            # Keep reasoning only on the most recent assistant step after the last user message:
+            # avoids accumulating 3-10 stale <think> blocks in long tool loops on small local models.
+            last_ai = max(
+                (i for i in range(last_user + 1, len(messages)) if isinstance(messages[i], AIMessage)),
+                default=-1,
+            )
+            indices = [last_ai] if last_ai >= 0 else []
+        for i in indices:
             m = messages[i]
             reasoning = m.additional_kwargs.get(FIELD) if isinstance(m, AIMessage) else None
             if reasoning and isinstance(sent[i], dict) and sent[i].get("role") == "assistant":

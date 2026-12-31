@@ -263,6 +263,14 @@ class RealPathMiddleware(AgentMiddleware):
     def __init__(self, root_dir: str) -> None:
         super().__init__()
         self.root = Path(root_dir).resolve().as_posix().rstrip("/")
+        parts = [p for p in self.root.split("/") if p]
+        # Candidate partial tails of the workspace path that small models sometimes
+        # prepend (e.g. `/code_perf/work/pairs.py` or `/work/word/styles.xml`).
+        self._tails = tuple(
+            "/" + "/".join(parts[-k:])
+            for k in range(min(3, len(parts)), 0, -1)
+        )
+        self._root_leaf = parts[-1] if parts else ""
 
     def _fix(self, value: Any) -> Any:
         if not isinstance(value, str) or not self.root:
@@ -275,13 +283,42 @@ class RealPathMiddleware(AgentMiddleware):
             candidate = candidate.replace("\\", "/")
             if re.match(r"^/[a-zA-Z]/", candidate):
                 candidate = f"{candidate[1]}:{candidate[2:]}"
-            if not candidate.lower().startswith(root.lower()):
-                return value
-            candidate, root = root + candidate[len(root):], root
+            if candidate.lower().rstrip("/") == root.lower():
+                return "/"
+            if candidate.lower().startswith(root.lower() + "/"):
+                return candidate[len(root):]
+            if not candidate.startswith("/") and not re.match(r"^[a-zA-Z]:/", candidate):
+                rel = candidate[2:] if candidate.startswith("./") else candidate
+                return "/" if rel in ("", ".") else "/" + rel.lstrip("/")
+            return value
         if candidate.rstrip("/") == root:
             return "/"
         if candidate.startswith(root + "/"):
             return candidate[len(root):]
+        # Accept normal workspace-relative paths (`pairs.py`, `./src/a.py`, `.`).
+        if not candidate.startswith("/"):
+            rel = candidate[2:] if candidate.startswith("./") else candidate
+            return "/" if rel in ("", ".") else "/" + rel.lstrip("/")
+        # Strip hallucinated partial tails of the workspace path (e.g. `/code_perf/work/pairs.py`
+        # or `/code/work/duration.py` when the workspace ends in `/work`) unless that literal
+        # subpath already exists inside the workspace.
+        root_path = Path(self.root)
+        literal = root_path / candidate.lstrip("/")
+        if not literal.exists():
+            for tail in self._tails:
+                if candidate == tail:
+                    return "/"
+                if candidate.startswith(tail + "/"):
+                    stripped = candidate[len(tail):]
+                    if stripped:
+                        return stripped
+            if self._root_leaf:
+                marker = f"/{self._root_leaf}/"
+                idx = candidate.find(marker)
+                if idx > 0:
+                    stripped = candidate[idx + len(self._root_leaf) + 1:]
+                    if stripped and not (root_path / candidate.lstrip("/").split("/")[0]).exists():
+                        return stripped
         return value
 
     def _rewrite(self, request: Any) -> Any:
@@ -851,21 +888,97 @@ def _asks_user(response: Any) -> bool:
     return bool(_ANNOUNCES.search(text[:600] + "\n" + tail)) and not _FINISHED.search(text)
 
 
-class FinishCheckMiddleware(AgentMiddleware):
-    """Headless runs: a final reply that asks the user something gets one
-    nudge to decide and finish instead (the nudge is not saved)."""
+_DELIVERABLE_EXTS = (
+    "txt", "json", "csv", "md", "py", "js", "ts", "html", "pdf", "docx", "xlsx", "pptx", "tar\\.gz", "tgz", "zip",
+)
+_DELIVERABLE_RE = re.compile(
+    r"(?:^|[\s`\"'(])([A-Za-z0-9_./-]+\.(?:" + "|".join(_DELIVERABLE_EXTS) + r"))(?=[\s`\"'),.;:!?]|$)"
+)
+_WRITE_VERBS = re.compile(
+    r"\b(write|save|create|output|produce|generate|export|put|store|backup|archive)\b",
+    re.I,
+)
 
-    def _nudged(self, request: Any, response: Any) -> Any:
+
+def _missing_deliverables(request: Any, response: Any, root_dir: str | None) -> str | None:
+    """If the user asked to write/create specific file(s) and they aren't on disk, return a short nudge."""
+    if not root_dir:
+        return None
+    messages = getattr(response, "result", None) or []
+    last = messages[-1] if messages else None
+    if not isinstance(last, AIMessage) or last.tool_calls or last.invalid_tool_calls:
+        return None
+    req_msgs = getattr(request, "messages", None) or []
+    user_text = ""
+    for m in reversed(req_msgs):
+        if isinstance(m, HumanMessage):
+            c = getattr(m, "content", "")
+            if isinstance(c, str):
+                user_text = c
+            elif isinstance(c, list):
+                user_text = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+            break
+    if not user_text or not _WRITE_VERBS.search(user_text):
+        return None
+    root = Path(root_dir)
+    if not root.is_dir():
+        return None
+    # Collect candidate output filenames mentioned in the prompt (skip URLs / paths starting with http or /).
+    missing: list[str] = []
+    seen: set[str] = set()
+    for match in _DELIVERABLE_RE.finditer(user_text):
+        rel = match.group(1).lstrip("./")
+        if not rel or rel in seen or "://" in rel or rel.startswith("/"):
+            continue
+        seen.add(rel)
+        # Only flag if the file doesn't exist anywhere at that path in the workspace.
+        if not (root / rel).exists():
+            # Skip filenames that look like purely external references (e.g. rfc9110.txt in a URL)
+            start = max(0, match.start() - 12)
+            prefix = user_text[start:match.start()]
+            if "/" in prefix or "http" in prefix.lower():
+                continue
+            missing.append(rel)
+    if not missing:
+        return None
+    existing = sorted(
+        str(p.relative_to(root))
+        for p in root.iterdir()
+        if not p.name.startswith(".") and p.name != "__pycache__"
+    )[:20]
+    return (
+        f"Before finishing: the request named {', '.join(missing)}, which is not in the workspace yet "
+        f"(current top-level files: {', '.join(existing) or '(none)'}). "
+        "Create or rename the file to the exact requested path, then confirm."
+    )
+
+
+class FinishCheckMiddleware(AgentMiddleware):
+    """Headless runs: a final reply that asks the user something — or omits an
+    explicitly requested output file — gets one nudge to finish (not saved)."""
+
+    def __init__(self, root_dir: str | None = None) -> None:
+        super().__init__()
+        self.root_dir = root_dir
+
+    def _nudged(self, request: Any, response: Any, note: str) -> Any:
         said = (getattr(response, "result", None) or [])[-1:]
-        return request.override(messages=[*request.messages, *said, HumanMessage(_FINISH_NUDGE)])
+        return request.override(messages=[*request.messages, *said, HumanMessage(note)])
+
+    def _nudge_reason(self, request: Any, response: Any) -> str | None:
+        if _asks_user(response):
+            return _FINISH_NUDGE
+        return _missing_deliverables(request, response, self.root_dir)
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         response = handler(request)
-        return handler(self._nudged(request, response)) if _asks_user(response) else response
+        note = self._nudge_reason(request, response)
+        return handler(self._nudged(request, response, note)) if note else response
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         response = await handler(request)
-        return await handler(self._nudged(request, response)) if _asks_user(response) else response
+        note = self._nudge_reason(request, response)
+        return await handler(self._nudged(request, response, note)) if note else response
 
 
 # A tool call whose arguments weren't valid JSON -- most often one cut off
@@ -1717,7 +1830,7 @@ def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str
     """The model auto mode's classifier runs on (auto_mode.classifier_model_spec)."""
     if modes.normalize(mode) != "auto":
         return None
-    from pos import settings_files
+    from pos import providers, settings_files
 
     session = model_name or config.MODEL_NAME or ""
     try:
@@ -1725,6 +1838,22 @@ def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str
     except Exception:  # noqa: BLE001
         chosen = None
     spec = auto_mode.classifier_model_spec(session, chosen)
+    # Local thinking models burn 15-40s of CoT per yes/no safety check and thrash KV cache.
+    # Build a fast non-thinking, 128-token classifier handle for local providers.
+    if spec:
+        prov, _ = config.split_model(spec)
+        entry = providers.get(prov)
+        if entry is not None and entry.local:
+            try:
+                return config.build_model(
+                    spec,
+                    max_tokens=128,
+                    reasoning_effort="none",
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                )
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning("local non-thinking classifier %s failed (%s); using %s", spec, exc, session)
+                return model
     if spec == session:
         return model
     try:
@@ -2007,19 +2136,65 @@ class _FilesystemMiddleware(FilesystemMiddleware):
             request = request.override(system_message=append_to_system_message(before, note))
         return request
 
+    def _postprocess(self, name: str | None, result: Any) -> Any:
+        result = _readable_json(result)
+        if name == "grep":
+            limit = getattr(self, "tool_token_limit_before_evict", TOOL_RESULT_TOKEN_LIMIT) or TOOL_RESULT_TOKEN_LIMIT
+            result = _clamp_grep(result, max_chars=int(limit) * 4)
+        return result
+
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
-        if request.tool_call.get("name") == "skill":
+        name = request.tool_call.get("name")
+        if name == "skill":
             return handler(request)
-        return super().wrap_tool_call(request, lambda r: _readable_json(handler(r)))
+        return super().wrap_tool_call(request, lambda r: self._postprocess(name, handler(r)))
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        if request.tool_call.get("name") == "skill":
+        name = request.tool_call.get("name")
+        if name == "skill":
             return await handler(request)
 
-        async def readable(r: Any) -> Any:
-            return _readable_json(await handler(r))
+        async def post(r: Any) -> Any:
+            return self._postprocess(name, await handler(r))
 
-        return await super().awrap_tool_call(request, readable)
+        return await super().awrap_tool_call(request, post)
+
+
+_GREP_LINE_MAX_CHARS = 300
+
+
+def _clamp_grep(result: Any, *, max_chars: int = 12_000) -> Any:
+    """Cap per-line and total length of grep output so minified XML/JSON files
+    cannot dump 80KB on a single line and crash small local models."""
+    if not isinstance(result, ToolMessage):
+        return result
+    content = result.content
+    if isinstance(content, list):
+        texts = [b for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        if len(texts) != 1 or len(content) != 1:
+            return result
+        text = texts[0].get("text")
+    else:
+        text = content
+    if not isinstance(text, str):
+        return result
+    lines = text.splitlines()
+    changed = False
+    clamped: list[str] = []
+    for line in lines:
+        if len(line) > _GREP_LINE_MAX_CHARS:
+            clamped.append(line[:_GREP_LINE_MAX_CHARS] + " ... [line truncated]")
+            changed = True
+        else:
+            clamped.append(line)
+    out = "\n".join(clamped)
+    if len(out) > max_chars:
+        out = out[:max_chars] + "\n... [grep output truncated]"
+        changed = True
+    if not changed:
+        return result
+    new_content: Any = [{**content[0], "text": out}] if isinstance(content, list) else out
+    return result.model_copy(update={"content": new_content})
 
 
 # A one-line JSON result longer than this is broken into lines.
@@ -2337,7 +2512,7 @@ def build_agent(
     # Outside FolderMiddleware, so a retried request still names the folder.
     middleware.append(LeanToolsMiddleware())
     if headless:
-        middleware.append(FinishCheckMiddleware())
+        middleware.append(FinishCheckMiddleware(root_dir=folder))
     middleware.append(EmptyReplyMiddleware())
     middleware.append(ToolJsonRetryMiddleware())
     middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))
