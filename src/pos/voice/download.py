@@ -134,7 +134,15 @@ def model_dir(model: dict[str, Any]) -> Path:
 def _safe_rel_path(base: Path, rel: str) -> Path:
     """Resolve a relative catalog path under `base`, rejecting absolute paths and `..` traversal."""
     rel_path = Path(rel)
-    if not rel or rel_path.is_absolute() or ".." in rel_path.parts or not rel_path.parts:
+    if (
+        not rel
+        or rel.startswith(("/", "\\"))
+        or rel_path.is_absolute()
+        or bool(rel_path.drive)
+        or bool(rel_path.root)
+        or ".." in rel_path.parts
+        or not rel_path.parts
+    ):
         raise DownloadError(f"Unsafe model file path: {rel!r}")
     return base / rel_path
 

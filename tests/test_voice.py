@@ -909,7 +909,10 @@ def test_download_safe_rel_path_symlinks_and_gated_mirrors(tmp_path, monkeypatch
     real_dir = tmp_path / "real-model"
     real_dir.mkdir()
     link_dir = tmp_path / "models" / "linked"
-    link_dir.symlink_to(real_dir)
+    try:
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
     resolved = voice_download._safe_rel_path(link_dir, "weights.bin")
     assert resolved == link_dir / "weights.bin"
 
