@@ -159,8 +159,7 @@ pos matches Claude Code's 40/40 pass rate across Haiku, Sonnet, and Opus while s
 
 | Harness | Pass | Prompt tokens | Output tokens | Total time *(avg/task)* |
 |---|---:|---:|---:|---:|
-| **pos** *(latest)* | **40/40\*** *(100%)* | **~2.20M** *(55k/task)* | **~66k** | **~67 min** *(100s)* |
-| pos *(early fixes)* | 37/40 *(92.5%)* | 2.17M | 64k | 53 min *(80s)* |
+| **pos** | **40/40\*** *(100%)* | **~2.20M** *(55k/task)* | **~66k** | **~67 min** *(100s)* |
 | Spark | 38/40 *(95.0%)* | 2.21M | 94k | 78 min *(116s)* |
 | Hermes | 38/40 *(95.0%)* | 4.77M | 146k | 155 min *(233s)* |
 | OpenCode | 39/40 *(97.5%)* | 6.19M | 204k | 124 min *(185s)* |
