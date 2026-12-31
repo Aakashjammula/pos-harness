@@ -31,10 +31,6 @@ def _file_job(model: dict[str, Any], f: dict[str, Any], folder: Path | None = No
     }
 
 
-def file_path(model: dict[str, Any], f: dict[str, Any]) -> Path:
-    return tts.model_dir(model) / f["path"]
-
-
 def is_installed(model: dict[str, Any]) -> bool:
     return all(dl.is_installed(_file_job(model, f)) for f in model["files"])
 
@@ -86,8 +82,10 @@ def delete_model(model: dict[str, Any]) -> bool:
         removed = dl.delete_model(_file_job(model, f)) or removed
     if not others:
         voices_dir = tts.model_dir(model) / "voices"
-        if voices_dir.is_dir():
+        if voices_dir.is_dir() and not voices_dir.is_symlink():
             for p in voices_dir.iterdir():
+                if p.is_symlink():
+                    continue
                 p.unlink(missing_ok=True)
         _prune(tts.model_dir(model))
     return removed
@@ -125,4 +123,4 @@ def ensure_voice(model: dict[str, Any], voice_id: str, *, transport: httpx.BaseT
     job = _file_job(model, f)  # repo path "voices/<id>.safetensors" lands in <model>/voices/
     for _ev in dl.download_model(job, transport=transport):
         pass
-    return Path(job["_dir"]) / job["file"]
+    return dl.model_file_path(job)

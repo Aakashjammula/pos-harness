@@ -515,6 +515,7 @@ export function useVoiceSession(
       } else if (ev.type === "barge_in") {
         optsRef.current.onBargeIn?.();
       } else if (ev.type === "command") {
+        setLiveText("");
         if (ev.name === "stop_listening") {
           session.stop("command");
         } else {

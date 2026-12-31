@@ -14,7 +14,7 @@ import { VoiceModeButton } from "./VoiceModeButton";
 import { useVoiceInput } from "@/hooks/useVoiceInput";
 import { playChime, spokenPart, useVoiceSession, type VoiceState } from "@/lib/voiceSession";
 import { fetchVoiceSettings } from "@/lib/voice";
-import { speakText } from "@/lib/tts";
+import { speakStream, speakText } from "@/lib/tts";
 import { AssistantMessage } from "./AssistantMessage";
 import { UserMessage } from "./UserMessage";
 import { ComposerMenu, type MenuItem } from "./ComposerMenu";
@@ -133,6 +133,23 @@ interface Attachment {
   file: File;
   image: boolean; // sent to the model; otherwise copied into uploads/
   url: string | null; // preview, for images
+}
+
+const VOICE_STATE_LABELS: Record<VoiceState, string> = {
+  off: "",
+  starting: "Starting…",
+  listening: "Listening",
+  hearing: "Hearing…",
+  thinking: "Thinking",
+  working: "Working",
+  speaking: "Speaking",
+};
+
+function findLastBotLine(lines: TranscriptLine[]): TranscriptLine | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].who === "bot") return lines[i];
+  }
+  return undefined;
 }
 
 const COMMANDS: MenuItem[] = [
@@ -468,6 +485,19 @@ export function ChatPanel({
   const [voiceLatencyMs, setVoiceLatencyMs] = useState<number | null>(null);
   const lastTurnSentAtRef = useRef<number | null>(null);
   const activeSpeechRef = useRef<{ stop: () => void } | null>(null);
+  const liveTtsStreamRef = useRef<{
+    push: (text: string) => void;
+    end: () => void;
+    stop: () => void;
+  } | null>(null);
+  const liveTtsProgressRef = useRef<{
+    botId: string | null;
+    sentChars: number;
+    sentText: string;
+    capped: boolean;
+    started: boolean;
+  }>({ botId: null, sentChars: 0, sentText: "", capped: false, started: false });
+  const prevReplyingForLiveTtsRef = useRef(replying);
   const replyingRef = useRef(replying);
   const activityRef = useRef(activity);
   const pendingApprovalRef = useRef(pendingApproval);
@@ -480,6 +510,10 @@ export function ChatPanel({
   }, [replying, activity, pendingApproval, onAnswerApproval]);
 
   const stopSpeaking = () => {
+    if (replyingRef.current) {
+      liveTtsProgressRef.current.capped = true;
+    }
+    liveTtsStreamRef.current = null;
     const cur = activeSpeechRef.current;
     activeSpeechRef.current = null;
     cur?.stop();
@@ -503,6 +537,8 @@ export function ChatPanel({
     },
     onBargeIn: () => {
       stopSpeaking();
+      setQueuedVoice(null);
+      if (replyingRef.current) onStop();
     },
     onCommand: (name) => {
       if (name === "stop") {
@@ -526,7 +562,7 @@ export function ChatPanel({
       if (!clean) return;
       stopSpeaking();
       setVoiceSpeaking(true, clean);
-      activeSpeechRef.current = speakText(clean, {
+      const handle = speakText(clean, {
         onStart: () => {
           if (lastTurnSentAtRef.current !== null) {
             setVoiceLatencyMs(Math.round(performance.now() - lastTurnSentAtRef.current));
@@ -534,10 +570,13 @@ export function ChatPanel({
           }
         },
         onEnd: () => {
-          activeSpeechRef.current = null;
-          setVoiceSpeaking(false, "");
+          if (activeSpeechRef.current === handle) {
+            activeSpeechRef.current = null;
+            setVoiceSpeaking(false, "");
+          }
         },
       });
+      activeSpeechRef.current = handle;
     };
   }, [setVoiceSpeaking]);
 
@@ -578,7 +617,95 @@ export function ChatPanel({
     return () => window.clearTimeout(timer);
   }, [replying, toolRunning, voiceMode.active, speakReplies]);
 
-  // On reply completion: speak the approval prompt or first paragraph (Speak replies on), or chime (off).
+  // Live sentence-streaming TTS: as the LLM streams its reply in voice mode,
+  // start speaking completed sentences of the first paragraph immediately
+  // instead of waiting for the whole reply to finish.
+  useEffect(() => {
+    const wasReplying = prevReplyingForLiveTtsRef.current;
+    prevReplyingForLiveTtsRef.current = replying;
+    if (!wasReplying && replying) {
+      liveTtsProgressRef.current = { botId: null, sentChars: 0, sentText: "", capped: false, started: false };
+    }
+    if (!replying || !voiceMode.active || !speakReplies || pendingApproval) return;
+
+    const lastBot = findLastBotLine(lines);
+    if (!lastBot || !lastBot.text) return;
+
+    if (liveTtsProgressRef.current.botId !== lastBot.id) {
+      liveTtsProgressRef.current = { botId: lastBot.id, sentChars: 0, sentText: "", capped: false, started: false };
+    }
+    const progress = liveTtsProgressRef.current;
+    if (progress.capped) return;
+
+    const raw = lastBot.text.trimStart();
+    if (raw.startsWith("```")) return;
+    const blankIdx = raw.search(/\n\s*\n/);
+    const firstPara = (blankIdx >= 0 ? raw.slice(0, blankIdx) : raw).replace(/\s+/g, " ");
+    const cap = 400;
+    const windowText = firstPara.slice(0, cap);
+
+    const startOffset = progress.sentChars;
+    const unread = windowText.slice(startOffset);
+    const match = /[.!?](?=\s)/.exec(unread);
+    const hitCap = firstPara.length >= cap || blankIdx >= 0;
+    if (!match && !hitCap) return;
+
+    let chunk = "";
+    let nextSentChars = startOffset;
+    if (hitCap) {
+      chunk = spokenPart(unread, cap - startOffset);
+      nextSentChars = windowText.length;
+    } else if (match) {
+      let lastEnd = 0;
+      const re = /[.!?](?=\s)/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(unread)) !== null) {
+        lastEnd = m.index + 1;
+      }
+      chunk = unread.slice(0, lastEnd).trim();
+      nextSentChars = startOffset + lastEnd;
+    }
+    if (!chunk) {
+      if (hitCap) {
+        progress.capped = true;
+        liveTtsStreamRef.current?.end();
+      }
+      return;
+    }
+
+    let st = liveTtsStreamRef.current;
+    if (!st) {
+      stopSpeaking();
+      const handle = speakStream({
+        onStart: () => {
+          if (lastTurnSentAtRef.current !== null) {
+            setVoiceLatencyMs(Math.round(performance.now() - lastTurnSentAtRef.current));
+            lastTurnSentAtRef.current = null;
+          }
+        },
+        onEnd: () => {
+          if (activeSpeechRef.current === handle) {
+            activeSpeechRef.current = null;
+            setVoiceSpeaking(false, "");
+          }
+          if (liveTtsStreamRef.current === handle) liveTtsStreamRef.current = null;
+        },
+      });
+      activeSpeechRef.current = handle;
+      liveTtsStreamRef.current = handle;
+      st = handle;
+    }
+
+    progress.started = true;
+    progress.sentChars = Math.min(windowText.length, nextSentChars);
+    progress.sentText = progress.sentText ? `${progress.sentText} ${chunk}` : chunk;
+    if (hitCap) progress.capped = true;
+    setVoiceSpeaking(true, progress.sentText);
+    st.push(chunk);
+    if (progress.capped) st.end();
+  }, [lines, replying, voiceMode.active, speakReplies, pendingApproval, setVoiceSpeaking]);
+
+  // On reply completion: flush any remaining live TTS stream, or speak the approval/first paragraph.
   const prevReplyingForVoiceRef = useRef(replying);
   useEffect(() => {
     const wasReplying = prevReplyingForVoiceRef.current;
@@ -586,6 +713,7 @@ export function ChatPanel({
     if (!wasReplying || replying || !voiceMode.active) return;
 
     if (pendingApproval) {
+      stopSpeaking();
       const promptText = `Needs your approval: ${pendingApproval.tool}. Say yes or no.`;
       if (speakReplies) {
         speak.current(promptText);
@@ -596,25 +724,28 @@ export function ChatPanel({
     }
 
     if (speakReplies) {
-      const lastBot = [...lines].reverse().find((l) => l.who === "bot");
+      const lastBot = findLastBotLine(lines);
       const part = lastBot ? spokenPart(lastBot.text) : "";
-      if (part) {
+      const st = liveTtsStreamRef.current;
+      const progress = liveTtsProgressRef.current;
+      if (st) {
+        if (!progress.capped && part.length > progress.sentChars) {
+          const tail = part.slice(progress.sentChars).trim();
+          if (tail) {
+            progress.sentText = progress.sentText ? `${progress.sentText} ${tail}` : tail;
+            setVoiceSpeaking(true, progress.sentText);
+            st.push(tail);
+          }
+        }
+        st.end();
+        liveTtsStreamRef.current = null;
+      } else if (part && (!progress.started || progress.botId !== lastBot?.id)) {
         speak.current(part);
       }
     } else {
       playChime();
     }
-  }, [replying, voiceMode.active, speakReplies, pendingApproval, lines]);
-
-  const VOICE_STATE_LABELS: Record<VoiceState, string> = {
-    off: "",
-    starting: "Starting…",
-    listening: "Listening",
-    hearing: "Hearing…",
-    thinking: "Thinking",
-    working: "Working",
-    speaking: "Speaking",
-  };
+  }, [replying, voiceMode.active, speakReplies, pendingApproval, lines, setVoiceSpeaking]);
 
   // Files added to the next message: images go to the model, documents are
   // copied into the folder's uploads/ and mentioned.
@@ -1486,11 +1617,9 @@ export function ChatPanel({
             />
             <div className="flex flex-wrap items-center justify-end gap-1">
               <ModelPicker models={models} model={model} onModelChange={onModelChange} levels={levels} level={level} onLevelChange={handleLevelChange} />
-              {(!chatMode || desktopMode) && <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} />}
+              <PermissionPicker mode={permissionMode} onChange={onPermissionModeChange} chatOnly={chatMode && !desktopMode} />
               {!chatMode && (
-                <>
-                  <SandboxPicker value={sandbox} available={sandboxAvailable} reason={sandboxReason} onChange={onSandboxChange} />
-                </>
+                <SandboxPicker value={sandbox} available={sandboxAvailable} reason={sandboxReason} onChange={onSandboxChange} />
               )}
               <ContextMeter
                 used={contextUsed}

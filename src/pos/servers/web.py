@@ -24,7 +24,15 @@ TIMEOUT = 20.0
 # Characters of a page per call (about 2,000 tokens): a small local model's
 # whole window may be 32K. Longer pages are read on with startChar.
 MAX_CHARS = 8_000
+SEARCH_MAX_CHARS = 6_000
 _UA = "Mozilla/5.0 (compatible; pos-harness)"
+
+
+def _cap_search_output(text: str, limit: int = SEARCH_MAX_CHARS) -> str:
+    """Caps formatted search results so verbose snippets don't bloat context."""
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + f"\n\n[Truncated at {limit:,} of {len(text):,} characters.]"
 
 
 # -- reading a page ---------------------------------------------------------------
@@ -233,9 +241,9 @@ def searxng_server() -> FastMCP:
             return f"Error: SearXNG at {base} failed: {e}"
         if not results:
             return "No results."
-        return "\n\n".join(
+        return _cap_search_output("\n\n".join(
             f"Title: {x.get('title', '')}\nURL: {x.get('url', '')}\nSnippet: {x.get('content', '')}" for x in results[:10]
-        )
+        ))
 
     @server.tool()
     async def web_url_read(url: str, startChar: int = 0, maxLength: int = MAX_CHARS) -> str:
@@ -280,9 +288,9 @@ def tavily_server() -> FastMCP:
         results = data.get("results", [])
         if not results:
             return "No results."
-        return "\n\n".join(
+        return _cap_search_output("\n\n".join(
             f"Title: {x.get('title', '')}\nURL: {x.get('url', '')}\nContent: {x.get('content', '')}" for x in results
-        )
+        ))
 
     @server.tool()
     async def tavily_extract(urls: list[str], extract_depth: str = "basic") -> str:

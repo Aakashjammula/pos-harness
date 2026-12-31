@@ -48,8 +48,42 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 /** "minimal" -> "Minimal": the picker's label for a provider's level. */
 const levelLabel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1);
 
-const MODE_KEYS = { work: "pos.permissionMode", desktop: "pos.permissionMode.desktop" } as const;
-const MODEL_KEY = "pos.model";
+const MODE_KEYS: Record<AppMode, string> = {
+  chat: "pos.permissionMode.chat",
+  code: "pos.permissionMode.code",
+  desktop: "pos.permissionMode.desktop",
+};
+const LEGACY_PERMISSION_KEY = "pos.permissionMode";
+const MODEL_KEYS: Record<AppMode, string> = {
+  chat: "pos.model.chat",
+  code: "pos.model.code",
+  desktop: "pos.model.desktop",
+};
+const LEGACY_MODEL_KEY = "pos.model";
+const LEVEL_KEYS: Record<AppMode, string> = {
+  chat: "pos.level.chat",
+  code: "pos.level.code",
+  desktop: "pos.level.desktop",
+};
+
+const APP_MODES: AppMode[] = ["chat", "code", "desktop"];
+
+function readStorage(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key: string, value: string | null): void {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    // storage blocked
+  }
+}
 
 export default function Home() {
   const session = useChatSession();
@@ -57,10 +91,26 @@ export default function Home() {
   // stays in the folder it was made in (its snapshots and undo point there).
   const onFolderPickedRef = useRef<(path: string, previous: string | null) => void>(undefined);
   const workspace = useWorkspaceFolder((path, previous) => onFolderPickedRef.current?.(path, previous));
-  // The level last picked. Shown only while the selected model has it; any
-  // other model gets its own default (see `levels` below).
-  const [level, setLevel] = useState("");
+  // Per-mode thinking level (chat, code, desktop), persisted independently in localStorage.
+  const [levelsByMode, setLevelsByMode] = useState<Record<AppMode, string>>({ chat: "", code: "", desktop: "" });
   const [appMode, setAppModeState] = useState<AppMode>("code");
+  useEffect(() => {
+    const next: Record<AppMode, string> = { chat: "", code: "", desktop: "" };
+    for (const m of APP_MODES) {
+      const saved = readStorage(LEVEL_KEYS[m]);
+      if (saved) next[m] = saved;
+    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
+    setLevelsByMode(next);
+  }, []);
+  const level = levelsByMode[appMode];
+  const setLevel = useCallback(
+    (next: string) => {
+      setLevelsByMode((all) => ({ ...all, [appMode]: next }));
+      writeStorage(LEVEL_KEYS[appMode], next || null);
+    },
+    [appMode],
+  );
   const [showMemoryModal, setShowMemoryModal] = useState(false);
   const [showDoctorModal, setShowDoctorModal] = useState(false);
   const [showProjectsModal, setShowProjectsModal] = useState(false);
@@ -144,29 +194,35 @@ export default function Home() {
   }, [workspace.folderPath]);
 
   // Starts in Auto, as in the Claude Code app, and is kept across chats and
-  // reloads -- except Bypass permissions, which is never the remembered
-  // default: a reload falls back to the last other mode. Older saved names
-  // (manual, auto, plan; full was never saved) are moved to the new ones.
-  // Desktop keeps its own: Manual picked for code would ask at every click there.
-  const [permissionModes, setPermissionModes] = useState({ work: DEFAULT_PERMISSION_MODE, desktop: DEFAULT_PERMISSION_MODE });
+  // reloads per mode (chat, code, desktop) -- except Bypass permissions, which
+  // is never the remembered default: a reload falls back to the last other mode.
+  const [permissionModes, setPermissionModes] = useState<Record<AppMode, PermissionMode>>({
+    chat: DEFAULT_PERMISSION_MODE,
+    code: DEFAULT_PERMISSION_MODE,
+    desktop: DEFAULT_PERMISSION_MODE,
+  });
   useEffect(() => {
-    for (const [place, key] of Object.entries(MODE_KEYS)) {
-      const raw = localStorage.getItem(key);
-      const saved = normalizePermissionMode(raw);
+    const legacy = readStorage(LEGACY_PERMISSION_KEY);
+    for (const place of APP_MODES) {
+      const key = MODE_KEYS[place];
+      const raw = readStorage(key) ?? (place === "code" ? legacy : null);
+      let saved = normalizePermissionMode(raw);
+      if (place === "chat" && saved && saved !== "default" && saved !== "auto") {
+        saved = DEFAULT_PERMISSION_MODE;
+      }
       if (saved && saved !== "bypassPermissions") {
         // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from storage after mount
         setPermissionModes((all) => ({ ...all, [place]: saved }));
-        if (saved !== raw) localStorage.setItem(key, saved);
-      } else if (raw) {
-        localStorage.removeItem(key);
+        if (saved !== readStorage(key)) writeStorage(key, saved);
+      } else if (readStorage(key)) {
+        writeStorage(key, null);
       }
     }
   }, []);
-  const modePlace = isDesktopMode ? "desktop" : "work";
-  const permissionMode = permissionModes[modePlace];
+  const permissionMode = permissionModes[appMode];
   const setPermissionMode = (m: PermissionMode) => {
-    setPermissionModes((all) => ({ ...all, [modePlace]: m }));
-    if (m !== "bypassPermissions") localStorage.setItem(MODE_KEYS[modePlace], m);
+    setPermissionModes((all) => ({ ...all, [appMode]: m }));
+    if (m !== "bypassPermissions") writeStorage(MODE_KEYS[appMode], m);
   };
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
@@ -192,19 +248,19 @@ export default function Home() {
   // The file panel beside the chat, and the last file asked for from the chat.
   const [showFiles, setShowFiles] = useState(false);
   const [openRequest, setOpenRequest] = useState<OpenRequest | null>(null);
-  // The models the backend can call, and which one is selected. Names come
-  // from the backend's .env; everything else is looked up there.
+  // The models the backend can call, and which one is selected per app mode
+  // (chat, code, desktop). Names come from the backend's .env; everything else
+  // is looked up there.
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [model, setModelState] = useState("");
-  const setModel = useCallback((next: string) => {
-    setModelState(next);
-    try {
-      if (next) localStorage.setItem(MODEL_KEY, next);
-      else localStorage.removeItem(MODEL_KEY);
-    } catch {
-      // storage blocked
-    }
-  }, []);
+  const [modelsByMode, setModelsByMode] = useState<Record<AppMode, string>>({ chat: "", code: "", desktop: "" });
+  const model = modelsByMode[appMode];
+  const setModel = useCallback(
+    (next: string) => {
+      setModelsByMode((all) => ({ ...all, [appMode]: next }));
+      writeStorage(MODEL_KEYS[appMode], next || null);
+    },
+    [appMode],
+  );
   // The selected model's own thinking levels (Spark: Off/On; gpt-5:
   // Minimal..High; gpt-4.1: none, so no picker). A level picked under
   // another model falls back to this one's default instead of being sent.
@@ -287,16 +343,16 @@ export default function Home() {
     fetchModels()
       .then((d) => {
         setModels(d.models);
-        setModelState((cur) => {
-          if (cur && d.models.some((m) => m.name === cur && !m.error)) return cur;
-          let saved: string | null = null;
-          try {
-            saved = localStorage.getItem(MODEL_KEY);
-          } catch {
-            // storage blocked
+        const usable = (name: string | null) => !!name && d.models.some((m) => m.name === name && !m.error);
+        const legacy = readStorage(LEGACY_MODEL_KEY);
+        setModelsByMode((cur) => {
+          const next = { ...cur };
+          for (const place of APP_MODES) {
+            if (usable(cur[place])) continue;
+            const saved = readStorage(MODEL_KEYS[place]) ?? (usable(legacy) ? legacy : null);
+            next[place] = usable(saved) ? (saved as string) : d.default;
           }
-          if (saved && d.models.some((m) => m.name === saved && !m.error)) return saved;
-          return d.default;
+          return next;
         });
         setConfigError(d.config_error);
       })
@@ -349,16 +405,29 @@ export default function Home() {
   // skip back to the last one that did rather than drop the meter to zero.
   const waitingPlan = session.pendingPlan?.feature_id ?? null;
   const planInPanel = openedPlan ?? (waitingPlan && waitingPlan !== closedPlan ? waitingPlan : null);
-  const lastUsage = [...session.lines].reverse().find((l) => l.usage?.context_tokens)?.usage;
-  const contextUsed = lastUsage?.context_tokens ?? undefined;
-  const contextWindow = lastUsage?.context_window ?? undefined;
-  // What this chat has cost so far, summed over its replies.
-  const chatCostUsd = session.lines.reduce((sum, l) => sum + (l.usage?.cost_usd ?? 0), 0) || undefined;
-  // False when some reply had a call with no known price: the sum leaves it out.
-  const chatCostKnown = session.lines.every((l) => !l.usage || costKnown(l.usage));
-  // What summarizing this chat to fit the window cost, within that sum.
-  const chatCompactionUsd =
-    session.lines.reduce((sum, l) => sum + (l.usage?.breakdown?.compaction?.cost_usd ?? 0), 0) || undefined;
+  // Context fullness, total chat cost, whether every call had a known price, and compaction cost.
+  const sessionLines = session.lines;
+  const { contextUsed, contextWindow, chatCostUsd, chatCostKnown, chatCompactionUsd } = useMemo(() => {
+    let lastUsage: (typeof sessionLines)[number]["usage"];
+    let costSum = 0;
+    let costKnownAll = true;
+    let compactionSum = 0;
+    for (const l of sessionLines) {
+      if (l.usage?.context_tokens) lastUsage = l.usage;
+      if (l.usage) {
+        costSum += l.usage.cost_usd ?? 0;
+        if (costKnownAll && !costKnown(l.usage)) costKnownAll = false;
+        compactionSum += l.usage.breakdown?.compaction?.cost_usd ?? 0;
+      }
+    }
+    return {
+      contextUsed: lastUsage?.context_tokens ?? undefined,
+      contextWindow: lastUsage?.context_window ?? undefined,
+      chatCostUsd: costSum || undefined,
+      chatCostKnown: costKnownAll,
+      chatCompactionUsd: compactionSum || undefined,
+    };
+  }, [sessionLines]);
 
   const handleSlashCommand = useCallback(
     async (command: string, arg?: string) => {
@@ -454,7 +523,7 @@ export default function Home() {
         );
       }
     },
-    [session, models, model, isChatMode, setAppMode, workspace.folderPath, effectiveLevel, isRestricted, permissionMode, chatSandbox],
+    [session, models, model, setModel, isChatMode, setAppMode, workspace.folderPath, effectiveLevel, isRestricted, permissionMode, chatSandbox],
   );
 
   const selectSeqRef = useRef(0);

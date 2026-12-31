@@ -222,7 +222,7 @@ FILESYSTEM_TOOLS = ("ls", "read_file", "write_file", "edit_file", "delete", "glo
 # defaults (20,000 tokens, 100 kB) suit large cloud models; on a local model
 # with a ~64K window, one such result is a third of the context. Bigger
 # results are saved to a file the model can page through instead.
-TOOL_RESULT_TOKEN_LIMIT = 6000
+TOOL_RESULT_TOKEN_LIMIT = 3000
 # Below this window (a 4B model loaded at 32K, say) everything is tighter.
 SMALL_WINDOW = 64_000
 SMALL_TOOL_RESULT_TOKEN_LIMIT = 2000  # about 8,000 characters
@@ -931,17 +931,22 @@ class FolderMiddleware(AgentMiddleware):
     the ~2,300 tokens after it. Must be last in the middleware list.
     """
 
-    def __init__(self, folder: str) -> None:
+    def __init__(self, folder: str, *, chat_mode: bool = False) -> None:
         super().__init__()
-        root = Path(folder).resolve().as_posix()
-        # The path once: a long one, repeated in an example, cost ~40 tokens
-        # in every new chat for nothing the model couldn't work out.
-        self.text = (
-            f"## This folder\n\nThe open folder is `{root}` on disk. "
-            "In file tools that is `/`: drop that prefix from a real path the user gives under it "
-            "(`…/src/app.py` is `/src/app.py`). "
-            "Create new files where the user asks; if they don't say, put them at `/`."
-        )
+        if chat_mode:
+            # Static across every new Chat so Turn 1 reuses the cached system prompt
+            # instead of busting the cache with a per-thread UUID scratch path.
+            self.text = "## This folder\n\nYour scratch folder is `/`."
+        else:
+            root = Path(folder).resolve().as_posix()
+            # The path once: a long one, repeated in an example, cost ~40 tokens
+            # in every new chat for nothing the model couldn't work out.
+            self.text = (
+                f"## This folder\n\nThe open folder is `{root}` on disk. "
+                "In file tools that is `/`: drop that prefix from a real path the user gives under it "
+                "(`…/src/app.py` is `/src/app.py`). "
+                "Create new files where the user asks; if they don't say, put them at `/`."
+            )
 
     def _with_folder(self, request: Any) -> Any:
         return request.override(system_message=append_to_system_message(request.system_message, self.text))
@@ -955,9 +960,6 @@ class FolderMiddleware(AgentMiddleware):
 
 # The browser's first step. Its other tools (click, type, tabs...) only make
 # sense once a page is open, so they join the model's tool list after this is
-# first called -- as Claude Code loads connector tools when they're needed.
-# A model that never browses doesn't pay for their descriptions on every call.
-BROWSER_ENTRY = "browser_navigate"
 # Tools that duplicate another one present: hidden when that one is there.
 _DUPLICATES = {"tavily_extract": "web_url_read"}
 
@@ -973,25 +975,15 @@ def _short(name: str) -> str:
 
 
 class LeanToolsMiddleware(AgentMiddleware):
-    """Sends fewer tool descriptions: browser tools after the first page is
-    opened, and no tool that duplicates another one present."""
+    """Drops tools that duplicate another tool already present.
+
+    The tool list is kept static from Turn 1 (never mutated mid-turn based on
+    message history) so the prompt/KV cache stays hot across turns."""
 
     def _lean(self, request: Any) -> Any:
         tools = list(getattr(request, "tools", None) or [])
         names = {_short(_tool_name(t)) for t in tools}
-        browsing = any(
-            _short(call.get("name", "")) == BROWSER_ENTRY
-            for m in request.messages for call in (getattr(m, "tool_calls", None) or [])
-        )
-        kept = []
-        for t in tools:
-            name = _tool_name(t)
-            short = _short(name)
-            if _DUPLICATES.get(short) in names:
-                continue
-            if not browsing and name.startswith("mcp__") and short.startswith("browser_") and short != BROWSER_ENTRY:
-                continue
-            kept.append(t)
+        kept = [t for t in tools if _DUPLICATES.get(_short(_tool_name(t))) not in names]
         return request if len(kept) == len(tools) else request.override(tools=kept)
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
@@ -2063,7 +2055,14 @@ def _readable_json(result: Any) -> Any:
     return result.model_copy(update={"content": new_content})
 
 
-def _cache_key(model_name: str | None, folder: str | None, permission_mode: str) -> str:
+def _cache_key(
+    model_name: str | None,
+    folder: str | None,
+    permission_mode: str,
+    *,
+    chat_mode: bool = False,
+    desktop_mode: bool = False,
+) -> str:
     """The prompt-cache key: the same for every chat that starts with the
     same prompt -- same model, folder and mode (plan mode's prompt and tools
     differ). Keyed by chat, as it used to be, each new chat started with a
@@ -2071,7 +2070,7 @@ def _cache_key(model_name: str | None, folder: str | None, permission_mode: str)
     chat reuses the last one's. Stable for a chat, so its own turns still
     hit. A short hash, so no path is sent to the provider."""
     spec = model_name or config.MODEL_NAME
-    root = Path(folder or config.DEFAULT_ROOT_DIR).resolve().as_posix()
+    root = "desktop" if desktop_mode else "chat" if chat_mode else Path(folder or config.DEFAULT_ROOT_DIR).resolve().as_posix()
     mode = "plan" if permission_mode == "plan" else "work"
     return "pos-" + hashlib.sha256(f"{spec}\n{root}\n{mode}".encode()).hexdigest()[:16]
 
@@ -2091,6 +2090,7 @@ def build_agent(
     extra_tools: list | None = None,
     allow_browser: bool = True,
     allow_desktop: bool = True,
+    chat_mode: bool = False,
     desktop_mode: bool = False,
     sandbox_level: str | None = None,
     trusted: bool = True,
@@ -2155,7 +2155,7 @@ def build_agent(
         # too: it goes through the same Responses API (/openai/responses),
         # which takes the field. See _cache_key for what the key is.
         **(
-            {"model_kwargs": {"prompt_cache_key": cache_key or _cache_key(model_name, root_dir, permission_mode)}}
+            {"model_kwargs": {"prompt_cache_key": cache_key or _cache_key(model_name, root_dir, permission_mode, chat_mode=chat_mode, desktop_mode=desktop_mode)}}
             if config.split_model(model_name or config.MODEL_NAME)[0] in ("openai", "azure_openai")
             else {}
         ),
@@ -2226,7 +2226,7 @@ def build_agent(
     mcp_tools, mcp_read_only = mcp.registry.snapshot()
     if not allow_browser:
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) != BROWSER_SERVER]
-    if not allow_desktop:
+    if not allow_desktop or not desktop_mode:
         mcp_tools = [t for t in mcp_tools if mcp.registry.server_of(t.name) != DESKTOP_SERVER]
     if desktop_mode:
         # Only what the desktop needs: a short prompt answers sooner.
@@ -2284,7 +2284,7 @@ def build_agent(
             backend=files_backend,
             tool_token_limit_before_evict=_result_token_limit(window),
             custom_tool_descriptions=SHORT_TOOL_DESCRIPTIONS,
-            tools=["read_file"] if desktop_mode else PLAN_FS_TOOLS if permission_mode == "plan" else None,
+            tools=["read_file"] if (desktop_mode or chat_mode) else PLAN_FS_TOOLS if permission_mode == "plan" else None,
         ),
     ]
     # Sources that don't exist are skipped, so this is safe for folders with
@@ -2342,7 +2342,7 @@ def build_agent(
     middleware.append(ToolJsonRetryMiddleware())
     middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))
     # Last, so the folder -- the only part that varies -- ends the system prompt.
-    middleware.append(FolderMiddleware(folder))
+    middleware.append(FolderMiddleware(folder, chat_mode=chat_mode))
 
     # Plan mode carries its own doc templates; the skills list would only
     # crowd a small model's context.
@@ -2351,9 +2351,9 @@ def build_agent(
     # Sorted by name inside the registry, so two builds list the same tools.
     tools.extend(mcp_tools)
     tools.extend(extra_tools)
-    if not desktop_mode:
+    if not desktop_mode and not chat_mode:
         tools.append(subagent.make_explore_tool(model, folder, stop=stop))
-    if not desktop_mode and thread_id and permission_mode not in ("plan", "read_only"):
+    if not desktop_mode and not chat_mode and thread_id and permission_mode not in ("plan", "read_only"):
         tools.extend(bg_procs.make_background_tools(folder, thread_id))
     if skills:
         tools.append(skills_mod.make_skill_tool(
@@ -2377,7 +2377,7 @@ def build_agent(
         # paths. File tools still call it `/` (RealPathMiddleware covers a
         # model that forgets).
         system_prompt=(GUIDE_PROMPT if guide_only else DESKTOP_PROMPT) if desktop_mode else system_prompt(
-            shell=permission_mode != "plan", network=shell_has_network(sandbox_cfg), sandboxed=sandbox_cfg.enabled,
+            shell=permission_mode != "plan" and not chat_mode, network=shell_has_network(sandbox_cfg), sandboxed=sandbox_cfg.enabled,
             limited=sandbox.prompt_note(sandbox_cfg),
             # The connectors this chat is offered (plan mode: read-only ones).
             connectors={mcp.registry.server_of(t.name) or "" for t in mcp_tools},

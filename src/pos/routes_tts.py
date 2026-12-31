@@ -8,8 +8,8 @@ WebSocket /tts/stream, one utterance per connection:
   server -> {"type": "meta", "sample_rate": N, "model": id, "voice": v}
             binary frames: 16-bit little-endian mono PCM at sample_rate
             {"type": "done"} | {"type": "error", "error": "..."}
-Today the whole message is sent before "end" (the 🔊 button). Live reading
-will send a reply's text as it streams, through the same messages.
+Supports both whole-message read-aloud (one "text" message before "end") and
+live streaming (multiple "text" messages sent as a reply streams before "end").
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
+import queue as thread_queue
 import threading
 from typing import Any
 
@@ -67,6 +69,7 @@ def _public(model: dict[str, Any]) -> dict[str, Any]:
         "gated": entry.get("gated", False),
         "repo": entry["repo"],
         "streaming": entry.get("streaming", False),
+        "recommended": bool(entry.get("recommended", False)),
         "speed_control": entry.get("speed_control", True),
         "notes": entry.get("notes", ""),
         "default_quant": entry["default_quant"],
@@ -102,7 +105,13 @@ async def tts_models():
 async def tts_voices(model_id: str | None = Query(default=None)):
     model = _selected(model_id)
     engine = tts_runtime.get_engine(model["engine"])
-    voices = await asyncio.to_thread(engine.voices, model) if tts_download.is_installed(model) else model.get("voices") or []
+
+    def _load_voices() -> list[dict[str, Any]]:
+        if tts_download.is_installed(model):
+            return engine.voices(model)
+        return list(model.get("voices") or [])
+
+    voices = await asyncio.to_thread(_load_voices)
     return {"model_id": model["id"], "default_voice": model.get("default_voice"),
             "voices": [{k: v for k, v in voice.items() if k != "file"} for voice in voices]}
 
@@ -220,28 +229,20 @@ async def tts_stream(ws: WebSocket):
             await _send_error(ws, str(exc.detail))
             return
         voice = start.get("voice") or (cfg.get("voice") if cfg.get("model") in (None, model["id"]) else None)
-        speed = float(start.get("speed") or cfg.get("speed") or 1.0)
+        raw_speed = start.get("speed")
+        if raw_speed is None:
+            raw_speed = cfg.get("speed")
+        speed = float(1.0 if raw_speed is None else raw_speed)
+        if not math.isfinite(speed):
+            await _send_error(ws, "Invalid speed.")
+            return
+        speed = min(tts_settings.SPEED_RANGE[1], max(tts_settings.SPEED_RANGE[0], speed))
         model = {**model, "_lang": cfg.get("language") or "en"}
 
-        parts: list[str] = []
-        size = 0
-        while True:
-            msg = await ws.receive_json()
-            kind = msg.get("type")
-            if kind == "text":
-                part = str(msg.get("text") or "")
-                size += len(part)
-                if size > MAX_TEXT_CHARS:
-                    await _send_error(ws, "That message is too long to read aloud.")
-                    return
-                parts.append(part)
-            elif kind == "end":
-                break
-            elif kind == "cancel":
-                return
         await ws.send_json({"type": "meta", "sample_rate": model["sample_rate"], "model": model["id"],
                             "voice": voice or model.get("default_voice")})
 
+        text_q: thread_queue.Queue[str | None] = thread_queue.Queue(maxsize=64)
         queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=64)
         loop = asyncio.get_running_loop()
 
@@ -250,30 +251,78 @@ async def tts_stream(ws: WebSocket):
             with contextlib.suppress(RuntimeError):
                 asyncio.run_coroutine_threadsafe(queue.put(item), loop).result()
 
+        def _signal_text_end() -> None:
+            # Non-blocking sentinel enqueue for cancellation/shutdown paths.
+            while True:
+                try:
+                    text_q.put_nowait(None)
+                    return
+                except thread_queue.Full:
+                    with contextlib.suppress(thread_queue.Empty):
+                        text_q.get_nowait()
+
+        async def _enqueue_text(item: str | None) -> bool:
+            while not cancel.is_set():
+                try:
+                    text_q.put_nowait(item)
+                    return True
+                except thread_queue.Full:
+                    await asyncio.sleep(0.01)
+            return False
+
         def _worker() -> None:
             try:
-                for chunk in tts_runtime.speak(model, "".join(parts), voice, speed, cancel):
-                    if cancel.is_set():
+                while not cancel.is_set():
+                    part = text_q.get()
+                    if part is None or cancel.is_set():
                         break
-                    _put(tts_runtime.to_pcm16(chunk))
+                    for chunk in tts_runtime.speak(model, part, voice, speed, cancel):
+                        if cancel.is_set():
+                            break
+                        _put(tts_runtime.to_pcm16(chunk))
             except Exception as exc:
                 log.exception("Read aloud failed")
                 _put(exc)
             finally:
                 _put(None)
 
-        async def _watch_cancel() -> None:
-            # A "cancel" message, or the client going away, stops synthesis.
+        async def _watch_input() -> None:
+            # Streams incoming "text" messages to the worker immediately so
+            # live voice mode can speak sentence 1 while the LLM writes sentence 2.
+            size = 0
             try:
                 while True:
                     msg = await ws.receive_json()
-                    if msg.get("type") == "cancel":
-                        break
+                    kind = msg.get("type")
+                    if kind == "text":
+                        part = str(msg.get("text") or "")
+                        size += len(part)
+                        if size > MAX_TEXT_CHARS:
+                            cancel.set()
+                            _signal_text_end()
+                            await queue.put(ValueError("That message is too long to read aloud."))
+                            return
+                        if part:
+                            if not await _enqueue_text(part):
+                                return
+                    elif kind == "end":
+                        if not await _enqueue_text(None):
+                            return
+                        # Keep listening for a mid-playback "cancel" until the socket closes.
+                        while True:
+                            msg = await ws.receive_json()
+                            if msg.get("type") == "cancel":
+                                cancel.set()
+                                return
+                    elif kind == "cancel":
+                        cancel.set()
+                        _signal_text_end()
+                        return
             except Exception:
-                pass
-            cancel.set()
+                cancel.set()
+                _signal_text_end()
 
-        watcher = asyncio.create_task(_watch_cancel())
+        watcher = asyncio.create_task(_watch_input())
         task = asyncio.create_task(asyncio.to_thread(_worker))
         try:
             while True:
@@ -289,7 +338,10 @@ async def tts_stream(ws: WebSocket):
                 await ws.send_json({"type": "done"})
         finally:
             cancel.set()
+            _signal_text_end()
             watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
             # Drain so a worker blocked on a full queue can finish.
             while not task.done():
                 with contextlib.suppress(asyncio.QueueEmpty):

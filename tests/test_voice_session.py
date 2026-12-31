@@ -251,6 +251,54 @@ def test_stop_command_interrupts_while_speaking(monkeypatch: pytest.MonkeyPatch)
         ws.send_json({"type": "end"})
 
 
+def test_stop_command_triggers_early_barge_in_before_barge_min_ms():
+    emitted: list[dict] = []
+
+    class StubSegmenter:
+        speech_ms = 50.0  # well below config.BARGE_MIN_MS (250 ms)
+
+    class StubStt:
+        kind = "stream"
+
+        def feed(self, arr):
+            return None
+
+        def piece(self, audio):
+            pass
+
+        def finish_turn(self):
+            return ""
+
+        def close(self):
+            pass
+
+    listener = Listener(StubSegmenter(), TurnPolicy(FakeTurnModel()), StubStt(), emitted.append)  # type: ignore[arg-type]
+    listener.set_speaking(True, "all forty tests pass")
+
+    # Non-command novel speech below BARGE_MIN_MS does not trigger early barge-in.
+    listener._maybe_early_barge_in("wait use the other file")
+    assert emitted == []
+
+    # "stop" triggers early barge-in immediately even when speech_ms < BARGE_MIN_MS.
+    listener._maybe_early_barge_in("Stop.")
+    assert emitted == [{"type": "barge_in"}]
+
+    # Reset speaking state and verify "stop listening" also triggers immediately.
+    emitted.clear()
+    listener.set_speaking(False)
+    listener.set_speaking(True, "all forty tests pass")
+    listener._maybe_early_barge_in("stop listening")
+    assert emitted == [{"type": "barge_in"}]
+
+    # Once speech_ms >= BARGE_MIN_MS (250 ms), novel non-command speech triggers early barge-in.
+    emitted.clear()
+    listener.set_speaking(False)
+    listener.set_speaking(True, "all forty tests pass")
+    listener._segmenter.speech_ms = float(config.BARGE_MIN_MS)  # type: ignore[attr-defined]
+    listener._maybe_early_barge_in("wait use the other file")
+    assert emitted == [{"type": "barge_in"}]
+
+
 def test_bad_frame_and_disconnect(monkeypatch: pytest.MonkeyPatch):
     tracker: dict = {"closed": False}
     monkeypatch.setattr(
@@ -269,3 +317,67 @@ def test_bad_frame_and_disconnect(monkeypatch: pytest.MonkeyPatch):
     assert tracker["closed_ev"].wait(timeout=2.0) is True
     assert tracker["closed"] is True
     assert tracker["stt"]._worker.is_alive() is False
+
+
+def test_rejects_cross_site_sec_fetch_site():
+    client = TestClient(app)
+    with pytest.raises(Exception):
+        with client.websocket_connect("/voice/session", headers={"sec-fetch-site": "cross-site"}):
+            pass
+
+
+def test_rejects_oversized_binary_and_text_frames(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(
+        routes_voice_session,
+        "make_listener",
+        _make_fake_listener_factory([0.0] * 10, []),
+    )
+    client = TestClient(app)
+    with client.websocket_connect("/voice/session") as ws:
+        ws.send_json({"type": "start"})
+        assert ws.receive_json()["type"] == "ready"
+        ws.send_bytes(b"\x00" * (routes_voice_session.MAX_AUDIO_FRAME_BYTES + 2))
+        err1 = ws.receive_json()
+        assert err1["type"] == "error" and "too large" in err1["message"].lower()
+
+        ws.send_text("x" * (routes_voice_session.MAX_TEXT_FRAME_BYTES + 1))
+        err2 = ws.receive_json()
+        assert err2["type"] == "error" and "too large" in err2["message"].lower()
+        ws.send_json({"type": "end"})
+
+
+def test_multi_piece_turn_resets_stt_before_transcribe_full():
+    calls: list[str] = []
+    emitted: list[dict] = []
+
+    class StubSeg:
+        last_speech_at = None
+
+        def turn_audio(self):
+            return np.ones(1600, dtype=np.float32)
+
+        def new_turn(self):
+            calls.append("new_turn")
+
+    class StubStt:
+        kind = "batch"
+        piece_count = 2
+
+        def reset(self):
+            calls.append("reset")
+
+        def finish_turn(self):
+            calls.append("finish_turn")
+            return "discarded"
+
+        def transcribe_full(self, audio):
+            calls.append("transcribe_full")
+            return "full transcript"
+
+        def close(self):
+            pass
+
+    listener = Listener(StubSeg(), TurnPolicy(FakeTurnModel()), StubStt(), emitted.append)  # type: ignore[arg-type]
+    listener._finish_turn()
+    assert calls == ["reset", "transcribe_full", "new_turn"]
+    assert any(e["type"] == "turn" and e["text"] == "full transcript" for e in emitted)

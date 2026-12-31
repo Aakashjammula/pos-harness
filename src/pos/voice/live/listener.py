@@ -69,10 +69,18 @@ class Listener:
         with self._lock:
             if not self._speaking or self._barged_in:
                 return
+        cmd = commands.match(text)
+        if cmd in ("stop", "stop_listening"):
+            with self._lock:
+                if self._speaking and not self._barged_in:
+                    self._barged_in = True
+                else:
+                    return
+            self._emit({"type": "barge_in"})
+            return
         if self._segmenter.speech_ms < config.BARGE_MIN_MS:
             return
-        cmd = commands.match(text)
-        if cmd in ("stop", "stop_listening") or self._passes_echo_guard(text):
+        if self._passes_echo_guard(text):
             with self._lock:
                 if self._speaking and not self._barged_in:
                     self._barged_in = True
@@ -125,10 +133,18 @@ class Listener:
 
     def _finish_turn(self) -> None:
         last_speech_at = getattr(self._segmenter, "last_speech_at", None)
-        text = self._stt.finish_turn().strip()
+        multi_piece = getattr(self._stt, "piece_count", 0) > 1
+        turn_audio = self._segmenter.turn_audio() if multi_piece and hasattr(self._segmenter, "turn_audio") else None
+        if multi_piece and turn_audio is not None and len(turn_audio) > 0 and hasattr(self._stt, "transcribe_full"):
+            self._stt.reset()
+            text = self._stt.transcribe_full(turn_audio).strip()
+        else:
+            text = self._stt.finish_turn().strip()
         self._segmenter.new_turn()
         speech_end_ms = max(0, round((time.monotonic() - last_speech_at) * 1000)) if last_speech_at is not None else 0
         with self._lock:
+            if self._closed:
+                return
             speaking = self._speaking
             already_barged = self._barged_in
             self._barged_in = False

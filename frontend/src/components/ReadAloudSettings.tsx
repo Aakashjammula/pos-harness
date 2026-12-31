@@ -138,8 +138,9 @@ export function ReadAloudSettings() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[13px] font-medium text-text">{m.label}</span>
+                      {m.recommended && <Tag tone="ok">Recommended</Tag>}
                       {m.license_custom && (
-                        <Tag tone="warn">{m.license.startsWith("CC-BY-NC") ? "Non-commercial" : m.license}</Tag>
+                        <Tag tone="warn">{m.license.startsWith("CC-BY-NC") || m.license.includes("Non-Commercial") ? "Non-commercial" : m.license}</Tag>
                       )}
                       {needsLogin && <Tag tone="warn">Needs login</Tag>}
                     </div>
@@ -291,7 +292,7 @@ export function ReadAloudSettings() {
 
       {anyGated && (
         <section>
-          <SectionTitle hint="Needed only to download Phonon, which asks you to accept its terms first.">
+          <SectionTitle hint="Needed only to download gated models (NeuTTS Mini 1, Phonon), which ask you to accept their terms first.">
             Hugging Face account
           </SectionTitle>
           <HuggingFaceLogin bare onChange={(h) => setHfLoggedIn(h.logged_in && !h.error)} />
