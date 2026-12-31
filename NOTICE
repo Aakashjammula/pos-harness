@@ -38,10 +38,12 @@ Original to pos (Apache License 2.0, as the rest of pos)
 Bundled in the web UI (src/pos/static)
 ------------------------------------------------------------------------------
 
-The built UI includes open-source JavaScript libraries under MIT, ISC, BSD
-and Apache-2.0 licenses, among them React, Next.js, react-markdown and
-Mermaid. DOMPurify (bundled with Mermaid) is dual-licensed MPL-2.0 or
-Apache-2.0 and is used under Apache-2.0.
+The built UI includes open-source JavaScript libraries under MIT, ISC, BSD,
+Apache-2.0, OFL-1.1, and EPL-2.0 licenses, among them React, Vite,
+react-markdown, JetBrains Mono (OFL-1.1), and Mermaid. DOMPurify (bundled with
+Mermaid) is dual-licensed MPL-2.0 or Apache-2.0 and is used under Apache-2.0.
+elkjs (bundled with Mermaid) is dual-licensed EPL-2.0 or GPL-3.0-or-later and
+is used under EPL-2.0 (source available at https://github.com/kieler/elkjs).
 
 ------------------------------------------------------------------------------
 Trademarks

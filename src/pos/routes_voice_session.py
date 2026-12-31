@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -13,6 +14,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from pos import voice
 from pos.http_headers import websocket_allowed
+from pos.tts import runtime as tts_runtime
 from pos.voice import download as voice_download
 from pos.voice import runtime as voice_runtime
 from pos.voice import settings as voice_settings
@@ -25,6 +27,13 @@ from pos.voice.live.vad import SileroVad
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["voice"])
+
+MAX_AUDIO_FRAME_BYTES = 65_536
+MAX_TEXT_FRAME_BYTES = 16_384
+OUT_QUEUE_MAXSIZE = 256
+
+_WARMUP_LOCK = threading.Lock()
+_WARMUP_ACTIVE = False
 
 
 def make_listener(
@@ -57,6 +66,35 @@ def make_listener(
     policy = TurnPolicy(SmartTurn(), wait=wait)
     stt = make_adapter(model, cfg)
     listener = Listener(segmenter, policy, stt, emit)
+
+    # Warm up STT + TTS in the background while the user starts speaking,
+    # keeping server boot lazy (0 RAM when Voice Mode is off) and Turn 1 fast.
+    def _warmup() -> None:
+        global _WARMUP_ACTIVE
+        try:
+            try:
+                rt.load(
+                    voice_download.model_file_path(model),
+                    str(cfg.get("device") or "auto"),
+                    need_bytes=model.get("vram_estimate_bytes"),
+                )
+            except Exception as exc:
+                log.debug("Background STT warmup skipped: %s", exc)
+            if cfg.get("speak_replies", True):
+                try:
+                    tts_runtime.warmup_selected()
+                except Exception as exc:
+                    log.debug("Background TTS warmup skipped: %s", exc)
+        finally:
+            with _WARMUP_LOCK:
+                _WARMUP_ACTIVE = False
+
+    with _WARMUP_LOCK:
+        start_warmup = not _WARMUP_ACTIVE
+        if start_warmup:
+            _WARMUP_ACTIVE = True
+    if start_warmup:
+        threading.Thread(target=_warmup, name="pos-voice-warmup", daemon=True).start()
     return listener, {"stt_kind": stt.kind, "model": str(model["id"])}
 
 
@@ -68,11 +106,20 @@ async def voice_session(ws: WebSocket) -> None:
     await ws.accept()
 
     loop = asyncio.get_running_loop()
-    out_q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    out_q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=OUT_QUEUE_MAXSIZE)
+
+    def _enqueue(ev: dict[str, Any] | None) -> None:
+        try:
+            out_q.put_nowait(ev)
+        except asyncio.QueueFull:
+            with contextlib.suppress(asyncio.QueueEmpty):
+                out_q.get_nowait()
+            with contextlib.suppress(asyncio.QueueFull):
+                out_q.put_nowait(ev)
 
     def _emit(ev: dict[str, Any]) -> None:
         with contextlib.suppress(RuntimeError):
-            loop.call_soon_threadsafe(out_q.put_nowait, ev)
+            loop.call_soon_threadsafe(_enqueue, ev)
 
     async def _sender() -> None:
         try:
@@ -88,6 +135,9 @@ async def voice_session(ws: WebSocket) -> None:
     listener: Listener | None = None
     try:
         raw_start = await ws.receive_text()
+        if len(raw_start.encode("utf-8")) > MAX_TEXT_FRAME_BYTES:
+            _emit({"type": "error", "message": "Message too large."})
+            return
         start = json.loads(raw_start)
         if not isinstance(start, dict) or start.get("type") != "start":
             _emit({"type": "error", "message": "Expected a start message."})
@@ -108,13 +158,20 @@ async def voice_session(ws: WebSocket) -> None:
                 break
             if msg.get("bytes") is not None:
                 pcm = msg["bytes"]
+                if len(pcm) > MAX_AUDIO_FRAME_BYTES:
+                    _emit({"type": "error", "message": "Audio frame too large."})
+                    continue
                 if len(pcm) % 2 != 0:
                     _emit({"type": "error", "message": "Audio frame must be 16-bit PCM (even byte length)."})
                     continue
                 await asyncio.to_thread(listener.frame, pcm)
             elif msg.get("text") is not None:
+                raw_text = msg["text"]
+                if len(raw_text.encode("utf-8")) > MAX_TEXT_FRAME_BYTES:
+                    _emit({"type": "error", "message": "Message too large."})
+                    continue
                 try:
-                    data = json.loads(msg["text"])
+                    data = json.loads(raw_text)
                 except json.JSONDecodeError:
                     _emit({"type": "error", "message": "Invalid JSON message."})
                     continue
@@ -133,10 +190,13 @@ async def voice_session(ws: WebSocket) -> None:
         _emit({"type": "error", "message": "Invalid message."})
     finally:
         if listener is not None:
-            with contextlib.suppress(Exception):
-                listener.close()
+            with contextlib.suppress(BaseException):
+                import anyio
+
+                with anyio.CancelScope(shield=True):
+                    await asyncio.to_thread(listener.close)
         with contextlib.suppress(RuntimeError):
-            out_q.put_nowait(None)
+            _enqueue(None)
         sender_task.cancel()
         with contextlib.suppress(BaseException):
             await sender_task

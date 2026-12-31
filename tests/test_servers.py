@@ -112,3 +112,30 @@ def test_tavily_extract_never_sends_local_addresses(monkeypatch):
     assert out.count("browser tool") == len(local)
     sent.clear()
     assert "browser tool" in asyncio.run(extract(["http://10.0.0.2/"])) and sent == []
+
+
+def test_search_outputs_are_capped(monkeypatch):
+    from pos.servers import browser, web
+
+    assert browser.MAX_CHARS == 5_000
+    assert web.SEARCH_MAX_CHARS == 6_000
+
+    big_results = [{"title": f"T{i}", "url": f"https://example.com/{i}", "content": "x" * 2_000} for i in range(6)]
+
+    class Client:
+        def __init__(self, *a, **k): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return None
+        async def get(self, url, params=None):
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"results": big_results})
+        async def post(self, url, json=None):
+            return SimpleNamespace(status_code=200, json=lambda: {"results": big_results})
+
+    monkeypatch.setattr(web.httpx, "AsyncClient", Client)
+    sx = web.searxng_server()._tool_manager.get_tool("searxng_web_search").fn
+    tv = web.tavily_server()._tool_manager.get_tool("tavily_search").fn
+    out_sx = asyncio.run(sx("query"))
+    out_tv = asyncio.run(tv("query"))
+    for out in (out_sx, out_tv):
+        assert len(out) < web.SEARCH_MAX_CHARS + 120
+        assert "Truncated at 6,000" in out

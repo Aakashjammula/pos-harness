@@ -43,7 +43,7 @@ def _client() -> TestClient:
 
 def test_catalog_entries_are_complete():
     models = tts.load_models()
-    assert [m["id"] for m in models] == ["kokoro-82m", "phonon-40m-en", "supertonic-3"]
+    assert [m["id"] for m in models] == ["neutts-mini-1", "kokoro-82m", "phonon-40m-en", "supertonic-3"]
     for m in models:
         for key in ("label", "engine", "repo", "languages", "license", "default_quant", "default_voice",
                     "sample_rate", "variants", "shared_files", "notes"):
@@ -71,7 +71,9 @@ def test_resolve_picks_a_size_and_adds_shared_files():
     assert k["size_bytes"] == sum(f["size_bytes"] for f in k["files"])
     assert tts.get_model("kokoro-82m", "nope")["quant"] == "INT8"
     assert tts.get_model("missing") is None
-    assert tts.default_model()["id"] == "kokoro-82m"
+    assert tts.default_model()["id"] == "neutts-mini-1"
+    neutts = tts._find("neutts-mini-1")
+    assert neutts["recommended"] and neutts["gated"] and neutts["streaming"] and not neutts["speed_control"]
 
 
 # --- text -----------------------------------------------------------------
@@ -188,10 +190,11 @@ def test_settings_validation_and_speed_clamp():
 def test_models_and_status_routes():
     c = _client()
     models = c.get("/tts/models").json()
-    assert [m["id"] for m in models] == ["kokoro-82m", "phonon-40m-en", "supertonic-3"]
+    assert [m["id"] for m in models] == ["neutts-mini-1", "kokoro-82m", "phonon-40m-en", "supertonic-3"]
+    assert models[0]["recommended"] is True
     assert all(not v["installed"] for m in models for v in m["variants"])
     st = c.get("/tts/status").json()
-    assert st["model"]["id"] == "kokoro-82m" and st["model"]["ready"] is False
+    assert st["model"]["id"] == "neutts-mini-1" and st["model"]["ready"] is False
     voices = c.get("/tts/voices", params={"model_id": "phonon-40m-en"}).json()
     assert "Easton" in {v["id"] for v in voices["voices"]} and "file" not in voices["voices"][0]
 
@@ -239,7 +242,7 @@ def test_socket_streams_pcm_for_a_message():
         ws.send_json({"type": "text", "text": "First sentence. Second **one**.\n\n```\ncode\n```"})
         ws.send_json({"type": "end"})
         meta = ws.receive_json()
-        assert meta == {"type": "meta", "sample_rate": 24000, "model": "kokoro-82m", "voice": "af_heart"}
+        assert meta == {"type": "meta", "sample_rate": 24000, "model": "neutts-mini-1", "voice": "af_heart"}
         frames = [ws.receive_bytes(), ws.receive_bytes()]
         assert ws.receive_json() == {"type": "done"}
     assert fake.spoken == ["First sentence.", "Second one."]
@@ -306,4 +309,116 @@ def test_unavailable_model_gives_a_clear_error():
 
 def test_catalog_json_is_valid_for_frontend():
     raw = json.loads((Path(tts.__file__).with_name("models.json")).read_text())
-    assert isinstance(raw, list) and len(raw) == 3
+    assert isinstance(raw, list) and len(raw) == 4
+
+
+def test_neutts_falls_back_when_voice_is_stale():
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    class FakeNeuTts:
+        SPEAKERS = {"arthur", "dave", "jo"}
+
+        def infer_stream(self, piece: str, speaker: str | None = None, language: str | None = None):
+            seen.append((piece, speaker, language))
+            yield np.zeros(8, dtype=np.float32)
+
+    engine = tts_runtime.NeuTtsEngine()
+    engine._tts = FakeNeuTts()
+    model = {"default_voice": "arthur", "languages": ["en"]}
+
+    # Stale Kokoro/Phonon voice ids fall back to model default ("arthur").
+    list(engine._speak(model, "Hi.", "af_heart", 1.0))
+    list(engine._speak({"languages": ["en"]}, "Hi again.", "Easton", 1.0))
+    # Valid NeuTTS speaker is preserved.
+    list(engine._speak(model, "Valid.", "dave", 1.0))
+
+    assert seen == [
+        ("Hi.", "arthur", "en"),
+        ("Hi again.", "arthur", "en"),
+        ("Valid.", "dave", "en"),
+    ]
+
+
+def test_socket_overlong_text_returns_error_without_deadlock():
+    from pos import routes_tts
+
+    tts_runtime.set_engine_override(_FakeEngine())
+    with _client().websocket_connect("/tts/stream") as ws:
+        ws.send_json({"type": "start"})
+        assert ws.receive_json()["type"] == "meta"
+        ws.send_json({"type": "text", "text": "a" * (routes_tts.MAX_TEXT_CHARS + 1)})
+        err = ws.receive_json()
+        assert err == {"type": "error", "error": "That message is too long to read aloud."}
+
+
+def test_socket_validates_and_clamps_speed():
+    speeds: list[float] = []
+
+    class RecordingEngine(_FakeEngine):
+        def _speak(self, model, piece, voice, speed):
+            speeds.append(speed)
+            yield np.full(16, 0.1, dtype=np.float32)
+
+    tts_runtime.set_engine_override(RecordingEngine())
+    with _client().websocket_connect("/tts/stream") as ws:
+        ws.send_json({"type": "start", "speed": 99.0})
+        assert ws.receive_json()["type"] == "meta"
+        ws.send_json({"type": "text", "text": "Hi."})
+        ws.send_json({"type": "end"})
+        ws.receive_bytes()
+        assert ws.receive_json() == {"type": "done"}
+    assert speeds == [tts_settings.SPEED_RANGE[1]]
+
+    with _client().websocket_connect("/tts/stream") as ws:
+        ws.send_json({"type": "start", "speed": "nan"})
+        err = ws.receive_json()
+        assert err["type"] == "error"
+
+
+def test_socket_rejects_cross_site_sec_fetch_site():
+    tts_runtime.set_engine_override(_FakeEngine())
+    with pytest.raises(WebSocketDisconnect) as e:
+        with _client().websocket_connect("/tts/stream", headers={"sec-fetch-site": "cross-site"}) as ws:
+            ws.receive_json()
+    assert e.value.code == 4401
+
+
+def test_tts_engine_load_fast_path_and_idle_timer(monkeypatch):
+    avail_calls = 0
+    installed_calls = 0
+    idle_calls = 0
+
+    class CountingEngine(tts_runtime.TtsEngine):
+        id = "counting"
+
+        def available(self) -> bool:
+            nonlocal avail_calls
+            avail_calls += 1
+            return True
+
+        def _load(self, model, folder) -> None:
+            pass
+
+        def _speak(self, model, piece, voice, speed):
+            yield np.zeros(8, dtype=np.float32)
+
+    def _spy_installed(_m):
+        nonlocal installed_calls
+        installed_calls += 1
+        return True
+
+    monkeypatch.setattr(tts_download, "is_installed", _spy_installed)
+    eng = CountingEngine()
+
+    def _spy_used():
+        nonlocal idle_calls
+        idle_calls += 1
+
+    monkeypatch.setattr(eng._idle, "used", _spy_used)
+    model = tts.default_model()
+
+    eng.load(model)
+    eng.load(model)  # fast-path: no extra available() / is_installed() calls
+    assert avail_calls == 1
+    assert installed_calls == 1
+    assert idle_calls == 2

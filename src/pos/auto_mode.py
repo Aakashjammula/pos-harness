@@ -214,6 +214,19 @@ def _record(tool: str, args: dict[str, Any], verdict: Verdict, started: float) -
     return verdict
 
 
+def _invoke_kwargs(fn: Any) -> dict[str, Any]:
+    import inspect
+    from pos import meter
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "config" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return {"config": {"metadata": {meter.KIND_KEY: meter.AUTO_MODE}}}
+    return {}
+
+
 def review(model: Any, folder: str | None, messages: list[Any], tool: str, args: dict[str, Any]) -> Verdict:
     import time
 
@@ -221,7 +234,7 @@ def review(model: Any, folder: str | None, messages: list[Any], tool: str, args:
     if _too_long(tool, args):
         return _record(tool, args, Verdict(False, _TOO_LONG), started)
     try:
-        verdict = _verdict(model.invoke(_prompt(folder, messages, tool, args)))
+        verdict = _verdict(model.invoke(_prompt(folder, messages, tool, args), **_invoke_kwargs(model.invoke)))
     except Exception as exc:  # noqa: BLE001 -- a failed check blocks, as Claude Code does
         logger.warning("auto mode check failed: %s", exc)
         verdict = Verdict(False, f"the safety check could not run ({type(exc).__name__}), so the action was blocked")
@@ -235,7 +248,7 @@ async def areview(model: Any, folder: str | None, messages: list[Any], tool: str
     if _too_long(tool, args):
         return _record(tool, args, Verdict(False, _TOO_LONG), started)
     try:
-        verdict = _verdict(await model.ainvoke(_prompt(folder, messages, tool, args)))
+        verdict = _verdict(await model.ainvoke(_prompt(folder, messages, tool, args), **_invoke_kwargs(model.ainvoke)))
     except Exception as exc:  # noqa: BLE001
         logger.warning("auto mode check failed: %s", exc)
         verdict = Verdict(False, f"the safety check could not run ({type(exc).__name__}), so the action was blocked")

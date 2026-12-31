@@ -20,6 +20,7 @@ export interface TtsModel {
   gated: boolean;
   repo: string;
   streaming: boolean;
+  recommended?: boolean;
   speed_control: boolean;
   notes: string;
   default_quant: string;
@@ -132,11 +133,11 @@ class ReadAloudPlayer {
     for (const fn of this.listeners) fn();
   }
 
-  /** Reads `text` aloud; stops whatever was playing. Call from a click (audio needs a user gesture). */
-  play(key: string, text: string) {
+  /** Opens a live streaming TTS session so sentences can be pushed as the LLM writes them. */
+  openStream(key: string): { push: (text: string) => void; end: () => void; stop: () => void } {
     this.stop();
-    // Created inside the click, so the browser lets it play.
     const ctx = new AudioContext();
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
     this.ctx = ctx;
     this.nextTime = 0;
     this.serverDone = false;
@@ -147,13 +148,25 @@ class ReadAloudPlayer {
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 
+    const pending: string[] = [];
+    let ended = false;
+
+    const flush = () => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      while (pending.length) {
+        ws.send(JSON.stringify({ type: "text", text: pending.shift() }));
+      }
+      if (ended) {
+        ws.send(JSON.stringify({ type: "end" }));
+      }
+    };
+
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: "start" }));
-      ws.send(JSON.stringify({ type: "text", text }));
-      ws.send(JSON.stringify({ type: "end" }));
+      flush();
     };
     ws.onmessage = (ev) => {
-      if (this.ws !== ws) return; // an older session
+      if (this.ws !== ws) return;
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         if (msg.type === "meta") this.sampleRate = msg.sample_rate;
@@ -173,11 +186,35 @@ class ReadAloudPlayer {
       if (ev.code === 4401) this.fail("Not signed in to pos. Reload the page.");
       else if (!this.serverDone && this.snap.state !== "error") this.fail("Read aloud stopped unexpectedly.");
     };
+
+    return {
+      push: (text: string) => {
+        if (this.ws !== ws || ended || !text.trim()) return;
+        pending.push(text);
+        flush();
+      },
+      end: () => {
+        if (this.ws !== ws || ended) return;
+        ended = true;
+        flush();
+      },
+      stop: () => {
+        if (this.ws === ws) this.stop();
+      },
+    };
+  }
+
+  /** Reads `text` aloud; stops whatever was playing. Call from a click (audio needs a user gesture). */
+  play(key: string, text: string) {
+    const stream = this.openStream(key);
+    stream.push(text);
+    stream.end();
   }
 
   private enqueue(pcm: Int16Array) {
     const ctx = this.ctx;
     if (!ctx || pcm.length === 0) return;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
     const buf = ctx.createBuffer(1, pcm.length, this.sampleRate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
@@ -250,6 +287,16 @@ export function speakText(
   text: string,
   callbacks?: { onStart?: () => void; onEnd?: () => void },
 ): { stop: () => void } {
+  const stream = speakStream(callbacks);
+  stream.push(text);
+  stream.end();
+  return { stop: stream.stop };
+}
+
+/** Stream sentences into the shared ReadAloudPlayer as the LLM generates them. */
+export function speakStream(
+  callbacks?: { onStart?: () => void; onEnd?: () => void },
+): { push: (text: string) => void; end: () => void; stop: () => void } {
   const key = `voice-mode-${++speakSeq}`;
   let started = false;
   let finished = false;
@@ -263,6 +310,8 @@ export function speakText(
     callbacks?.onEnd?.();
   };
 
+  const handle = readAloud.openStream(key);
+
   unsub = readAloud.subscribe(() => {
     const snap = readAloud.getSnapshot();
     if (snap.key === key) {
@@ -272,18 +321,20 @@ export function speakText(
       } else if (snap.state === "error" || snap.state === "idle") {
         finish();
       }
-    } else if (snap.key !== null || started) {
+    } else {
       finish();
     }
   });
 
-  readAloud.play(key, text);
-
   return {
+    push: (text: string) => {
+      if (!finished) handle.push(text);
+    },
+    end: () => {
+      if (!finished) handle.end();
+    },
     stop: () => {
-      if (readAloud.getSnapshot().key === key) {
-        readAloud.stop();
-      }
+      handle.stop();
       finish();
     },
   };

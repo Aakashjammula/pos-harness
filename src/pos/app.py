@@ -717,6 +717,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Servers start in the background so a slow or hanging one never
         # delays the app; their tools join chats once they are up.
         starting = asyncio.create_task(asyncio.to_thread(_start_mcp))
+        app.state.mcp_starting = starting
         loading = asyncio.create_task(asyncio.to_thread(_load_provider_sdks))
         # The timer for scheduled tasks: needs the checkpointer, so it starts
         # here and stops before the checkpointer closes.
@@ -1168,6 +1169,13 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             # An untrusted folder's commands always run sandboxed (no host
             # added: its settings can't open any).
             chat_level = "on"
+        if is_chat_mode and not body.desktop_mode:
+            # Pure Chat mode only allows Manual ("default") or Auto ("auto").
+            if permission_mode not in ("default", "auto"):
+                permission_mode = "default"
+        if body.desktop_mode and permission_mode == "bypassPermissions":
+            # Desktop mode never runs with bypassPermissions (matches routes_bubble.py).
+            permission_mode = "auto"
         project_ctx = ""
         if is_chat_mode:
             try:
@@ -1214,6 +1222,11 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             if "stream_exec" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
                 build_kwargs["stream_exec"] = stream_exec
         try:
+            # If initial MCP startup is still in flight right after boot, wait
+            # briefly so Turn 1 gets the same stable tool list as Turn 2.
+            mcp_starting = getattr(app.state, "mcp_starting", None)
+            if mcp_starting is not None and not mcp_starting.done():
+                await asyncio.to_thread(mcp.registry.wait_ready, 2.5)
             # Off the event loop, like every other slow step here: a
             # blocked loop can't even read a /chat/stop request.
             agent = await asyncio.to_thread(
@@ -1238,6 +1251,7 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
                 ),
                 allow_browser=unattended.allow_browser if unattended is not None else True,
                 allow_desktop=unattended is None,  # never with nobody watching
+                chat_mode=is_chat_mode,
                 desktop_mode=body.desktop_mode and unattended is None,
                 sandbox_level=chat_level,
                 trusted=not restricted,

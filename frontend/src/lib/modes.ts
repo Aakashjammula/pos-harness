@@ -22,6 +22,11 @@ export const PERMISSION_MODES: { key: PermissionMode; label: string; detail: str
   },
 ];
 
+export const CHAT_PERMISSION_MODES: { key: PermissionMode; label: string; detail: string }[] = [
+  { key: "default", label: "Manual", detail: "Asks before running tools and web actions." },
+  { key: "auto", label: "Auto", detail: "Runs tools without routine prompts; risky actions still ask." },
+];
+
 export const MODE_LABELS = Object.fromEntries(PERMISSION_MODES.map((m) => [m.key, m.label])) as Record<PermissionMode, string>;
 
 /** What a new chat starts in, as in the Claude Code app. */

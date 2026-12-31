@@ -88,7 +88,21 @@ def _isolated_voice_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     voice_runtime.set_runtime_override(None)
 
 
+def _fake_model(model: dict[str, Any], payload: bytes) -> dict[str, Any]:
+    out = {**model, "size_bytes": len(payload), "sha256": ""}
+    if out.get("files"):
+        out["files"] = [{"path": f["path"], "size_bytes": len(payload), "sha256": ""} for f in out["files"]]
+    return out
+
+
 def _install_fake_model(model: dict[str, Any], content: bytes = b"fake-gguf") -> Path:
+    if model.get("files"):
+        mdir = voice_download.model_dir(model)
+        for f in model["files"]:
+            p = mdir / f["path"]
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(content)
+        return mdir
     path = voice_download.model_file_path(model)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
@@ -141,10 +155,10 @@ def test_status_and_transcribe_when_extra_missing():
 def test_transcribe_with_fake_runtime_caps_and_recordings(monkeypatch):
     fake = _FakeRuntime(available=True, has_gpu=True, reply="testing one two")
     voice_runtime.set_runtime_override(fake)
-    model = voice.default_model()
     payload = b"x" * 128
-    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: {**model, "size_bytes": len(payload)})
-    monkeypatch.setattr(voice, "default_model", lambda _quant=None: {**model, "size_bytes": len(payload)})
+    model = _fake_model(voice.default_model(), payload)
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: model)
+    monkeypatch.setattr(voice, "default_model", lambda _quant=None: model)
     _install_fake_model(model, payload)
 
     client = TestClient(app)
@@ -191,10 +205,10 @@ def test_transcribe_with_fake_runtime_caps_and_recordings(monkeypatch):
 def test_gpu_unavailable_error(monkeypatch):
     fake = _FakeRuntime(available=True, has_gpu=False)
     voice_runtime.set_runtime_override(fake)
-    model = voice.default_model()
     payload = b"y" * 64
-    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: {**model, "size_bytes": len(payload)})
-    monkeypatch.setattr(voice, "default_model", lambda _quant=None: {**model, "size_bytes": len(payload)})
+    model = _fake_model(voice.default_model(), payload)
+    monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: model)
+    monkeypatch.setattr(voice, "default_model", lambda _quant=None: model)
     _install_fake_model(model, payload)
 
     client = TestClient(app)
@@ -406,11 +420,13 @@ def test_model_catalog_entries_are_complete():
     import re
 
     models = voice.load_models()
-    assert models[0]["id"] == "cohere-transcribe-2.0-nano"  # stays the default
+    assert models[0]["id"] == "cohere-transcribe-2.0-nano"  # default model
     ids = [m["id"] for m in models]
     assert len(ids) == len(set(ids))
     for m in models:
-        assert m["runtime"] == "transcribe_cpp" and m["repo"].startswith("handy-computer/"), m["id"]
+        assert m["runtime"] in {"transcribe_cpp", "tinyasr_litert"}, m["id"]
+        if m["runtime"] == "transcribe_cpp":
+            assert m["repo"].startswith("handy-computer/"), m["id"]
         assert m["languages"], m["id"]
         assert set(m["roles"]) <= {"draft", "final"} and m["roles"], m["id"]
         assert m["tier"] in {"low", "mid", "high", "very_high"}, m["id"]
@@ -418,8 +434,14 @@ def test_model_catalog_entries_are_complete():
         quants = [v["quant"] for v in m["variants"]]
         assert m["default_quant"] in quants and len(quants) == len(set(quants)), m["id"]
         for v in m["variants"]:
-            assert re.fullmatch(r"[0-9a-f]{64}", v["sha256"]), (m["id"], v["quant"])
-            assert v["size_bytes"] > 0 and v["file"].endswith(".gguf"), (m["id"], v["quant"])
+            if "files" in v:
+                assert v["files"], (m["id"], v["quant"])
+                for f in v["files"]:
+                    assert re.fullmatch(r"[0-9a-f]{64}", f["sha256"]), (m["id"], v["quant"], f["path"])
+                    assert f["size_bytes"] > 0, (m["id"], v["quant"], f["path"])
+            else:
+                assert re.fullmatch(r"[0-9a-f]{64}", v["sha256"]), (m["id"], v["quant"])
+                assert v["size_bytes"] > 0 and v["file"].endswith(".gguf"), (m["id"], v["quant"])
 
 
 def test_choosing_a_size_resolves_file_and_migrates_old_folder(tmp_path):
@@ -439,7 +461,8 @@ def test_choosing_a_size_resolves_file_and_migrates_old_folder(tmp_path):
     saved = voice_settings.save({"quant": "q5_k_m"})
     assert saved["quant"] == "Q5_K_M"
     listing = TestClient(app).get("/voice/models").json()
-    assert {v["quant"] for v in listing[0]["variants"]} >= {"Q4_K_M", "Q8_0"}
+    nano_entry = next(m for m in listing if m["id"] == "cohere-transcribe-2.0-nano")
+    assert {v["quant"] for v in nano_entry["variants"]} >= {"Q4_K_M", "Q8_0"}
 
 
 def test_download_falls_back_to_mirror_and_resumes(monkeypatch):
@@ -502,7 +525,7 @@ def test_every_catalog_file_is_downloadable():
 def _use_small_fake_model(monkeypatch) -> None:
     """Point the selected model at a tiny installed file of the right size."""
     payload = b"fake-gguf"
-    model = {**voice.default_model(), "size_bytes": len(payload), "sha256": ""}
+    model = _fake_model(voice.default_model(), payload)
     monkeypatch.setattr(voice, "get_model", lambda _id=None, _quant=None: model)
     monkeypatch.setattr(voice, "default_model", lambda _quant=None: model)
     _install_fake_model(model, payload)
@@ -872,3 +895,58 @@ def test_voice_mode_settings_defaults_and_validation():
     r4 = client.put("/voice/settings", json={"idle_minutes": 999})
     assert r4.status_code == 200
     assert r4.json()["idle_minutes"] == 60
+
+
+def test_download_safe_rel_path_symlinks_and_gated_mirrors(tmp_path, monkeypatch):
+    # Path traversal and absolute paths are rejected.
+    base = tmp_path / "models" / "m1"
+    base.mkdir(parents=True)
+    for bad in ("../evil.bin", "a/../../evil.bin", "/etc/passwd", "", "."):
+        with pytest.raises(voice_download.DownloadError):
+            voice_download._safe_rel_path(base, bad)
+
+    # A symlinked top-level model directory is still allowed.
+    real_dir = tmp_path / "real-model"
+    real_dir.mkdir()
+    link_dir = tmp_path / "models" / "linked"
+    try:
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
+    resolved = voice_download._safe_rel_path(link_dir, "weights.bin")
+    assert resolved == link_dir / "weights.bin"
+
+    # A symlinked file inside the model directory is rejected on download and skipped on delete.
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"keep-me")
+    (real_dir / "weights.bin.partial").symlink_to(outside)
+    m = {"id": "linked", "repo": "org/m", "file": "weights.bin", "size_bytes": 10, "sha256": "", "_dir": str(link_dir)}
+    with pytest.raises(voice_download.DownloadError, match="symlink"):
+        list(voice_download.download_model(m, transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=b"0" * 10))))
+    assert voice_download.delete_model(m) is False
+    assert outside.read_bytes() == b"keep-me"
+
+    # Gated models skip mirrors in source_urls() and _sub_jobs() only marks own-repo files gated.
+    monkeypatch.setenv("POS_VOICE_MIRRORS", "user/mirror")
+    gated_model = {
+        "id": "g1",
+        "repo": "org/gated",
+        "gated": True,
+        "file": "m.gguf",
+        "files": [
+            {"path": "m.gguf", "size_bytes": 10},
+            {"path": "other.bin", "size_bytes": 10, "repo": "org/public"},
+            {"path": "ext.bin", "size_bytes": 10, "url": "https://example.com/ext.bin"},
+        ],
+    }
+    assert len(voice_download.source_urls(gated_model)) == 1
+    jobs = voice_download._sub_jobs(gated_model)
+    assert [j["gated"] for j in jobs] == [True, False, False]
+
+
+def test_tinyasr_top_k_and_sanitize():
+    from pos.voice import tinyasr_backend as tb
+
+    arr = np.array([0.1, 0.9, 0.3, 0.8, 0.2, 0.7], dtype=np.float32)
+    assert list(tb._top_k(arr, 3)) == list(np.argsort(-arr)[:3])
+    assert list(tb._top_k(arr, 10)) == list(np.argsort(-arr))

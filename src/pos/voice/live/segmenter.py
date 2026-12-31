@@ -52,6 +52,7 @@ class Segmenter:
         self._pad_samples = int(config.PAD_MS * self._sr // 1000)
         self._piece_cap_samples = int(config.PIECE_CAP_S * self._sr)
         self._turn_tail_samples = int(config.TURN_INPUT_S * self._sr)
+        self._turn_cap_samples = int(config.MAX_DURATION_SECONDS * self._sr)
 
         self._pending = np.empty(0, dtype=np.float32)
         self._preroll: deque[np.ndarray] = deque()
@@ -65,7 +66,8 @@ class Segmenter:
         self._cand_ms = 0.0
         self._piece: list[np.ndarray] = []
         self._piece_samples = 0
-        self._turn: list[np.ndarray] = []
+        self._turn: deque[np.ndarray] = deque()
+        self._turn_samples = 0
 
         self._silence_ms = 0.0
         self._next_silence_tick_ms = 0.0
@@ -85,7 +87,7 @@ class Segmenter:
     def turn_audio(self) -> np.ndarray:
         if not self._turn:
             return np.empty(0, dtype=np.float32)
-        return np.concatenate(self._turn)
+        return np.concatenate(tuple(self._turn))
 
     def new_turn(self) -> None:
         self._in_turn = False
@@ -96,10 +98,26 @@ class Segmenter:
         self._piece.clear()
         self._piece_samples = 0
         self._turn.clear()
+        self._turn_samples = 0
         self._silence_ms = 0.0
         self._next_silence_tick_ms = 0.0
         self._speech_ms_in_turn = 0.0
         self._last_speech_at = None
+
+    def _append_turn(self, chunk: np.ndarray) -> None:
+        if len(chunk) == 0:
+            return
+        self._turn.append(chunk)
+        self._turn_samples += len(chunk)
+        while self._turn and self._turn_samples > self._turn_cap_samples:
+            excess = self._turn_samples - self._turn_cap_samples
+            head = self._turn[0]
+            if len(head) <= excess:
+                self._turn.popleft()
+                self._turn_samples -= len(head)
+            else:
+                self._turn[0] = head[excess:]
+                self._turn_samples -= excess
 
     def _push_preroll(self, window: np.ndarray) -> None:
         self._preroll.append(window)
@@ -158,10 +176,14 @@ class Segmenter:
                     self._piece_samples = sum(len(c) for c in self._piece)
                     if not self._in_turn:
                         self._in_turn = True
-                        self._turn = list(self._piece)
+                        self._turn.clear()
+                        self._turn_samples = 0
+                        for c in self._piece:
+                            self._append_turn(c)
                         events.append(Speech())
                     else:
-                        self._turn.extend(self._cand)
+                        for c in self._cand:
+                            self._append_turn(c)
                     self._speech_ms_in_turn += self._cand_ms
                     self._last_speech_at = time.monotonic()
                     self._cand.clear()
@@ -172,12 +194,12 @@ class Segmenter:
                     for c in self._cand:
                         self._push_preroll(c)
                         if self._waiting_pause:
-                            self._turn.append(c)
+                            self._append_turn(c)
                     self._cand.clear()
                     self._cand_ms = 0.0
                 self._push_preroll(window)
                 if self._waiting_pause:
-                    self._turn.append(window)
+                    self._append_turn(window)
                     self._silence_ms += self._win_ms
                     if self._silence_ms >= self._next_silence_tick_ms:
                         events.append(Silence(ms=int(round(self._silence_ms))))
@@ -188,7 +210,7 @@ class Segmenter:
         # Currently in speech: apply hysteresis.
         self._piece.append(window)
         self._piece_samples += len(window)
-        self._turn.append(window)
+        self._append_turn(window)
 
         if prob >= config.VAD_END_THRESHOLD:
             self._silence_ms = 0.0

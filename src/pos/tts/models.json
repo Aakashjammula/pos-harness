@@ -1,5 +1,84 @@
 [
   {
+    "id": "neutts-mini-1",
+    "label": "NeuTTS Mini 1",
+    "engine": "neutts",
+    "repo": "neuphonic/neutts-mini-1",
+    "revision": "63e0677cc343cc022d7ed74c61530c768868de39",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "es",
+      "pt",
+      "it",
+      "ko",
+      "zh",
+      "ja"
+    ],
+    "license": "Neuphonic-Non-Commercial",
+    "license_custom": true,
+    "gated": true,
+    "streaming": true,
+    "recommended": true,
+    "notes": "Recommended. Ultra-fast on-device CPU streaming TTS (~122 MB, ~115 ms first audio, 20 voices, 9 languages).",
+    "default_quant": "Q8_0",
+    "default_voice": "arthur",
+    "sample_rate": 24000,
+    "variants": [
+      {
+        "quant": "Q8_0",
+        "files": [
+          {
+            "path": "neutts-backbone-q8_0.gguf",
+            "size_bytes": 54083840,
+            "sha256": "03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119"
+          },
+          {
+            "path": "neutts-decoder-q8_0.gguf",
+            "size_bytes": 24452704,
+            "sha256": "3d08dd4dc9ba827b15aa14dc6e3f84bf5fee78d72f4e70ceb204090025bdc72d"
+          },
+          {
+            "path": "neutts-voice-encoder-q8_0.gguf",
+            "size_bytes": 49207712,
+            "sha256": "716fae94ff76eabd4dca162e6b07f37f4c8b020478bf67ee84dc0b7f9a7a4f08"
+          }
+        ]
+      }
+    ],
+    "shared_files": [
+      {
+        "path": "config.json",
+        "size_bytes": 209,
+        "sha256": "ec547e9ac8d964987062919bbc89c9d5145ca7190f8dd7f517041ec6805ee574"
+      }
+    ],
+    "voices": [
+      {"id": "arthur", "label": "Arthur", "locale": "en"},
+      {"id": "nora", "label": "Nora", "locale": "en"},
+      {"id": "jonas", "label": "Jonas", "locale": "de"},
+      {"id": "lena", "label": "Lena", "locale": "de"},
+      {"id": "javier", "label": "Javier", "locale": "es"},
+      {"id": "valeria", "label": "Valeria", "locale": "es"},
+      {"id": "camille", "label": "Camille", "locale": "fr"},
+      {"id": "louis", "label": "Louis", "locale": "fr"},
+      {"id": "elise", "label": "Elise", "locale": "fr"},
+      {"id": "giulia", "label": "Giulia", "locale": "it"},
+      {"id": "luca", "label": "Luca", "locale": "it"},
+      {"id": "haruka", "label": "Haruka", "locale": "ja"},
+      {"id": "ren", "label": "Ren", "locale": "ja"},
+      {"id": "minji", "label": "Minji", "locale": "ko"},
+      {"id": "junho", "label": "Junho", "locale": "ko"},
+      {"id": "rafael", "label": "Rafael", "locale": "pt"},
+      {"id": "sofia", "label": "Sofia", "locale": "pt"},
+      {"id": "wei", "label": "Wei", "locale": "zh"},
+      {"id": "lin", "label": "Lin", "locale": "zh"},
+      {"id": "jun", "label": "Jun", "locale": "zh"}
+    ],
+    "speed_control": false
+  },
+  {
     "id": "kokoro-82m",
     "label": "Kokoro 82M",
     "engine": "kokoro_onnx",

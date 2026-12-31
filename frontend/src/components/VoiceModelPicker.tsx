@@ -59,10 +59,10 @@ function machineTier(hw: SystemHardware | null, usage: SystemUsage | null): Mode
 // Best final-pass model per tier, in order of preference; the first that
 // supports the chosen language wins.
 const PREFERRED: Record<ModelTier, string[]> = {
-  low: ["moonshine-streaming-small", "sensevoice-small", "qwen3-asr-0.6b"],
+  low: ["tinyasr-en", "moonshine-streaming-small", "sensevoice-small", "qwen3-asr-0.6b"],
   mid: ["cohere-transcribe-2.0-nano", "qwen3-asr-0.6b", "parakeet-tdt-0.6b-v3", "whisper-large-v3-turbo"],
   high: ["cohere-transcribe-2.0-nano", "qwen3-asr-1.7b", "nemotron-3.5-asr-streaming-0.6b", "whisper-large-v3-turbo"],
-  very_high: ["cohere-transcribe-2.0", "qwen3-asr-1.7b", "whisper-large-v3-turbo"],
+  very_high: ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0", "qwen3-asr-1.7b", "whisper-large-v3-turbo"],
 };
 
 function recommendedId(models: CatalogModel[], tier: ModelTier, language: string): string | null {

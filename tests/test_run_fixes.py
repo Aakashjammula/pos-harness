@@ -198,7 +198,7 @@ def test_headless_rejection_says_why_and_what_to_do():
     assert "folder" in agent.headless_reject_message({"name": "delete", "args": {"path": "/build"}})
 
 
-def test_browser_tools_join_after_the_first_page_and_duplicates_drop():
+def test_browser_tools_stay_stable_from_turn_one_and_duplicates_drop():
     from types import SimpleNamespace
 
     from langchain_core.messages import AIMessage, HumanMessage
@@ -217,12 +217,13 @@ def test_browser_tools_join_after_the_first_page_and_duplicates_drop():
     mw = agent.LeanToolsMiddleware()
     sent = []
     mw.wrap_model_call(Req(tools=tools, messages=[HumanMessage("hi")]), lambda r: sent.append([t["name"] for t in r.tools]))
-    assert sent[-1] == ["read_file", "mcp__playwright__browser_navigate", "mcp__searxng__web_url_read",
-                        "mcp__tavily__tavily_search"]
+    expected = ["read_file", "mcp__playwright__browser_navigate", "mcp__playwright__browser_click",
+                "mcp__playwright__browser_type", "mcp__searxng__web_url_read", "mcp__tavily__tavily_search"]
+    assert sent[-1] == expected
     opened = [HumanMessage("hi"), AIMessage("", tool_calls=[{"name": "mcp__playwright__browser_navigate",
                                                               "args": {"url": "https://x.io"}, "id": "1"}])]
     mw.wrap_model_call(Req(tools=tools, messages=opened), lambda r: sent.append([t["name"] for t in r.tools]))
-    assert "mcp__playwright__browser_click" in sent[-1] and "mcp__tavily__tavily_extract" not in sent[-1]
+    assert sent[-1] == expected  # tool list stays identical across turns to preserve KV cache
 
 
 def test_headless_finish_check_nudges_a_question_once():

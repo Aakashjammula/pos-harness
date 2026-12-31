@@ -36,9 +36,9 @@ from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP
 
-# Characters of page text per snapshot (about 2,000 tokens; a small local
+# Characters of page text per snapshot (about 1,250 tokens; a small local
 # model's whole window may be 32K). After a click or typing, less: see `brief`.
-MAX_CHARS = 8_000
+MAX_CHARS = 5_000
 BRIEF_TEXT_CHARS = 1_500
 # Controls listed after an action: a menu-heavy page has hundreds.
 BRIEF_CONTROLS_CHARS = 3_000
@@ -316,7 +316,7 @@ def browser_server(headed: bool = False) -> FastMCP:
 
     @server.tool()
     async def browser_navigate(url: str) -> str:
-        """Open a URL in the browser."""
+        """Open a URL in the browser and return its page snapshot (no need to call browser_snapshot after)."""
         target = url.strip()
         parts = urlsplit(target)
         if parts.scheme not in ("http", "https"):
@@ -363,7 +363,7 @@ def browser_server(headed: bool = False) -> FastMCP:
 
     @server.tool()
     async def browser_wait_for(time: float | None = None, text: str | None = None, textGone: str | None = None) -> str:
-        """Wait some seconds, or until text appears or disappears."""
+        """Wait some seconds, or until text appears or disappears, and return the page snapshot."""
         page = await b.ensure()
         if text:
             await page.get_by_text(text).first.wait_for(state="visible", timeout=TIMEOUT_MS * 3)
@@ -375,7 +375,7 @@ def browser_server(headed: bool = False) -> FastMCP:
 
     @server.tool()
     async def browser_navigate_back() -> str:
-        """Go back to the previous page."""
+        """Go back to the previous page and return its page snapshot."""
         await (await b.ensure()).go_back()
         return await b.snapshot()
 

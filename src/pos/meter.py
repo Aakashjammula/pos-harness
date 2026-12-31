@@ -36,6 +36,7 @@ COMPACTION = "compaction"  # summarizing a long chat to fit the window
 RETRY = "retry"  # EmptyReplyMiddleware asking again after an empty reply
 TITLE = "title"  # naming a new chat (see app._add_title_usage)
 EXPLORE = "explore"  # the explore_codebase subagent's own rounds (subagent.py)
+AUTO_MODE = "auto_mode"  # safety classifier checks (auto_mode.py)
 
 # Run metadata naming a call's kind outright, for callers whose calls look
 # like chat rounds from here: the explorer's are ordinary tool-calling

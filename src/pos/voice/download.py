@@ -43,8 +43,9 @@ def source_urls(model: dict[str, Any], base_url: str | None = None) -> list[str]
     root = (base_url or HF_BASE_URL).rstrip("/")
     revision = model.get("revision") or "main"
     urls = [f"{root}/{model['repo']}/resolve/{revision}/{model['file']}"]
-    for mirror in voice.mirror_repos():
-        urls.append(f"{root}/{mirror}/resolve/main/{model['id']}/{model['file']}")
+    if not model.get("gated"):
+        for mirror in voice.mirror_repos():
+            urls.append(f"{root}/{mirror}/resolve/main/{model['id']}/{model['file']}")
     return urls
 
 
@@ -130,15 +131,57 @@ def model_dir(model: dict[str, Any]) -> Path:
     return path
 
 
+def _safe_rel_path(base: Path, rel: str) -> Path:
+    """Resolve a relative catalog path under `base`, rejecting absolute paths and `..` traversal."""
+    rel_path = Path(rel)
+    if (
+        not rel
+        or rel.startswith(("/", "\\"))
+        or rel_path.is_absolute()
+        or bool(rel_path.drive)
+        or bool(rel_path.root)
+        or ".." in rel_path.parts
+        or not rel_path.parts
+    ):
+        raise DownloadError(f"Unsafe model file path: {rel!r}")
+    return base / rel_path
+
+
+def _sub_jobs(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expand a multi-file model entry into per-file download jobs."""
+    mdir = str(model_dir(model))
+    jobs: list[dict[str, Any]] = []
+    for f in model["files"]:
+        repo = f.get("repo") or model["repo"]
+        jobs.append(
+            {
+                "id": model["id"],
+                "repo": repo,
+                "revision": f.get("revision") if f.get("repo") else model.get("revision"),
+                "file": f["path"],
+                "size_bytes": int(f["size_bytes"]),
+                "sha256": f.get("sha256") or "",
+                "gated": bool(model.get("gated")) and repo == model["repo"] and not f.get("url"),
+                "url": f.get("url"),
+                "_dir": mdir,
+            }
+        )
+    return jobs
+
+
 def model_file_path(model: dict[str, Any]) -> Path:
-    return model_dir(model) / str(model["file"])
+    if model.get("files"):
+        return model_dir(model)
+    return _safe_rel_path(model_dir(model), str(model["file"]))
 
 
 def partial_file_path(model: dict[str, Any]) -> Path:
-    return model_dir(model) / f"{model['file']}.partial"
+    return _safe_rel_path(model_dir(model), f"{model['file']}.partial")
 
 
 def is_installed(model: dict[str, Any]) -> bool:
+    if model.get("files"):
+        return all(is_installed(job) for job in _sub_jobs(model))
     path = model_file_path(model)
     if not path.is_file():
         return False
@@ -152,8 +195,26 @@ def is_installed(model: dict[str, Any]) -> bool:
 
 
 def delete_model(model: dict[str, Any]) -> bool:
+    if model.get("files"):
+        removed = False
+        for job in _sub_jobs(model):
+            removed = delete_model(job) or removed
+        mdir = model_dir(model)
+        if mdir.is_dir():
+            for sub in sorted((p for p in mdir.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+                try:
+                    sub.rmdir()
+                except OSError:
+                    pass
+            try:
+                mdir.rmdir()
+            except OSError:
+                pass
+        return removed
     removed = False
     for p in (model_file_path(model), partial_file_path(model)):
+        if p.is_symlink():
+            continue
         if p.is_file():
             try:
                 p.unlink()
@@ -194,6 +255,32 @@ def download_model(
     byte size and SHA-256 before renaming `.partial` -> final path. Network
     failures leave `.partial` intact for resume; SHA-256 mismatch removes `.partial`.
     """
+    if model.get("files"):
+        total = int(model.get("size_bytes") or 0)
+        done_before = 0
+        for job in _sub_jobs(model):
+            size = int(job["size_bytes"])
+            for ev in download_model(job, base_url=base_url, transport=transport, timeout=timeout, cancel=cancel):
+                if ev["status"] == "done":
+                    break
+                got = done_before + int(ev.get("downloaded_bytes") or 0)
+                yield {
+                    "status": ev["status"],
+                    "downloaded_bytes": got,
+                    "total_bytes": total,
+                    "percent": round(min(100.0, got / total * 100), 1) if total else 0.0,
+                    "file": job["file"],
+                }
+            done_before += size
+        yield {
+            "status": "done",
+            "downloaded_bytes": total,
+            "total_bytes": total,
+            "percent": 100.0,
+            "path": str(model_dir(model)),
+        }
+        return
+
     final_path = model_file_path(model)
     part_path = partial_file_path(model)
     expected_size = int(model.get("size_bytes") or 0)
@@ -211,6 +298,11 @@ def download_model(
         return
 
     final_path.parent.mkdir(parents=True, exist_ok=True)
+    if final_path.is_symlink() or part_path.is_symlink():
+        raise DownloadError(f"Refusing to write through symlink: {final_path.name}")
+    base_resolved = model_dir(model).resolve()
+    if not final_path.resolve().is_relative_to(base_resolved) or not part_path.resolve().is_relative_to(base_resolved):
+        raise DownloadError(f"Refusing to write through symlink: {final_path.name}")
     existing = part_path.stat().st_size if part_path.is_file() else 0
     if expected_size > 0 and existing > expected_size:
         part_path.unlink(missing_ok=True)
