@@ -16,7 +16,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"></a>
   <a href="https://github.com/Aakashjammula/pos-harness/actions/workflows/tests.yml"><img src="https://github.com/Aakashjammula/pos-harness/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/github/v/tag/Aakashjammula/pos-harness?label=version" alt="Version"></a>
-  <img src="https://img.shields.io/badge/python-3.14%2B-blue" alt="Python 3.14+">
+  <img src="https://img.shields.io/badge/python-3.12%2B-blue" alt="Python 3.12+">
   <a href="https://github.com/Aakashjammula/pos-harness/stargazers"><img src="https://img.shields.io/github/stars/Aakashjammula/pos-harness" alt="GitHub stars"></a>
 </div>
 
@@ -74,7 +74,10 @@ Click **Open folder**, pick a project and start chatting. The
 
 ## What's inside
 
-- **Chat & Code modes + Projects** — switch between general Chat (with Claude-style Projects for shared instructions & reference files) and Code mode (folder-scoped agent).
+- **Chat, Code & Desktop modes + Projects** — three cleanly isolated modes, each remembering its own model, thinking level, and permission mode:
+  - **Chat** — lightweight conversation + web search, browser, MCP connectors, skills, and Claude-style Projects with simplified **Manual / Auto** permissions (no shell, file-write, or desktop tools loaded, saving ~2,000 tokens/turn).
+  - **Code** — folder-scoped coding agent with file/shell/git tools, sandbox, explore subagent, and full **Manual / Accept edits / Plan / Auto / Don't ask / Bypass** permissions.
+  - **Desktop** — dedicated Linux OS screen & app control (desktop tools are loaded *only* in Desktop mode).
 - **Live Artifacts** — sandboxed in-app preview for HTML, SVG, and Mermaid diagrams with Code/Preview toggle, Copy, and Download.
 - **33 model providers** — built-in llama.cpp, LM Studio, Ollama, OpenAI, and Azure, your own Claude or ChatGPT plan (through Claude Code or Codex), plus a searchable catalog with native Anthropic (Claude) & Google Gemini and 24 one-click cloud/local presets.
 - **[Plan mode](docs/USAGE.md#plan-mode)** — plans with HLD, LLD and Changes docs (Mermaid diagrams), approve or revise, then build.
@@ -87,8 +90,8 @@ Click **Open folder**, pick a project and start chatting. The
 - **[Trace](docs/USAGE.md#trace) & Usage** — step-by-step trace graph, per-chat persistent usage stats, calendar activity heatmap, model breakdown, and JSON session export.
 - **[Scheduled tasks](docs/USAGE.md#scheduled-tasks)** — run a prompt daily, weekly or every few hours, read-only by default, with spending limits and optional email.
 - **System monitor** — live CPU, RAM, and GPU usage + VRAM process breakdown in the sidebar footer, plus a **Settings → System** hardware tab. **Live usage** there turns it off.
-- **Voice input** — click-to-talk mic button in the composer backed by local private speech-to-text (`transcribe.cpp`, installed by default; Cohere Transcribe 2 Nano or another model from Settings → Voice input) or browser speech, with optional local recording archive (blocked from agent tools).
-- **[Voice mode & read aloud](docs/USAGE.md#voice)** — hands-free conversation in a chat, and replies spoken by a local text-to-speech model.
+- **Voice input (STT)** — click-to-talk mic button or hands-free live mode backed by local private speech-to-text: **Cohere Transcribe 2 Nano** (recommended for 16 GB RAM / GPU machines via `transcribe.cpp`), **TinyASR INT4** (recommended for CPU-only / low-RAM machines via LiteRT), plus Moonshine Streaming, Parakeet, Qwen3-ASR, and Whisper.
+- **[Voice mode & live read aloud (TTS)](docs/USAGE.md#voice)** — hands-free conversation with background STT/TTS warmup on open, live sentence-streaming TTS while the LLM replies (**NeuTTS Mini 1** recommended — ~122 MB, ~115 ms first audio on CPU; plus Supertonic 3, Phonon 40M, and Kokoro 82M), and snappy barge-in interruption.
 - **[Headless runs](docs/USAGE.md#headless-runs)** — `pos -p "…"` for scripts, with piped input and JSON output.
 - **[Hooks](docs/USAGE.md#hooks) & [permission rules](docs/USAGE.md#permission-rules)** — run your own commands on agent events, and always allow or deny command patterns.
 - **[Browser](docs/USAGE.md#connectors)** — a built-in browser connector that keeps your sign-ins in its own profile.
@@ -102,6 +105,38 @@ Click **Open folder**, pick a project and start chatting. The
 - **Safe by default** — on Linux, shell commands run in a bubblewrap sandbox with no network; on Windows the same sandbox runs in Docker, and run natively each command asks first. Risky actions ask first, and every reply can be undone.
 - **Connects to your tools** — the same remote MCP servers claude.ai uses, signed in with OAuth, plus local ones.
 - **Open all the way down** — Apache-2.0, with every bundled skill under an open license.
+
+## Optimal Local Setup & RAM / VRAM Guide
+
+Everything in pos is lazy-loaded (0 MB used for voice/TTS when you are just typing) and auto-unloads after 10 minutes idle (`POS_SPEECH_IDLE_SECONDS`).
+
+### Recommended Combos
+
+| Machine | Best Stack | Total Extra Overhead (excl. LLM) |
+|---|---|---|
+| **16 GB RAM + 8 GB GPU laptop** *(sweet spot)* | Local 4B–35B MoE LLM (`llama-server` / LM Studio on GPU) + **Cohere Transcribe 2 Nano** (GPU/CPU) + **NeuTTS Mini 1** (CPU) | **~0.8–1.0 GB RAM**, **~0–0.75 GB VRAM** |
+| **8–16 GB RAM, CPU-only / tight VRAM** | Local/cloud LLM + **TinyASR INT4** (CPU, 0 VRAM) + **NeuTTS Mini 1** (CPU, 0 VRAM) | **~0.61 GB RAM**, **0 MB VRAM** *(measured live)* |
+| **Fastest live captions while speaking** | Local/cloud LLM + **Moonshine Streaming Small** (CPU/GPU) + **NeuTTS Mini 1** (CPU) | **~0.55 GB RAM**, **0 MB VRAM** |
+
+### Component Memory Breakdown
+
+| Component | Options | Disk Size | Active RAM | Active GPU VRAM | Notes |
+|---|---|---:|---:|---:|---|
+| **pos server** | Core FastAPI + SQLite + MCP | — | **~155 MB** | `0 MB` | Always resident while running |
+| **Local LLM** | `4B–9B` Q4/Q8 (`llama.cpp` / LM Studio) | `3–10 GB` | `0.5–1 GB` | **`4–7 GB`** | Main VRAM consumer; use ≥ 32K context |
+| **Local LLM (MoE)** | `Qwen4-35B-A3B` Q4/UD (`llama.cpp`) | `16–22 GB` | `10–14 GB` | **`6–8 GB`** | Active experts fit in 8 GB VRAM + RAM offload |
+| **STT (Voice Input)** | **Cohere Transcribe 2 Nano** (`Q8_0`, Recommended GPU/16 GB) | `528 MB` | `~350–600 MB` | `~750 MB` *(auto-falls back to CPU if GPU is full)* | Best accuracy & multilingual/accent handling |
+| **STT (Voice Input)** | **TinyASR INT4** (`en-es-it-pt`, Recommended CPU-only) | `67 MB` | **~243 MB** | **`0 MB`** | 17× real-time on CPU; narrow EN/ES/IT/PT vocab |
+| **STT (Voice Input)** | **Moonshine Streaming Tiny / Small** (`Q8_0`) | `50–150 MB` | `~150–300 MB` | `0–250 MB` | True live streaming words as you talk |
+| **TTS (Read Aloud)** | **NeuTTS Mini 1** (`Q8_0`, Recommended) | `122 MB` | **~212 MB** | **`0 MB`** | 19× real-time on CPU, ~115 ms first chunk, 20 voices |
+| **TTS (Read Aloud)** | **Phonon 40M** (`Q8`) | `75 MB` | `~180 MB` | `0 MB` | Fast English streaming (CC-BY-NC) |
+| **TTS (Read Aloud)** | **Supertonic 3** / **Kokoro 82M** (`INT8`) | `140–250 MB` | `~300–500 MB` | `0 MB` | ONNX CPU engines |
+| **Voice Mode VAD + Turn** | Silero VAD + Smart Turn v3 (ONNX) | `11 MB` | `~60 MB` | `0 MB` | Loaded only while Voice Mode is open |
+| **Tools & Connectors** | Browser (Playwright Chromium) | `~166 MB` | `~250–400 MB` | `0 MB` | Spawned only when browser tools are used |
+| **Tools & Connectors** | Local MCP servers (`uvx` / stdio) | varies | `~40–100 MB` each | `0 MB` | Only enabled connectors start |
+
+> [!TIP]
+> Running a local LLM that fills your GPU? pos's **Auto** STT device automatically detects low free VRAM (`< 1 GB`) and keeps STT on CPU so it never OOMs your LLM. **NeuTTS Mini 1** and **TinyASR** always use **0 MB GPU VRAM**.
 
 ## Benchmarks
 

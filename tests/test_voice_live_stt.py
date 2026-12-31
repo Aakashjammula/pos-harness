@@ -216,3 +216,44 @@ def test_make_adapter_picks_stream_for_streaming_model():
         assert isinstance(adapter, StreamStt)
     finally:
         adapter.close()
+
+
+def test_batch_finish_turn_does_not_deadlock_on_concurrent_close():
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingRuntime:
+        def run(self, model_path, device, pcm16k, language, mode, need_bytes=None):
+            started.set()
+            release.wait(timeout=2.0)
+            return "slow", "CPU", 0.1
+
+    stt = BatchStt(BlockingRuntime(), Path("/tmp/m.gguf"), device="cpu", language="en", mode="clean")
+    stt.piece(np.zeros(1600, dtype=np.float32))
+    assert started.wait(timeout=2.0)
+
+    result: list[str] = []
+    t = threading.Thread(target=lambda: result.append(stt.finish_turn()))
+    t.start()
+    time.sleep(0.05)
+    stt.close()
+    release.set()
+    t.join(timeout=2.0)
+    assert not t.is_alive()
+    assert result == [""]
+
+
+def test_batch_transcribe_full_enforces_max_duration_and_closed():
+    from pos.voice import runtime as voice_runtime
+
+    rt = FakeRuntime([("trimmed", 0.0)])
+    stt = BatchStt(rt, Path("/tmp/m.gguf"), device="cpu", language="en", mode="clean")
+    try:
+        too_long = np.zeros(int((voice_runtime.MAX_DURATION_SECONDS + 10) * voice_runtime.SAMPLE_RATE), dtype=np.float32)
+        assert stt.transcribe_full(too_long) == "trimmed"
+        assert rt.calls == [int(voice_runtime.MAX_DURATION_SECONDS * voice_runtime.SAMPLE_RATE)]
+    finally:
+        stt.close()
+    assert stt.transcribe_full(np.zeros(1600, dtype=np.float32)) == ""

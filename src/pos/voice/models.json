@@ -74,6 +74,62 @@
     "revision": "e964315c3683c5c767418452ccce0819f455ac11"
   },
   {
+    "id": "tinyasr-en",
+    "label": "TinyASR (EN / ES / IT / PT)",
+    "runtime": "tinyasr_litert",
+    "repo": "litert-community/TinyASR",
+    "languages": [
+      "en",
+      "es",
+      "it",
+      "pt"
+    ],
+    "license": "Apache-2.0",
+    "family": "TinyASR",
+    "streaming": false,
+    "roles": [
+      "final"
+    ],
+    "tier": "low",
+    "notes": "Ultra-fast ~67 MB CPU INT4 model (17× real-time, 0 GPU VRAM).",
+    "default_quant": "INT4",
+    "variants": [
+      {
+        "quant": "INT4",
+        "size_bytes": 66662965,
+        "files": [
+          {
+            "path": "en-es-it-pt/encoder_int4.tflite",
+            "size_bytes": 61937952,
+            "sha256": "4ac44abf51b50e966f98dbcdd689498cdd48de4ecfd1f4888d44c5a4c7cbd5c1"
+          },
+          {
+            "path": "en-es-it-pt/decoder.tflite",
+            "size_bytes": 2455056,
+            "sha256": "e71f01b17e552203e44eaa8b8959f402e415a3001447e6a7dc099bdb629a4a45"
+          },
+          {
+            "path": "en-es-it-pt/joiner.tflite",
+            "size_bytes": 2231472,
+            "sha256": "a9a1fd7c5406ff8c72683b4d3cabf8ccea0c0bdf1928711a708dd262e1b1cda8"
+          },
+          {
+            "path": "en-es-it-pt/config.json",
+            "size_bytes": 1747,
+            "sha256": "8edc03b48f0fdb81c55e684ee3da07612b4cdecc0eaef9d9ad96cb0935dfbe0f"
+          },
+          {
+            "path": "en-es-it-pt/tokens.json",
+            "size_bytes": 36738,
+            "sha256": "c11aaa64c5576ddd6435a56c0cba8dc53fd495e5761d79af9d8ae7b7e6a7e2d1"
+          }
+        ]
+      }
+    ],
+    "vram_overhead_bytes": 0,
+    "revision": "dc4ea5388985b4335f64f1c86c63b624afdabdad"
+  },
+  {
     "id": "moonshine-streaming-tiny",
     "label": "Moonshine Streaming Tiny",
     "family": "Moonshine Streaming",

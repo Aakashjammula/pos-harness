@@ -50,10 +50,12 @@ class BatchStt:
         self._need_bytes = need_bytes
         self.on_piece_text = on_piece_text
 
-        self._q: queue.Queue[tuple[int, np.ndarray | None, threading.Event | None] | None] = queue.Queue()
+        self._q: queue.Queue[tuple[int, np.ndarray | None, threading.Event | None] | None] = queue.Queue(maxsize=32)
         self._lock = threading.Lock()
         self._gen = 0
         self._pieces: list[str] = []
+        self._piece_count = 0
+        self._pending_dones: list[threading.Event] = []
         self._closed = False
 
         self._worker = threading.Thread(target=self._run_loop, name="pos-voice-batch-stt", daemon=True)
@@ -103,32 +105,90 @@ class BatchStt:
     def feed(self, frame: np.ndarray) -> str | None:
         return None
 
+    @property
+    def piece_count(self) -> int:
+        with self._lock:
+            return self._piece_count
+
     def piece(self, audio: np.ndarray) -> None:
+        arr = np.asarray(audio, dtype=np.float32)
         with self._lock:
             if self._closed:
                 return
             gen = self._gen
-        self._q.put((gen, np.asarray(audio, dtype=np.float32), None))
+            try:
+                self._q.put_nowait((gen, arr, None))
+            except queue.Full:
+                log.warning("Batch STT queue full; dropping piece")
+                return
+            self._piece_count += 1
 
-    def finish_turn(self) -> str:
+    def transcribe_full(self, audio: np.ndarray) -> str:
+        """Transcribe the full unchopped turn audio in one shot (better for batch models like Cohere)."""
         with self._lock:
             if self._closed:
                 return ""
             gen = self._gen
+        arr = np.asarray(audio, dtype=np.float32)
+        max_samples = int(voice_runtime.MAX_DURATION_SECONDS * voice_runtime.SAMPLE_RATE)
+        if len(arr) > max_samples:
+            arr = arr[:max_samples]
+        try:
+            text, _dev, _secs = self._rt.run(
+                self._model_path,
+                self._device,
+                arr,
+                self._language,
+                self._mode,
+                need_bytes=self._need_bytes,
+            )
+        except Exception as exc:
+            log.warning("Batch STT full-turn transcribe failed: %s", exc)
+            return ""
+        with self._lock:
+            if self._closed or gen != self._gen:
+                return ""
+        return (text or "").strip()
+
+    def finish_turn(self) -> str:
         done_ev = threading.Event()
-        self._q.put((gen, None, done_ev))
+        with self._lock:
+            if self._closed:
+                return ""
+            gen = self._gen
+            self._pending_dones.append(done_ev)
+            try:
+                self._q.put_nowait((gen, None, done_ev))
+                enqueued = True
+            except queue.Full:
+                enqueued = False
+        while not enqueued:
+            with self._lock:
+                if self._closed:
+                    if done_ev in self._pending_dones:
+                        self._pending_dones.remove(done_ev)
+                    return ""
+            try:
+                self._q.put((gen, None, done_ev), timeout=0.05)
+                enqueued = True
+            except queue.Full:
+                continue
         done_ev.wait()
         with self._lock:
-            if gen != self._gen:
+            if done_ev in self._pending_dones:
+                self._pending_dones.remove(done_ev)
+            if self._closed or gen != self._gen:
                 return ""
             out = " ".join(self._pieces).strip()
             self._pieces.clear()
+            self._piece_count = 0
             return out
 
     def reset(self) -> None:
         with self._lock:
             self._gen += 1
             self._pieces.clear()
+            self._piece_count = 0
 
     def close(self) -> None:
         with self._lock:
@@ -137,7 +197,21 @@ class BatchStt:
             self._closed = True
             self._gen += 1
             self._pieces.clear()
-        self._q.put(None)
+            pending = list(self._pending_dones)
+            self._pending_dones.clear()
+        for ev in pending:
+            ev.set()
+        while True:
+            try:
+                self._q.put_nowait(None)
+                break
+            except queue.Full:
+                try:
+                    dropped = self._q.get_nowait()
+                    if dropped is not None and dropped[2] is not None:
+                        dropped[2].set()
+                except queue.Empty:
+                    break
         self._worker.join(timeout=5.0)
 
 

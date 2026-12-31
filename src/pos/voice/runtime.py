@@ -344,14 +344,17 @@ class TranscribeCppRuntime(Runtime):
             label = ""
             if cached:
                 if device != "auto" or self._resolved_device != "CPU":
+                    self._idle.used()
                     return self._resolved_device
                 # Auto fell back to the CPU earlier: move to the GPU once it
                 # has room again (an LLM unloaded). Only upward: a model on
                 # the GPU makes that GPU look full, which isn't a reason to leave.
                 if self._auto_gpu_failed_at is not None and time.monotonic() - self._auto_gpu_failed_at < AUTO_GPU_RETRY_SECONDS:
+                    self._idle.used()
                     return self._resolved_device
                 backend_obj, label = self._pick_backend(mod, device, need_bytes)
                 if label == "CPU":
+                    self._idle.used()
                     return self._resolved_device
 
             if not label:
@@ -370,6 +373,7 @@ class TranscribeCppRuntime(Runtime):
             self._loaded_path = model_path
             self._loaded_device_req = device
             self._resolved_device = label
+            self._idle.used()
             return label
 
     def _run(self, session: Any, pcm: np.ndarray, language: str | None, mode: str) -> str:
@@ -444,8 +448,109 @@ class TranscribeCppRuntime(Runtime):
             self._loaded_device_req = None
 
 
+class TinyAsrRuntime(Runtime):
+    """Runtime backed by TinyASR on LiteRT (`ai-edge-litert`, CPU XNNPACK)."""
+
+    id = "tinyasr_litert"
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._model: Any = None
+        self._loaded_path: Path | None = None
+        self._idle = IdleUnload(self._lock, self.unload, idle_seconds)
+
+    def available(self) -> bool:
+        import importlib.util
+
+        try:
+            return importlib.util.find_spec("ai_edge_litert") is not None
+        except (ImportError, ValueError):
+            return False
+
+    def devices(self) -> list[dict[str, Any]]:
+        if not self.available():
+            return []
+        return [
+            {
+                "id": "cpu",
+                "name": "CPU",
+                "label": "CPU (XNNPACK)",
+                "type": "cpu",
+                "backend": "cpu",
+                "integrated": False,
+                "memory_free_bytes": None,
+                "memory_total_bytes": None,
+            }
+        ]
+
+    def _pack_dir(self, model_path: Path) -> Path:
+        if (model_path / "encoder_int4.tflite").is_file():
+            return model_path
+        for sub in sorted(model_path.iterdir()) if model_path.is_dir() else []:
+            if sub.is_dir() and (sub / "encoder_int4.tflite").is_file():
+                return sub
+        return model_path
+
+    def load(self, model_path: Path, device: str = "auto", need_bytes: int | None = None) -> str:
+        if not self.available():
+            raise RuntimeUnavailableError("The TinyASR runtime is not installed. Run: uv sync --group voice")
+        with self._lock:
+            if self._model is not None and self._loaded_path == model_path:
+                self._idle.used()
+                return "CPU"
+            from pos.voice.tinyasr_backend import TinyAsrModel
+
+            pack_dir = self._pack_dir(model_path)
+            self._model = TinyAsrModel(pack_dir, threads=min(4, os.cpu_count() or 4))
+            self._loaded_path = model_path
+            self._idle.used()
+            return "CPU"
+
+    def transcribe(self, pcm16k: np.ndarray, language: str | None = None, mode: str = "clean") -> str:
+        with self._lock:
+            if self._model is None:
+                raise RuntimeError("Model is not loaded.")
+            lang = language if language and language != "auto" else "en"
+            return self._model.transcribe(pcm16k, language=lang)
+
+    def run(
+        self,
+        model_path: Path,
+        device: str,
+        pcm16k: np.ndarray,
+        language: str | None,
+        mode: str,
+        need_bytes: int | None = None,
+    ) -> tuple[str, str, float]:
+        with self._lock:
+            try:
+                return super().run(model_path, device, pcm16k, language, mode, need_bytes)
+            finally:
+                if self._model is not None:
+                    self._idle.used()
+
+    def hold(self) -> None:
+        self._idle.hold()
+
+    def release(self) -> None:
+        self._idle.release()
+
+    def unload_if(self, model_path: Path) -> bool:
+        with self._lock:
+            if self._loaded_path != model_path:
+                return False
+            self.unload()
+            return True
+
+    def unload(self) -> None:
+        with self._lock:
+            self._model = None
+            self._loaded_path = None
+
+
 _runtimes: dict[str, Runtime] = {
     "transcribe_cpp": TranscribeCppRuntime(),
+    "tinyasr_litert": TinyAsrRuntime(),
 }
 _override: Runtime | None = None
 

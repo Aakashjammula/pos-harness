@@ -158,6 +158,8 @@ def websocket_allowed(ws: Any) -> bool:
     origin = ws.headers.get("origin")
     if origin is not None and urlsplit(origin).netloc.lower() != host.lower():
         return False
+    if ws.headers.get("sec-fetch-site") not in (None, "same-origin", "none"):
+        return False
     return _has_token(ws)
 
 

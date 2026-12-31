@@ -39,5 +39,4 @@ Cells: `=formula`, `**bold**`, `12.5%`, `$1,200`, `2026-01-31`, `'2026` (text).
 - Guard divisions: `=IF(B2=0,0,A2/B2)`. No XLOOKUP/FILTER/UNIQUE/LET: use INDEX/MATCH, SUMIFS.
 - Follow the user's sheet names, headers and layout exactly; when editing, touch only what was asked.
 
-**Financial model, budget, forecast or styled report: read `skill("xlsx", file="reference.md")` first.**
-Also there: macros, external links, building-block scripts.
+**Multi-sheet financial models, custom colors/styling/charts, macros, or building-block scripts: read `skill("xlsx", file="reference.md")` first.**

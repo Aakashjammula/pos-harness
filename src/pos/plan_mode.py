@@ -265,6 +265,7 @@ class PlanPromptMiddleware(AgentMiddleware):
         super().__init__()
         self.folder = folder
         self.thread_id = thread_id
+        self._cached_prompt: str | None = None
 
     def _feature(self, request: Any) -> features.Feature:
         f = features.for_thread(self.thread_id)
@@ -281,9 +282,11 @@ class PlanPromptMiddleware(AgentMiddleware):
     def _with_prompt(self, request: Any) -> Any:
         from deepagents.middleware._utils import append_to_system_message
 
-        f = self._feature(request)
-        first = not features.doc_paths(f)["plan"].is_file()
-        return request.override(system_message=append_to_system_message(request.system_message, plan_prompt(f, first)))
+        if self._cached_prompt is None:
+            f = self._feature(request)
+            first = not features.doc_paths(f)["plan"].is_file()
+            self._cached_prompt = plan_prompt(f, first)
+        return request.override(system_message=append_to_system_message(request.system_message, self._cached_prompt))
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         return handler(self._with_prompt(request))

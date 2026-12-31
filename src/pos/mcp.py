@@ -574,6 +574,11 @@ class Registry:
         self._lifecycle_lock = threading.RLock()
         self._read_only: dict[str, bool] = {}
         self._server_of: dict[str, str] = {}
+        self._ready = threading.Event()
+
+    def wait_ready(self, timeout: float = 2.5) -> bool:
+        """Wait up to `timeout` seconds for initial MCP startup to finish."""
+        return self._ready.wait(timeout=timeout)
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -589,6 +594,7 @@ class Registry:
             self._thread.start()
             asyncio.run_coroutine_threadsafe(self._start_all(), self._loop).result()
             self._build_tools()
+            self._ready.set()
 
     def stop(self) -> None:
         with self._lifecycle_lock:

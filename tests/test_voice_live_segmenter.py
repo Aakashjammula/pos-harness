@@ -124,6 +124,22 @@ def test_frames_rebuffered_to_512():
     assert all(n == config.VAD_WINDOW_SAMPLES for n in vad.window_lengths)
 
 
+def test_turn_audio_capped_at_max_duration():
+    # Push 125 seconds of continuous speech; turn_audio must stay <= 120 s.
+    n_windows = (125 * config.SAMPLE_RATE) // config.VAD_WINDOW_SAMPLES + 5
+    vad = FakeVad([0.9] * n_windows)
+    seg = Segmenter(vad)
+
+    chunk = np.zeros(config.VAD_WINDOW_SAMPLES * 100, dtype=np.float32)
+    pushed = 0
+    total = n_windows * config.VAD_WINDOW_SAMPLES
+    while pushed < total:
+        seg.push(chunk[: min(len(chunk), total - pushed)])
+        pushed += len(chunk)
+
+    assert len(seg.turn_audio()) == config.MAX_DURATION_SECONDS * config.SAMPLE_RATE
+
+
 _SPEECH_CLIP = Path(__file__).parent / "data" / "voice_live" / "speech_3s.wav"
 
 

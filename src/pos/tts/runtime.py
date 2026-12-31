@@ -5,6 +5,7 @@
 sentence and a cancel takes effect between sentences.
 
 Engines (each an optional package, in the `tts` dependency group):
+- neutts: NeuTTS Mini 1 (GGUF on CPU; streams inside a sentence too).
 - kokoro_onnx: Kokoro 82M through ONNX Runtime (espeak bundled).
 - ptts: Phonon (Rust; streams inside a sentence too).
 - supertonic: Supertonic 3 through ONNX Runtime.
@@ -65,16 +66,19 @@ class TtsEngine(ABC):
         return list(model.get("voices") or [])
 
     def load(self, model: dict[str, Any]) -> None:
-        if not self.available():
-            raise TtsUnavailableError("Read aloud isn't installed. Run: uv sync --group tts")
-        if not tts_download.is_installed(model):
-            raise TtsUnavailableError(f"{model['label']} isn't downloaded yet. Download it in Settings → Voice.")
         key = (model["id"], model["quant"])
         with self.lock:
-            if self._loaded != key:
-                self.unload()
-                self._load(model, tts.model_dir(model))
-                self._loaded = key
+            if self._loaded == key:
+                self._idle.used()
+                return
+            if not self.available():
+                raise TtsUnavailableError("Read aloud isn't installed. Run: uv sync --group tts")
+            if not tts_download.is_installed(model):
+                raise TtsUnavailableError(f"{model['label']} isn't downloaded yet. Download it in Settings → Voice.")
+            self.unload()
+            self._load(model, tts.model_dir(model))
+            self._loaded = key
+            self._idle.used()
 
     def unload(self) -> None:
         with self.lock:
@@ -233,6 +237,50 @@ class SupertonicEngine(TtsEngine):
         yield wav
 
 
+class NeuTtsEngine(TtsEngine):
+    id = "neutts"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._tts: Any = None
+
+    def available(self) -> bool:
+        return _installed("neutts")
+
+    def _load(self, model: dict[str, Any], folder: Path) -> None:
+        os.environ.setdefault("NEUTTS_TELEMETRY", "0")
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        from neutts import NeuTTSMini  # type: ignore[import-not-found]
+
+        self._tts = NeuTTSMini(str(folder), telemetry=False)
+        warmup = getattr(self._tts, "warmup", None)
+        if callable(warmup):
+            try:
+                warmup()
+            except Exception:
+                pass
+
+    def unload(self) -> None:
+        with self.lock:
+            if self._tts is not None:
+                try:
+                    self._tts.close()
+                except Exception:
+                    pass
+                self._tts = None
+            super().unload()
+
+    def _speak(self, model: dict[str, Any], piece: str, voice: str, speed: float) -> Iterator[np.ndarray]:
+        lang = model.get("_lang") or "en"
+        if lang not in model.get("languages", []):
+            lang = "en"
+        speaker = voice or model.get("default_voice") or "arthur"
+        speakers = getattr(self._tts, "SPEAKERS", None)
+        if speakers is not None and speaker not in speakers:
+            speaker = model.get("default_voice") or "arthur"
+        yield from self._tts.infer_stream(piece, speaker=speaker, language=lang)
+
+
 _ENGINES: dict[str, TtsEngine] = {}
 _ENGINES_LOCK = threading.Lock()
 _OVERRIDE: TtsEngine | None = None
@@ -249,7 +297,12 @@ def get_engine(engine_id: str) -> TtsEngine:
         return _OVERRIDE
     with _ENGINES_LOCK:
         if engine_id not in _ENGINES:
-            cls = {"kokoro_onnx": KokoroEngine, "ptts": PhononEngine, "supertonic": SupertonicEngine}.get(engine_id)
+            cls = {
+                "neutts": NeuTtsEngine,
+                "kokoro_onnx": KokoroEngine,
+                "ptts": PhononEngine,
+                "supertonic": SupertonicEngine,
+            }.get(engine_id)
             if cls is None:
                 raise TtsUnavailableError(f"Unknown TTS engine {engine_id!r}.")
             _ENGINES[engine_id] = cls()
@@ -279,3 +332,16 @@ def speak(model: dict[str, Any], markdown: str, voice: str | None, speed: float,
     engine = get_engine(model["engine"])
     unload_others(model["engine"])
     yield from engine.stream(model, pieces, voice, speed, cancel)
+
+
+def warmup_selected() -> None:
+    """Best-effort preload of the currently selected TTS model (for Voice Mode start)."""
+    from pos.tts import settings as tts_settings
+
+    cfg = tts_settings.load()
+    model = tts.get_model(cfg.get("model"), cfg.get("quant")) or tts.default_model(cfg.get("quant"))
+    engine = get_engine(model["engine"])
+    if not engine.available() or not tts_download.is_installed(model):
+        return
+    unload_others(model["engine"])
+    engine.load(model)

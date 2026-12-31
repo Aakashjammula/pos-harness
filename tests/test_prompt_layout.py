@@ -62,7 +62,7 @@ def test_system_prompt_is_identical_up_to_the_folder_across_folders(tmp_path):
     assert a.resolve().as_posix() not in head_a
 
 
-@pytest.mark.parametrize("window, result_tokens, shell_chars", [(None, 6000, 30_000), (32_768, 2000, 8000)])
+@pytest.mark.parametrize("window, result_tokens, shell_chars", [(None, 3000, 30_000), (32_768, 2000, 8000)])
 def test_tool_output_is_capped_for_a_small_context_window(tmp_path, monkeypatch: pytest.MonkeyPatch,
                                                           window, result_tokens, shell_chars):
     from pos import pricing

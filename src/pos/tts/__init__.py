@@ -8,6 +8,7 @@ GitHub release). Downloads reuse voice input's resumable, verified downloader.
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,13 @@ MODELS_DIR = Path.home() / ".config" / "pos" / "models" / "tts"
 _CATALOG = Path(__file__).with_name("models.json")
 
 
+@functools.lru_cache(maxsize=1)
+def _load_models_cached(path: Path, mtime_ns: int) -> list[dict[str, Any]]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def load_models() -> list[dict[str, Any]]:
-    return json.loads(_CATALOG.read_text(encoding="utf-8"))
+    return _load_models_cached(_CATALOG, _CATALOG.stat().st_mtime_ns)
 
 
 def _find(model_id: str | None) -> dict[str, Any] | None:
