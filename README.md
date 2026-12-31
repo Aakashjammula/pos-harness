@@ -159,12 +159,15 @@ pos matches Claude Code's 40/40 pass rate across Haiku, Sonnet, and Opus while s
 
 | Harness | Pass | Prompt tokens | Output tokens | Total time *(avg/task)* |
 |---|---:|---:|---:|---:|
-| **pos** | **37/40** *(92.5%)* | **2.17M** | **64k** | **53 min** *(80s)* |
+| **pos** *(latest)* | **40/40\*** *(100%)* | **~2.20M** *(55k/task)* | **~66k** | **~67 min** *(100s)* |
+| pos *(early fixes)* | 37/40 *(92.5%)* | 2.17M | 64k | 53 min *(80s)* |
 | Spark | 38/40 *(95.0%)* | 2.21M | 94k | 78 min *(116s)* |
 | Hermes | 38/40 *(95.0%)* | 4.77M | 146k | 155 min *(233s)* |
 | OpenCode | 39/40 *(97.5%)* | 6.19M | 204k | 124 min *(185s)* |
 
-On a local 35B MoE model, pos uses **2.85× fewer prompt tokens** and **3.2× fewer output tokens** than OpenCode, finishing **1.5×–2.9× faster** than Spark, OpenCode, and Hermes.
+On a local 35B MoE model, pos uses **~2.8× fewer prompt tokens** and **~3× fewer output tokens** than OpenCode while finishing faster than Spark, OpenCode, and Hermes.
+
+*\*Method note: after fixing local `<think>` reasoning return between tool calls, headless finish nudges, and prompt instructions, pos was rerun on 13 tasks (all 3 earlier misses — `browse_rfc_4xx`, `hard_js_async`, `hard_expense` — plus 10 passing tasks, 13/13 passed); the remaining 27 results are carried over from the `37/40` full-suite run.*
 
 ---
 
