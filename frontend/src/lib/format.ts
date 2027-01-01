@@ -25,6 +25,30 @@ export function timeAgo(when: string, now = Date.now()): string {
   return new Date(t).toLocaleDateString();
 }
 
+/** The sidebar heading a chat made `when` is listed under: "Today",
+ * "Yesterday", "Previous 7 days", "Previous 30 days", then its month
+ * ("November 2026"). Calendar days, in local time. */
+export function dateGroup(when: string, now = Date.now()): string {
+  const t = parseServerTime(when);
+  if (Number.isNaN(t)) return "Older";
+  const day = (ms: number) => {
+    const d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  };
+  const days = Math.round((day(now) - day(t)) / 86400000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days <= 7) return "Previous 7 days";
+  if (days <= 30) return "Previous 30 days";
+  return new Date(t).toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+/** A server timestamp as local date and time, for a tooltip; "" if unreadable. */
+export function localTime(when: string): string {
+  const t = parseServerTime(when);
+  return Number.isNaN(t) ? "" : new Date(t).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${+(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${+(n / 1_000).toFixed(1)}k`;

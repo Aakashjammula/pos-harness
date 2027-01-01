@@ -67,7 +67,7 @@ def chat(monkeypatch):
     monkeypatch.setattr(config, "LMSTUDIO_BASE_URL", "http://localhost:1234/v1")
     monkeypatch.setattr(config, "build_model", lambda *a, **k: Echo())
     with TestClient(app_mod.app) as client:
-        def send(text="hello there", **extra):
+        def send(text="weather in goa", **extra):
             r = client.post("/chat/stream", json={"message": text, "chat_mode": True, "model": "lmstudio:x", **extra})
             return [(part.split("\n")[0][7:], json.loads(part.split("data: ", 1)[1])) for part in r.text.split("\n\n") if part]
 
@@ -128,7 +128,7 @@ def test_a_name_the_user_gave_stays(chat, monkeypatch, name):
 def test_no_name_leaves_the_first_message(chat, monkeypatch):
     client, send = chat
     monkeypatch.setattr(titles, "generate", lambda text, spec: (None, None, spec))
-    assert _title(send()[0][1]["id"]) == "Hello there"
+    assert _title(send()[0][1]["id"]) == "Weather in goa"
 
 
 def test_naming_again_reads_the_chat_and_is_counted(chat, monkeypatch):
@@ -139,7 +139,7 @@ def test_naming_again_reads_the_chat_and_is_counted(chat, monkeypatch):
     _named(monkeypatch, "Second", before=seen.append)
     r = client.post(f"/sessions/{thread}/name", json={})
     assert r.json() == {"id": thread, "title": "Second"} and _title(thread) == "Second"
-    assert seen[0].startswith("hello there") and "echo: hello there" in seen[0]
+    assert seen[0].startswith("weather in goa") and "echo: weather in goa" in seen[0]
     with db.connect() as conn:
         assert conn.execute("SELECT kind FROM chat_usage").fetchall()[0]["kind"] == "title"
     monkeypatch.setattr(titles, "generate", lambda text, spec: (None, None, spec))
@@ -160,3 +160,63 @@ def test_a_refused_message_still_counts_its_naming(chat, monkeypatch):
                 return
         time.sleep(0.02)
     raise AssertionError("not counted")
+
+
+@pytest.mark.parametrize(("message", "greeting"), [
+    ("hi", True),
+    ("Hello there!", True),
+    ("heyyy 👋", True),
+    ("hey, how are you?", True),
+    ("good morning pos", True),
+    ("what's up", True),
+    ("", False),
+    ("hi, can you fix cart.js", False),
+    ("hello world program in python", False),
+    ("Hey! what is the weather in Goa", False),
+])
+def test_a_greeting_alone_is_told_apart(message, greeting):
+    assert titles.is_greeting(message) is greeting
+
+
+def test_a_chat_is_named_by_what_follows_its_greetings():
+    turns = [("user", "hi"), ("assistant", "Hello!"), ("user", "hey"), ("assistant", "Hi!"), ("user", "weather in goa")]
+    assert titles.to_name(turns) == "weather in goa"
+    assert titles.to_name(turns[:4]) is None
+    assert "only a greeting" not in titles._SYSTEM  # no more chats all named "Greeting"
+
+
+def test_a_greeting_is_named_once_the_chat_says_more(chat, monkeypatch):
+    client, send = chat
+    asked = []
+    _named(monkeypatch, "Weekend weather in Goa", before=asked.append)
+    events = send("hi!")
+    thread = events[0][1]["id"]
+    assert asked == [] and _title(thread) == titles.PLACEHOLDER  # no model call for a greeting
+    send("how are you?", thread_id=thread)
+    assert asked == [] and _title(thread) == titles.PLACEHOLDER
+    events = send("what's the weather in goa this weekend", thread_id=thread)
+    assert [n for n, _ in events].count("title") == 1 and _title(thread) == "Weekend weather in Goa"
+    assert events[-1][1]["usage"]["breakdown"]["title"]["input_tokens"] == 9  # counted with the reply
+    assert asked[0].startswith("what's the weather in goa") and "hi!" not in asked[0]
+    send("and next weekend?", thread_id=thread)
+    assert len(asked) == 1  # once
+
+
+def test_a_greeting_chat_the_user_renamed_keeps_its_name(chat, monkeypatch):
+    client, send = chat
+    asked = []
+    _named(monkeypatch, before=asked.append)
+    thread = send("hello")[0][1]["id"]
+    assert client.patch(f"/sessions/{thread}", json={"title": "Mine"}).status_code == 200
+    send("weather in goa", thread_id=thread)
+    assert asked == [] and _title(thread) == "Mine"
+
+
+def test_naming_again_looks_past_a_greeting(chat, monkeypatch):
+    client, send = chat
+    _named(monkeypatch)
+    thread = send("hey")[0][1]["id"]
+    seen = []
+    _named(monkeypatch, "Only hello", before=seen.append)
+    assert client.post(f"/sessions/{thread}/name", json={}).json()["title"] == "Only hello"  # all there is
+    assert seen[-1].startswith("hey")

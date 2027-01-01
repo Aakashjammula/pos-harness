@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { dateGroup, localTime } from "@/lib/format";
 import { searchSessions, type SessionSearchResult, type SessionSummary } from "@/lib/sessions";
 import { BrandMark, ChatBubbleIcon, ClockIcon, CodeIcon, DesktopIcon, FolderIcon, GearIcon, PencilIcon, PlusIcon, SearchIcon, SparkIcon, TrashIcon } from "./icons";
 import { SystemStatus } from "./SystemStatus";
@@ -220,11 +221,28 @@ export function Sidebar({
   };
 
   // Code mode: folder-grouped chats (only chats that belong to a folder).
-  // Chat and Desktop: a flat Recents list each (chats with no folder).
+  // Chat and Desktop: a Recents list each (chats with no folder), under
+  // date headings, as many chats can have the same name.
   const chatSessions = useMemo(
     () => (sessions ?? []).filter((s) => !s.folder && Boolean(s.desktop) === (appMode === "desktop")),
     [sessions, appMode],
   );
+  // Looked at again now and then, so "Today" moves to "Yesterday" overnight.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 5 * 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const chatsByDate = useMemo(() => {
+    const byDate = new Map<string, SessionSummary[]>();
+    for (const s of chatSessions) {
+      const label = dateGroup(s.created_at, now);
+      const existing = byDate.get(label);
+      if (existing) existing.push(s);
+      else byDate.set(label, [s]);
+    }
+    return [...byDate.entries()];
+  }, [chatSessions, now]);
   const groups = useMemo(() => {
     const byFolder = new Map<string, SessionSummary[]>();
     for (const s of sessions ?? []) {
@@ -449,53 +467,56 @@ export function Sidebar({
           chatSessions.length === 0 ? (
             <div className="px-2 py-1 text-[12.5px] text-text-faint">No chats yet. Start typing to begin.</div>
           ) : (
-            <>
-              <div className="px-2.5 pt-1 pb-1 text-[11.5px] font-medium text-text-faint">Recents</div>
-              {chatSessions.map((s) => (
-                <div
-                  key={s.id}
-                  className={`group flex items-center rounded-lg pr-1 pl-2.5 transition-colors hover:bg-surface-sunken ${
-                    s.id === activeSessionId ? "bg-surface-sunken" : ""
-                  }`}
-                >
-                  {renaming === s.id ? (
-                    <RenameField value={draft} onChange={setDraft} onDone={() => finishRename(s)} onCancel={() => setRenaming(null)} onNameAgain={() => nameAgain(s)} />
-                  ) : (
+            chatsByDate.map(([label, chats], i) => (
+              <div key={label} role="group" aria-label={label}>
+                <div className={`px-2.5 pb-1 text-[11.5px] font-medium text-text-faint ${i === 0 ? "pt-1" : "pt-3"}`}>{label}</div>
+                {chats.map((s) => (
+                  <div
+                    key={s.id}
+                    className={`group flex items-center rounded-lg pr-1 pl-2.5 transition-colors hover:bg-surface-sunken ${
+                      s.id === activeSessionId ? "bg-surface-sunken" : ""
+                    }`}
+                  >
+                    {renaming === s.id ? (
+                      <RenameField value={draft} onChange={setDraft} onDone={() => finishRename(s)} onCancel={() => setRenaming(null)} onNameAgain={() => nameAgain(s)} />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={close(() => onSelectSession(s))}
+                        onDoubleClick={() => startRename(s)}
+                        title={`${s.title || "Untitled chat"}\n${localTime(s.created_at)}`}
+                        aria-current={s.id === activeSessionId ? "true" : undefined}
+                        className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] ${
+                          s.id === activeSessionId || s.unread ? "text-text" : "text-text-muted"
+                        } ${s.unread ? "font-medium" : ""}`}
+                      >
+                        {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
+                        <span className={`truncate ${naming === s.id ? "animate-pulse" : ""}`}>{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
+                        {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={close(() => onSelectSession(s))}
-                      onDoubleClick={() => startRename(s)}
-                      aria-current={s.id === activeSessionId ? "true" : undefined}
-                      className={`flex min-w-0 flex-1 items-center gap-1.5 py-1.5 text-left text-[13px] ${
-                        s.id === activeSessionId || s.unread ? "text-text" : "text-text-muted"
-                      } ${s.unread ? "font-medium" : ""}`}
+                      onClick={() => startRename(s)}
+                      aria-label={`Rename ${s.title || "Untitled chat"}`}
+                      title="Rename chat"
+                      className={`${ROW_ACTION} hover:text-text`}
                     >
-                      {s.schedule_id != null && <ClockIcon className="h-3.5 w-3.5 shrink-0 text-text-faint" />}
-                      <span className={`truncate ${naming === s.id ? "animate-pulse" : ""}`}>{(s.title || "Untitled chat").replace(/^⏰\s*/, "")}</span>
-                      {s.unread && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
+                      <PencilIcon className="h-3.5 w-3.5" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => startRename(s)}
-                    aria-label={`Rename ${s.title || "Untitled chat"}`}
-                    title="Rename chat"
-                    className={`${ROW_ACTION} hover:text-text`}
-                  >
-                    <PencilIcon className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteSession(s)}
-                    aria-label={`Delete ${s.title || "Untitled chat"}`}
-                    title="Delete chat"
-                    className={`${ROW_ACTION} hover:text-danger`}
-                  >
-                    <TrashIcon className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteSession(s)}
+                      aria-label={`Delete ${s.title || "Untitled chat"}`}
+                      title="Delete chat"
+                      className={`${ROW_ACTION} hover:text-danger`}
+                    >
+                      <TrashIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))
           )
         ) : groups.length === 0 ? (
           <div className="px-2 py-1 text-[12.5px] text-text-faint">No chats yet. Open a folder to start one.</div>
