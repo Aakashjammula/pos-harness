@@ -732,6 +732,32 @@ def test_start_twice_then_stop(client, stub, monkeypatch):
     assert client.post("/bubble/stop").json() == {"stopped": False}
 
 
+def test_hidden_by_the_page_it_opens_again_next_time(client, stub):
+    client.post("/bubble/start", json={})
+    assert client.post("/bubble/hide").json() == {"stopped": True}
+    assert client.get("/bubble").json() == {"running": False, "closed": False, "unavailable": None}
+    assert stub.read_text().endswith("closed\n")
+    assert client.post("/bubble/hide").json() == {"stopped": False}
+    assert not client.get("/bubble").json()["closed"]
+
+
+def test_hiding_keeps_the_users_own_close(client, stub):
+    client.post("/bubble/start", json={})
+    client.post("/bubble/stop")
+    client.post("/bubble/hide")
+    assert client.get("/bubble").json()["closed"]
+    # Closed with its × (the window's program ended by itself), then hidden by the page.
+    client.post("/bubble/start", json={})
+    process.bubble._process.stdin.close()
+    process.bubble._process.wait(5)
+    assert client.get("/bubble").json()["closed"]
+    client.post("/bubble/hide")
+    assert client.get("/bubble").json()["closed"]
+    # Something new to show opens it again.
+    client.post("/bubble/start", json={})
+    assert client.get("/bubble").json() == {"running": True, "closed": False, "unavailable": None}
+
+
 def test_the_token_is_not_on_the_command_line(client, stub):
     client.post("/bubble/start", json={})
     assert http_headers.api_token() not in " ".join(process.bubble._process.args)

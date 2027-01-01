@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchBubble, startBubble, type BubbleState } from "@/lib/bubble";
+import { fetchBubble, hideBubble, startBubble, type BubbleState } from "@/lib/bubble";
 import type { PermissionMode } from "@/lib/modes";
 import { fetchChatState } from "@/lib/sessions";
 import { fetchSettings, fetchTools } from "@/lib/tools";
@@ -39,7 +39,9 @@ export interface DesktopState {
 const away = () => document.hidden || !document.hasFocus();
 
 /** Desktop mode's state, and its bubble: it opens by itself when the user
- * leaves the page or gives pos a task, and what is done there shows here. */
+ * leaves the page or gives pos a task, and what is done there shows here.
+ * It hides again when the user is back on the page (once a reply it shows
+ * has ended) and when they leave desktop mode. */
 export function useDesktop(options: DesktopOptions): DesktopState {
   const { active, threadId, replying, replyVersion } = options;
   const [on, setOn] = useState<boolean | null>(null);
@@ -78,16 +80,29 @@ export function useDesktop(options: DesktopOptions): DesktopState {
 
   // What this page shows of the open chat, as the server names it.
   const seen = useRef<string | null>(null);
-  const check = useCallback(async () => {
+  /** Whether pos is answering in the open chat from the bubble; null = not known. */
+  const check = useCallback(async (): Promise<boolean | null> => {
     const { active, threadId, replying } = latest.current;
-    if (!active || !threadId || replying) return;
+    if (!active || !threadId || replying) return null;
     const state = await fetchChatState(threadId).catch(() => null);
-    if (!state || latest.current.threadId !== threadId || latest.current.replying) return;
+    if (!state || latest.current.threadId !== threadId || latest.current.replying) return null;
     setElsewhere(state.running);
     const now = `${state.head}:${state.running}`;
     if (seen.current !== null && seen.current !== now) latest.current.onChatChanged(threadId, state.running);
     seen.current = now;
+    return state.running;
   }, []);
+
+  // The user is on the page, which shows the chat itself: the bubble would
+  // only cover it. Not while it shows a reply; that one hides it when it ends.
+  // Hidden, not closed: it opens again the next time the user leaves.
+  const hideIfIdle = useCallback(async () => {
+    if (away() || !latest.current.active || latest.current.replying) return;
+    const answering = await check();
+    if (answering || away() || !latest.current.active || latest.current.replying) return;
+    const state = await fetchBubble().catch(() => null);
+    if (state?.running && !away()) await hideBubble().catch(() => {});
+  }, [check]);
 
   // The page is up to date when a chat is opened and when its own reply ends.
   useEffect(() => {
@@ -97,17 +112,36 @@ export function useDesktop(options: DesktopOptions): DesktopState {
     void check();
   }, [active, threadId, replying, check]);
 
+  // Out of desktop mode, the bubble has no business on screen.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (wasActive.current && !active) void hideBubble().catch(() => {});
+    wasActive.current = active;
+  }, [active]);
+
+  // A reply the bubble was showing has ended (the page's own, or one asked
+  // there) while the user is on the page.
+  const busy = replying || elsewhere;
+  const lastBusy = useRef({ busy, threadId });
+  useEffect(() => {
+    const before = lastBusy.current;
+    lastBusy.current = { busy, threadId };
+    if (before.busy && !busy && before.threadId === threadId) void hideIfIdle();
+  }, [busy, threadId, hideIfIdle]);
+
   useEffect(() => {
     if (!active) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- sets state only once the answers arrive
     void refresh();
+    // Opened on the page (or switched to desktop mode) with the bubble up.
+    void hideIfIdle();
     const timer = setInterval(() => {
       if (document.hidden) return;
       void refresh();
       void check();
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [active, refresh, check]);
+  }, [active, refresh, check, hideIfIdle]);
 
   useEffect(() => {
     if (!active) return;
@@ -124,7 +158,7 @@ export function useDesktop(options: DesktopOptions): DesktopState {
         timer = setTimeout(() => void leave(), LEFT_MS);
       } else {
         void refresh();
-        void check();
+        void hideIfIdle();
         latest.current.onReturn();
       }
     };
@@ -137,7 +171,7 @@ export function useDesktop(options: DesktopOptions): DesktopState {
       window.removeEventListener("focus", changed);
       document.removeEventListener("visibilitychange", changed);
     };
-  }, [active, open, refresh, check]);
+  }, [active, open, refresh, hideIfIdle]);
 
   // A task given here: the bubble shows it being done, over the app it is done in.
   const opened = useRef(replyVersion);

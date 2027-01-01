@@ -31,3 +31,6 @@ export const startBubble = (model: string | null, permissionMode: PermissionMode
     working,
     ...(threadId ? { thread_id: threadId } : {}),
   });
+/** Closes the bubble for now, not as its ×: it still opens the next time the
+ * user leaves the page. */
+export const hideBubble = () => call<{ stopped: boolean }>("POST", "/hide");

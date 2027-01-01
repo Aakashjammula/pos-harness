@@ -3,7 +3,9 @@
   GET  /bubble        Whether it is open, whether the user closed it, and why it can't open if it can't.
   POST /bubble/start  Opens it (or opens it up again).
   POST /bubble/quick  Does a command that needs no model ("scroll down"), or says it isn't one.
-  POST /bubble/stop   Closes it. It also closes when pos stops.
+  POST /bubble/stop   Closes it, as the user's × does: it stays closed until there is something new.
+  POST /bubble/hide   Closes it for now (the page does, when the user is back on it): it opens again as usual.
+  It also closes when pos stops.
 """
 
 from __future__ import annotations
@@ -96,6 +98,11 @@ def quick_command(body: QuickBody) -> dict:
 @router.post("/stop")
 def stop_bubble() -> dict:
     return {"stopped": process.bubble.stop()}
+
+
+@router.post("/hide")
+def hide_bubble() -> dict:
+    return {"stopped": process.bubble.stop(by_user=False)}
 
 
 def shutdown() -> None:
