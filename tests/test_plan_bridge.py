@@ -158,6 +158,26 @@ def test_an_api_key_never_reaches_the_programs(monkeypatch):
     assert claude_plan._ENV["ANTHROPIC_API_KEY"] == ""
 
 
+_PRIVATE = {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_FEEDBACK_COMMAND": "1",
+}
+
+
+def test_claude_code_sends_nothing_beyond_the_chat(monkeypatch):
+    pytest.importorskip("claude_agent_sdk")
+    monkeypatch.setattr(claude_plan, "executable", lambda: "claude")
+    env = claude_plan._options(model=None, env={"X": "1"}).env
+    assert _PRIVATE.items() <= env.items() and env["X"] == "1"
+    seen = {}
+    monkeypatch.setattr(claude_plan.subprocess, "run", lambda *a, **k: seen.update(k["env"]) or types.SimpleNamespace(stdout="{}"))
+    claude_plan.login_error()
+    assert _PRIVATE.items() <= seen.items()
+
+
 @pytest.mark.parametrize("status, error", [
     ({"loggedIn": True, "authMethod": "claude.ai"}, None),
     ({"loggedIn": True, "authMethod": "oauth_token"}, None),
