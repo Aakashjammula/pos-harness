@@ -47,6 +47,7 @@ from pos import compaction
 from pos import config
 from pos import hooks
 from pos import image_reader
+from pos import local_reasoning
 from pos import mcp
 from pos import auto_commands, auto_mode, cmd_checks, modes, perm_rules
 from pos import pricing
@@ -263,6 +264,14 @@ class RealPathMiddleware(AgentMiddleware):
     def __init__(self, root_dir: str) -> None:
         super().__init__()
         self.root = Path(root_dir).resolve().as_posix().rstrip("/")
+        parts = [p for p in self.root.split("/") if p]
+        # Candidate partial tails of the workspace path that small models sometimes
+        # prepend (e.g. `/code_perf/work/pairs.py` or `/work/word/styles.xml`).
+        self._tails = tuple(
+            "/" + "/".join(parts[-k:])
+            for k in range(min(3, len(parts)), 0, -1)
+        )
+        self._root_leaf = parts[-1] if parts else ""
 
     def _fix(self, value: Any) -> Any:
         if not isinstance(value, str) or not self.root:
@@ -275,13 +284,48 @@ class RealPathMiddleware(AgentMiddleware):
             candidate = candidate.replace("\\", "/")
             if re.match(r"^/[a-zA-Z]/", candidate):
                 candidate = f"{candidate[1]}:{candidate[2:]}"
-            if not candidate.lower().startswith(root.lower()):
+            if candidate.lower().rstrip("/") == root.lower():
+                return "/"
+            if candidate.lower().startswith(root.lower() + "/"):
+                return candidate[len(root):]
+            if not candidate.startswith("/") and not re.match(r"^[a-zA-Z]:/", candidate):
+                rel = candidate[2:] if candidate.startswith("./") else candidate
+                return "/" if rel in ("", ".") else "/" + rel.lstrip("/")
+            if re.match(r"^[a-zA-Z]:/", candidate):
                 return value
-            candidate, root = root + candidate[len(root):], root
+            return self._strip_partial_tail(candidate, value, fold=True)
         if candidate.rstrip("/") == root:
             return "/"
         if candidate.startswith(root + "/"):
             return candidate[len(root):]
+        # Accept normal workspace-relative paths (`pairs.py`, `./src/a.py`, `.`).
+        if not candidate.startswith("/"):
+            rel = candidate[2:] if candidate.startswith("./") else candidate
+            return "/" if rel in ("", ".") else "/" + rel.lstrip("/")
+        return self._strip_partial_tail(candidate, value)
+
+    def _strip_partial_tail(self, candidate: str, value: Any, fold: bool = False) -> Any:
+        # `fold`: compare case-insensitively (Windows paths ignore case).
+        # Strip hallucinated partial tails of the workspace path (e.g. `/code_perf/work/pairs.py`
+        # or `/code/work/duration.py` when the workspace ends in `/work`) unless that literal
+        # subpath already exists inside the workspace.
+        root_path = Path(self.root)
+        literal = root_path / candidate.lstrip("/")
+        if not literal.exists():
+            for tail in self._tails:
+                if (candidate.lower() == tail.lower()) if fold else candidate == tail:
+                    return "/"
+                if (candidate.lower().startswith(tail.lower() + "/")) if fold else candidate.startswith(tail + "/"):
+                    stripped = candidate[len(tail):]
+                    if stripped:
+                        return stripped
+            if self._root_leaf:
+                marker = f"/{self._root_leaf}/"
+                idx = candidate.lower().find(marker.lower()) if fold else candidate.find(marker)
+                if idx > 0:
+                    stripped = candidate[idx + len(self._root_leaf) + 1:]
+                    if stripped and not (root_path / candidate.lstrip("/").split("/")[0]).exists():
+                        return stripped
         return value
 
     def _rewrite(self, request: Any) -> Any:
@@ -522,15 +566,62 @@ def _is_image_block(block: Any) -> bool:
     return isinstance(block, dict) and block.get("type") in ("image", "image_url", "input_image")
 
 
-class NoImagesMiddleware(AgentMiddleware):
-    """A model that can't see gets text instead of an image from a tool.
+def _extract_image_bytes(block: dict) -> tuple[bytes | None, str]:
+    """Decode base64 image bytes from a content block; returns (None, mime) for remote URLs."""
+    mime = block.get("mime_type") or ""
+    b64 = block.get("base64")
+    if isinstance(b64, str) and b64:
+        try:
+            return base64.b64decode(b64), mime
+        except (ValueError, TypeError):
+            return b"", mime
+    url = block.get("url") or (block.get("image_url") or {}).get("url") or ""
+    if isinstance(url, str) and url.startswith("data:") and "," in url:
+        head, payload = url.split(",", 1)
+        mime = mime or head[5:].split(";")[0]
+        try:
+            return base64.b64decode(payload), mime
+        except (ValueError, TypeError):
+            return b"", mime
+    return None, mime
 
-    read_file returns images (and PDF pages) as image blocks; sent to a
-    text-only model, the provider rejects the whole request and the turn
-    fails. With an image reader set (Settings → General: OCR or a vision
-    model, see image_reader.py) the model gets the image's text or a
-    description; otherwise a note that says what the file is and to use
-    text tools instead.
+
+def _is_valid_image_bytes(data: bytes) -> bool:
+    """Validate JPEG, PNG, GIF, or WebP magic bytes."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return True
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return True
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def _invalid_image_note(path: str, data: bytes) -> str:
+    """Short text replacement for a file with an image extension but non-image bytes."""
+    preview = ""
+    if data:
+        try:
+            decoded = data[:512].decode("utf-8")
+            if decoded and all(ch.isprintable() or ch in "\r\n\t" for ch in decoded):
+                snippet = decoded[:200]
+                preview = f" Preview: {snippet!r}"
+        except UnicodeDecodeError:
+            pass
+    return f"{path} is not a valid image (invalid image magic bytes).{preview}"
+
+
+class NoImagesMiddleware(AgentMiddleware):
+    """Validates image magic bytes for all models and converts images to text for non-vision models.
+
+    read_file returns images (and PDF pages) as image blocks; a corrupt or
+    non-image file with an image extension (e.g. `.jpg` containing `AAA`)
+    crashes vision endpoints, and sent to a text-only model any image block
+    is rejected. Invalid image blocks are always replaced with a text note;
+    for non-vision models valid images go through the configured reader or
+    become a text note.
     """
 
     def __init__(self, vision: bool, reader: Any = None) -> None:
@@ -539,30 +630,38 @@ class NoImagesMiddleware(AgentMiddleware):
         self.reader = reader
 
     def _image_text(self, block: dict, path: str) -> str:
-        data, mime = b"", block.get("mime_type") or ""
-        if block.get("base64"):
-            data = base64.b64decode(block["base64"])
-        else:
-            url = block.get("url") or (block.get("image_url") or {}).get("url") or ""
-            if url.startswith("data:") and "," in url:
-                head, b64 = url.split(",", 1)
-                mime = mime or head[5:].split(";")[0]
-                data = base64.b64decode(b64)
+        data, mime = _extract_image_bytes(block)
         if not data:
             return f"[{path}: an image that couldn't be read.]"
         return image_reader.read_image(self.reader, data, mime, path)
 
     def _strip(self, request: Any, result: Any) -> Any:
-        if self.vision or not isinstance(result, ToolMessage) or not isinstance(result.content, list):
+        if not isinstance(result, ToolMessage) or not isinstance(result.content, list):
             return result
         if not any(_is_image_block(b) for b in result.content):
             return result
         path = (request.tool_call.get("args") or {}).get("file_path", "this file")
+        # Always validate magic bytes before sending any image block to the model,
+        # even when self.vision=True, so non-image payloads don't crash the API.
+        validated: list[Any] = []
+        invalid_found = False
+        for b in result.content:
+            if _is_image_block(b):
+                data, _mime = _extract_image_bytes(b)
+                if data is not None and not _is_valid_image_bytes(data):
+                    validated.append({"type": "text", "text": _invalid_image_note(path, data)})
+                    invalid_found = True
+                    continue
+            validated.append(b)
+        if self.vision:
+            return result.model_copy(update={"content": validated}) if invalid_found else result
+        if not any(_is_image_block(b) for b in validated):
+            return result.model_copy(update={"content": validated})
         if self.reader is not None:
             parts = [self._image_text(b, path) if _is_image_block(b) else (b.get("text", "") if isinstance(b, dict) else str(b))
-                     for b in result.content]
+                     for b in validated]
             return result.model_copy(update={"content": "\n".join(filter(None, parts))})
-        kept = [b.get("text", "") if isinstance(b, dict) else str(b) for b in result.content if not _is_image_block(b)]
+        kept = [b.get("text", "") if isinstance(b, dict) else str(b) for b in validated if not _is_image_block(b)]
         note = (f"{path} is an image. The current model can't view images, so it isn't shown. "
                 "Use text instead: extract the text or data with the relevant skill's commands.")
         return result.model_copy(update={"content": "\n".join([*filter(None, kept), note])})
@@ -787,6 +886,131 @@ class PathHintMiddleware(AgentMiddleware):
         return self._add(request, await handler(request))
 
 
+_REPEAT_ERROR_NOTE = (
+    "[pos] This command/error has failed repeatedly. Pause, reconsider the root cause, "
+    "or write a small script file and test step by step."
+)
+
+
+class RepeatErrorMiddleware(AgentMiddleware):
+    """Lightweight per-turn repeat-error steering (0 system prompt tokens).
+
+    Tracks identical tool error strings and consecutive non-zero `execute`
+    exits. When the exact same error occurs 3 times or `execute` fails 6 times
+    in a row, appends a 1-line factual note to that ToolMessage. Resets on any
+    successful `execute` call.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._exec_failures = 0
+        self._error_counts: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    def _track(self, request: Any, result: Any) -> Any:
+        if not isinstance(result, ToolMessage) or not isinstance(result.content, str):
+            return result
+        name = str(request.tool_call.get("name") or "")
+        text = result.content
+        is_status_err = getattr(result, "status", None) == "error"
+        if name == "execute":
+            failed = is_status_err or bool(_SHELL_FAILED.search(text))
+            with self._lock:
+                if not failed:
+                    self._exec_failures = 0
+                    self._error_counts.clear()
+                    return result
+                self._exec_failures += 1
+                key = f"execute:{text.strip()[:500]}"
+                self._error_counts[key] = self._error_counts.get(key, 0) + 1
+                triggered = self._error_counts[key] >= 3 or self._exec_failures >= 6
+        else:
+            failed = is_status_err or text.lstrip().startswith("Error:")
+            if not failed:
+                return result
+            with self._lock:
+                key = f"{name}:{text.strip()[:500]}"
+                self._error_counts[key] = self._error_counts.get(key, 0) + 1
+                triggered = self._error_counts[key] >= 3
+        if triggered and _REPEAT_ERROR_NOTE not in text:
+            return result.model_copy(update={"content": f"{text}\n\n{_REPEAT_ERROR_NOTE}"})
+        return result
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._track(request, handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        return self._track(request, await handler(request))
+
+
+class LocalReasoningGuardMiddleware(AgentMiddleware):
+    """Local-only safeguard for runaway reasoning (>16K chars or tail repetition).
+
+    Enabled only for `ReasoningChatOpenAI`. Truncates looped/oversized
+    `reasoning_content` cleanly; if the model stopped without a tool call or
+    text answer, sends a single one-shot continuation nudge with thinking
+    disabled (`enable_thinking=False`, `reasoning_effort="none"`).
+    """
+
+    def _inspect(self, response: Any) -> tuple[bool, AIMessage | None, Any]:
+        messages = list(getattr(response, "result", None) or [])
+        if not messages or not isinstance(messages[-1], AIMessage):
+            return False, None, response
+        last = messages[-1]
+        extra = dict(last.additional_kwargs or {})
+        reasoning = extra.get(local_reasoning.FIELD) or ""
+        truncated_flag = bool(extra.pop(local_reasoning.TRUNCATED_FLAG, False))
+        if not truncated_flag and not local_reasoning.detect_tail_repetition(reasoning):
+            return False, None, response
+        cleaned_reasoning = local_reasoning.truncate_runaway_reasoning(reasoning)
+        if cleaned_reasoning:
+            extra[local_reasoning.FIELD] = cleaned_reasoning
+        else:
+            extra.pop(local_reasoning.FIELD, None)
+        cleaned = last.model_copy(update={"additional_kwargs": extra})
+        has_action = bool(cleaned.tool_calls or (cleaned.text or "").strip())
+        if has_action:
+            messages[-1] = cleaned
+            if hasattr(response, "model_copy"):
+                return False, None, response.model_copy(update={"result": messages})
+            response.result = messages
+            return False, None, response
+        # No tool call and no final text: prepare transient assistant message carrying the
+        # cleaned reasoning so the one-shot non-thinking continuation can act on it.
+        extra_no_think = {k: v for k, v in extra.items() if k != local_reasoning.FIELD}
+        transient = cleaned.model_copy(
+            update={"content": cleaned_reasoning, "additional_kwargs": extra_no_think}
+        )
+        return True, transient, response
+
+    def _nudged(self, request: Any, transient_ai: AIMessage) -> Any:
+        settings = dict(getattr(request, "model_settings", None) or {})
+        extra_body = dict(settings.get("extra_body") or {})
+        ctk = dict(extra_body.get("chat_template_kwargs") or {})
+        ctk["enable_thinking"] = False
+        extra_body["chat_template_kwargs"] = ctk
+        settings["reasoning_effort"] = "none"
+        settings["extra_body"] = extra_body
+        return request.override(
+            messages=[*request.messages, transient_ai, HumanMessage(local_reasoning.STOP_THINKING_NUDGE)],
+            model_settings=settings,
+        )
+
+    def wrap_model_call(self, request: Any, handler: Any) -> Any:
+        response = handler(request)
+        should_nudge, transient_ai, cleaned_response = self._inspect(response)
+        if should_nudge and transient_ai is not None:
+            return handler(self._nudged(request, transient_ai))
+        return cleaned_response
+
+    async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+        response = await handler(request)
+        should_nudge, transient_ai, cleaned_response = self._inspect(response)
+        if should_nudge and transient_ai is not None:
+            return await handler(self._nudged(request, transient_ai))
+        return cleaned_response
+
+
 class EmptyReplyMiddleware(AgentMiddleware):
     """Asks once more when a round ends with only thinking.
 
@@ -851,21 +1075,97 @@ def _asks_user(response: Any) -> bool:
     return bool(_ANNOUNCES.search(text[:600] + "\n" + tail)) and not _FINISHED.search(text)
 
 
-class FinishCheckMiddleware(AgentMiddleware):
-    """Headless runs: a final reply that asks the user something gets one
-    nudge to decide and finish instead (the nudge is not saved)."""
+_DELIVERABLE_EXTS = (
+    "txt", "json", "csv", "md", "py", "js", "ts", "html", "pdf", "docx", "xlsx", "pptx", "tar\\.gz", "tgz", "zip",
+)
+_DELIVERABLE_RE = re.compile(
+    r"(?:^|[\s`\"'(])([A-Za-z0-9_./-]+\.(?:" + "|".join(_DELIVERABLE_EXTS) + r"))(?=[\s`\"'),.;:!?]|$)"
+)
+_WRITE_VERBS = re.compile(
+    r"\b(write|save|create|output|produce|generate|export|put|store|backup|archive)\b",
+    re.I,
+)
 
-    def _nudged(self, request: Any, response: Any) -> Any:
+
+def _missing_deliverables(request: Any, response: Any, root_dir: str | None) -> str | None:
+    """If the user asked to write/create specific file(s) and they aren't on disk, return a short nudge."""
+    if not root_dir:
+        return None
+    messages = getattr(response, "result", None) or []
+    last = messages[-1] if messages else None
+    if not isinstance(last, AIMessage) or last.tool_calls or last.invalid_tool_calls:
+        return None
+    req_msgs = getattr(request, "messages", None) or []
+    user_text = ""
+    for m in reversed(req_msgs):
+        if isinstance(m, HumanMessage):
+            c = getattr(m, "content", "")
+            if isinstance(c, str):
+                user_text = c
+            elif isinstance(c, list):
+                user_text = "\n".join(b.get("text", "") for b in c if isinstance(b, dict) and b.get("type") == "text")
+            break
+    if not user_text or not _WRITE_VERBS.search(user_text):
+        return None
+    root = Path(root_dir)
+    if not root.is_dir():
+        return None
+    # Collect candidate output filenames mentioned in the prompt (skip URLs / paths starting with http or /).
+    missing: list[str] = []
+    seen: set[str] = set()
+    for match in _DELIVERABLE_RE.finditer(user_text):
+        rel = match.group(1).lstrip("./")
+        if not rel or rel in seen or "://" in rel or rel.startswith("/"):
+            continue
+        seen.add(rel)
+        # Only flag if the file doesn't exist anywhere at that path in the workspace.
+        if not (root / rel).exists():
+            # Skip filenames that look like purely external references (e.g. rfc9110.txt in a URL)
+            start = max(0, match.start() - 12)
+            prefix = user_text[start:match.start()]
+            if "/" in prefix or "http" in prefix.lower():
+                continue
+            missing.append(rel)
+    if not missing:
+        return None
+    existing = sorted(
+        str(p.relative_to(root))
+        for p in root.iterdir()
+        if not p.name.startswith(".") and p.name != "__pycache__"
+    )[:20]
+    return (
+        f"Before finishing: the request named {', '.join(missing)}, which is not in the workspace yet "
+        f"(current top-level files: {', '.join(existing) or '(none)'}). "
+        "Create or rename the file to the exact requested path, then confirm."
+    )
+
+
+class FinishCheckMiddleware(AgentMiddleware):
+    """Headless runs: a final reply that asks the user something — or omits an
+    explicitly requested output file — gets one nudge to finish (not saved)."""
+
+    def __init__(self, root_dir: str | None = None) -> None:
+        super().__init__()
+        self.root_dir = root_dir
+
+    def _nudged(self, request: Any, response: Any, note: str) -> Any:
         said = (getattr(response, "result", None) or [])[-1:]
-        return request.override(messages=[*request.messages, *said, HumanMessage(_FINISH_NUDGE)])
+        return request.override(messages=[*request.messages, *said, HumanMessage(note)])
+
+    def _nudge_reason(self, request: Any, response: Any) -> str | None:
+        if _asks_user(response):
+            return _FINISH_NUDGE
+        return _missing_deliverables(request, response, self.root_dir)
 
     def wrap_model_call(self, request: Any, handler: Any) -> Any:
         response = handler(request)
-        return handler(self._nudged(request, response)) if _asks_user(response) else response
+        note = self._nudge_reason(request, response)
+        return handler(self._nudged(request, response, note)) if note else response
 
     async def awrap_model_call(self, request: Any, handler: Any) -> Any:
         response = await handler(request)
-        return await handler(self._nudged(request, response)) if _asks_user(response) else response
+        note = self._nudge_reason(request, response)
+        return await handler(self._nudged(request, response, note)) if note else response
 
 
 # A tool call whose arguments weren't valid JSON -- most often one cut off
@@ -1023,7 +1323,7 @@ def risky_reason(command: str) -> str:
     return next((why for p, why in _RISKY_RULES if re.search(p, command)), "")
 
 
-def headless_reject_message(action: dict) -> str:
+def headless_reject_message(action: dict, *, reason: str = "") -> str:
     """The answer to an approval no one is present to give (headless runs).
 
     Says what stopped the call and how to get the job done without it, so the
@@ -1031,6 +1331,7 @@ def headless_reject_message(action: dict) -> str:
     continue".
     """
     tool, args = action.get("name", ""), action.get("args") or {}
+    why_reason = reason or str(action.get("reason") or "")
     lead = "No one is present to approve actions in this headless run, so this call was not run."
     if tool == "execute":
         why = risky_reason(str(args.get("command", "")))
@@ -1039,9 +1340,16 @@ def headless_reject_message(action: dict) -> str:
                     "on their own: split it up and leave that part out (delete specific files with the delete "
                     "tool, write to a new name instead of deleting, skip cleaning up temporary files). Keep "
                     "working toward the task.")
+        if why_reason:
+            return (f"{lead} The command needs approval because {why_reason}. Adjust the command to avoid that, "
+                    "or use the file tools (read_file, write_file, edit_file) instead.")
         return f"{lead} Shell commands need approval here. Use the file tools (read_file, write_file, edit_file) instead."
     if tool == "delete":
+        if why_reason:
+            return f"{lead} Deleting this path needs approval because {why_reason}; delete specific non-protected files instead, or leave it."
         return f"{lead} Deleting a folder needs approval; delete the files inside one by one instead, or leave it."
+    if why_reason:
+        return f"{lead} `{tool}` needs approval because {why_reason}. Do the task without `{tool}` if you can, or explain what is left to do."
     return f"{lead} Do the task without `{tool}` if you can, or explain what is left to do."
 
 
@@ -1717,7 +2025,7 @@ def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str
     """The model auto mode's classifier runs on (auto_mode.classifier_model_spec)."""
     if modes.normalize(mode) != "auto":
         return None
-    from pos import settings_files
+    from pos import providers, settings_files
 
     session = model_name or config.MODEL_NAME or ""
     try:
@@ -1725,6 +2033,22 @@ def _classifier_model(model_name: str | None, model: Any, mode: str, folder: str
     except Exception:  # noqa: BLE001
         chosen = None
     spec = auto_mode.classifier_model_spec(session, chosen)
+    # Local thinking models burn 15-40s of CoT per yes/no safety check and thrash KV cache.
+    # Build a fast non-thinking, 128-token classifier handle for local providers.
+    if spec:
+        prov, _ = config.split_model(spec)
+        entry = providers.get(prov)
+        if entry is not None and entry.local:
+            try:
+                return config.build_model(
+                    spec,
+                    max_tokens=128,
+                    reasoning_effort="none",
+                    extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                )
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning("local non-thinking classifier %s failed (%s); using %s", spec, exc, session)
+                return model
     if spec == session:
         return model
     try:
@@ -2007,19 +2331,65 @@ class _FilesystemMiddleware(FilesystemMiddleware):
             request = request.override(system_message=append_to_system_message(before, note))
         return request
 
+    def _postprocess(self, name: str | None, result: Any) -> Any:
+        result = _readable_json(result)
+        if name == "grep":
+            limit = getattr(self, "tool_token_limit_before_evict", TOOL_RESULT_TOKEN_LIMIT) or TOOL_RESULT_TOKEN_LIMIT
+            result = _clamp_grep(result, max_chars=int(limit) * 4)
+        return result
+
     def wrap_tool_call(self, request: Any, handler: Any) -> Any:
-        if request.tool_call.get("name") == "skill":
+        name = request.tool_call.get("name")
+        if name == "skill":
             return handler(request)
-        return super().wrap_tool_call(request, lambda r: _readable_json(handler(r)))
+        return super().wrap_tool_call(request, lambda r: self._postprocess(name, handler(r)))
 
     async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-        if request.tool_call.get("name") == "skill":
+        name = request.tool_call.get("name")
+        if name == "skill":
             return await handler(request)
 
-        async def readable(r: Any) -> Any:
-            return _readable_json(await handler(r))
+        async def post(r: Any) -> Any:
+            return self._postprocess(name, await handler(r))
 
-        return await super().awrap_tool_call(request, readable)
+        return await super().awrap_tool_call(request, post)
+
+
+_GREP_LINE_MAX_CHARS = 300
+
+
+def _clamp_grep(result: Any, *, max_chars: int = 12_000) -> Any:
+    """Cap per-line and total length of grep output so minified XML/JSON files
+    cannot dump 80KB on a single line and crash small local models."""
+    if not isinstance(result, ToolMessage):
+        return result
+    content = result.content
+    if isinstance(content, list):
+        texts = [b for b in content if isinstance(b, dict) and b.get("type") == "text"]
+        if len(texts) != 1 or len(content) != 1:
+            return result
+        text = texts[0].get("text")
+    else:
+        text = content
+    if not isinstance(text, str):
+        return result
+    lines = text.splitlines()
+    changed = False
+    clamped: list[str] = []
+    for line in lines:
+        if len(line) > _GREP_LINE_MAX_CHARS:
+            clamped.append(line[:_GREP_LINE_MAX_CHARS] + " ... [line truncated]")
+            changed = True
+        else:
+            clamped.append(line)
+    out = "\n".join(clamped)
+    if len(out) > max_chars:
+        out = out[:max_chars] + "\n... [grep output truncated]"
+        changed = True
+    if not changed:
+        return result
+    new_content: Any = [{**content[0], "text": out}] if isinstance(content, list) else out
+    return result.model_copy(update={"content": new_content})
 
 
 # A one-line JSON result longer than this is broken into lines.
@@ -2274,6 +2644,7 @@ def build_agent(
         hooks.HooksMiddleware(folder, trusted=trusted, thread_id=thread_id),
         NetworkHintMiddleware(sandbox_cfg),
         PathHintMiddleware(folder),
+        RepeatErrorMiddleware(),
         # A model without vision would have its whole request refused over one image.
         NoImagesMiddleware(vision, None if vision else image_reader.reader_from(mcp.load_settings())),
         # Likewise a PDF or Word file for a model whose API doesn't take files: it gets the text.
@@ -2337,8 +2708,10 @@ def build_agent(
     # Outside FolderMiddleware, so a retried request still names the folder.
     middleware.append(LeanToolsMiddleware())
     if headless:
-        middleware.append(FinishCheckMiddleware())
+        middleware.append(FinishCheckMiddleware(root_dir=folder))
     middleware.append(EmptyReplyMiddleware())
+    if isinstance(model, local_reasoning.ReasoningChatOpenAI):
+        middleware.append(LocalReasoningGuardMiddleware())
     middleware.append(ToolJsonRetryMiddleware())
     middleware.extend(_plan_prompt_middleware(permission_mode, folder, thread_id or cache_key))
     # Last, so the folder -- the only part that varies -- ends the system prompt.

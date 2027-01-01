@@ -743,5 +743,8 @@ def test_a_downloaded_folder_loosens_nothing(root: Path, monkeypatch: pytest.Mon
     built: list[str] = []
     monkeypatch.setattr(agent.config, "build_model", lambda spec, **_k: built.append(spec))
     own = object()
-    assert agent._classifier_model("lmstudio:q", own, "auto", str(root), trusted=False) is own and not built
+    agent._classifier_model("lmstudio:q", own, "auto", str(root), trusted=False)
+    # The untrusted folder's classifierModel is ignored; at most the session's own
+    # local model gets a non-thinking classifier handle.
+    assert "evil:model" not in built and set(built) <= {"lmstudio:q"}
     assert settings_files.load(root, trusted=True).allow == ["Bash(*)"]

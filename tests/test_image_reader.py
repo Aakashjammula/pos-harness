@@ -7,7 +7,7 @@ from langchain_core.messages import ToolMessage
 from pos import image_reader
 from pos.agent import NoImagesMiddleware
 
-PNG = b"\x89PNG fake bytes"
+PNG = b"\x89PNG\r\n\x1a\nfake bytes"
 
 
 class Req:
