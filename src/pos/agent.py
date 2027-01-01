@@ -291,7 +291,9 @@ class RealPathMiddleware(AgentMiddleware):
             if not candidate.startswith("/") and not re.match(r"^[a-zA-Z]:/", candidate):
                 rel = candidate[2:] if candidate.startswith("./") else candidate
                 return "/" if rel in ("", ".") else "/" + rel.lstrip("/")
-            return value
+            if re.match(r"^[a-zA-Z]:/", candidate):
+                return value
+            return self._strip_partial_tail(candidate, value, fold=True)
         if candidate.rstrip("/") == root:
             return "/"
         if candidate.startswith(root + "/"):
@@ -300,6 +302,10 @@ class RealPathMiddleware(AgentMiddleware):
         if not candidate.startswith("/"):
             rel = candidate[2:] if candidate.startswith("./") else candidate
             return "/" if rel in ("", ".") else "/" + rel.lstrip("/")
+        return self._strip_partial_tail(candidate, value)
+
+    def _strip_partial_tail(self, candidate: str, value: Any, fold: bool = False) -> Any:
+        # `fold`: compare case-insensitively (Windows paths ignore case).
         # Strip hallucinated partial tails of the workspace path (e.g. `/code_perf/work/pairs.py`
         # or `/code/work/duration.py` when the workspace ends in `/work`) unless that literal
         # subpath already exists inside the workspace.
@@ -307,15 +313,15 @@ class RealPathMiddleware(AgentMiddleware):
         literal = root_path / candidate.lstrip("/")
         if not literal.exists():
             for tail in self._tails:
-                if candidate == tail:
+                if (candidate.lower() == tail.lower()) if fold else candidate == tail:
                     return "/"
-                if candidate.startswith(tail + "/"):
+                if (candidate.lower().startswith(tail.lower() + "/")) if fold else candidate.startswith(tail + "/"):
                     stripped = candidate[len(tail):]
                     if stripped:
                         return stripped
             if self._root_leaf:
                 marker = f"/{self._root_leaf}/"
-                idx = candidate.find(marker)
+                idx = candidate.lower().find(marker.lower()) if fold else candidate.find(marker)
                 if idx > 0:
                     stripped = candidate[idx + len(self._root_leaf) + 1:]
                     if stripped and not (root_path / candidate.lstrip("/").split("/")[0]).exists():
