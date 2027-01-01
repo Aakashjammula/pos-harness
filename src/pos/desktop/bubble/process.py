@@ -98,10 +98,15 @@ class Bubble:
                 self._end()
                 raise BubbleError(answer.removeprefix("error: ") or "the bubble didn't start")
 
-    def stop(self) -> bool:
+    def stop(self, by_user: bool = True) -> bool:
+        """Closes the bubble. `by_user=False` is pos hiding it by itself (the
+        user came back to the page, or left desktop mode): that isn't the user
+        closing it, so it opens again the next time they leave the page."""
         with self._lock:
             was = self.running
-            self._stopped = self._stopped or self._process is not None
+            # One the user already closed with its × stays closed, whoever ends it.
+            if by_user or not was:
+                self._stopped = self._stopped or self._process is not None
             self._end()
             return was
 

@@ -591,6 +591,18 @@ async def _name_chat(thread_id: str, shown: str, text: str, spec: str,
     return title, usage, used
 
 
+def _still_to_name(conn: sqlite3.Connection, thread_id: str) -> str:
+    """What to name a chat by that began with only a greeting and is still
+    called titles.PLACEHOLDER, now that the user said more; "" for any other
+    chat -- one a model or the user has named already."""
+    row = conn.execute("SELECT title FROM sessions WHERE id = ?", (thread_id,)).fetchone()
+    if row is None or row["title"] != titles.PLACEHOLDER:
+        return ""
+    turns = [(t["role"], t["text"]) for t in branches.path(conn, thread_id)]
+    first = next((t for role, t in turns if role == "user" and t.strip()), "")
+    return (titles.to_name(turns) or "") if titles.is_greeting(first) else ""
+
+
 def _replace_title(thread_id: str, old: str | None, new: str) -> bool:
     """Puts `new` in place of `old`, unless the chat isn't called that any more."""
     with db.connect() as conn:
@@ -963,8 +975,9 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
         new_session = stored is None and body.resume is None
         provisional = ""
         if new_session:
-            # Its first message, until a model has named it (below).
-            provisional = titles.from_message(text)
+            # Its first message, until a model has named it (below). Only a
+            # greeting: a plain placeholder, until a later message says more.
+            provisional = titles.PLACEHOLDER if titles.is_greeting(text) else titles.from_message(text)
             conn.execute(
                 "INSERT INTO sessions (id, folder, title, sandbox_level, desktop) VALUES (?, ?, ?, ?, ?)",
                 (thread_id, None if is_chat_mode else body.folder, provisional, body.sandbox_level,
@@ -1095,10 +1108,14 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
             yield _sse("turn", _turn_event(conn, thread_id, user_turn_id))
 
         name_spec = body.model or config.MODEL_NAME
+        # What the chat is named by, and the name that it replaces.
+        name_by, unnamed = (text, provisional) if new_session and provisional != titles.PLACEHOLDER else ("", "")
+        if not new_session and text and not titles.is_greeting(text):
+            name_by, unnamed = _still_to_name(conn, thread_id), titles.PLACEHOLDER
 
         def name_it(after: asyncio.Task | None = None) -> None:
             nonlocal naming
-            naming = asyncio.create_task(_name_chat(thread_id, provisional, text, name_spec, after))
+            naming = asyncio.create_task(_name_chat(thread_id, unnamed, name_by, name_spec, after))
             _BACKGROUND.add(naming)
             naming.add_done_callback(_BACKGROUND.discard)
 
@@ -1108,8 +1125,8 @@ async def _run_turn(body: ChatBody, unattended: Unattended | None = None) -> Asy
 
             naming.add_done_callback(tell)
 
-        name_after = new_session and bool(text) and titles.is_local(config.TITLE_MODEL or name_spec)
-        if new_session and text and not name_after:
+        name_after = bool(name_by) and titles.is_local(config.TITLE_MODEL or name_spec)
+        if name_by and not name_after:
             name_it()
 
         # Checked again here: waiting on a previous run can take seconds,
@@ -2137,7 +2154,9 @@ async def name_session(session_id: str, body: NameBody):
     spec = body.model or next((t["model"] for t in reversed(turns) if t["model"]), None) or config.MODEL_NAME
     if problem := config.model_error(config.TITLE_MODEL or spec):
         raise HTTPException(status_code=409, detail=problem)
-    text = titles.conversation(turns[first]["text"], [(t["role"], t["text"]) for t in turns[first + 1:]])
+    # Past any greetings it began with, unless that is all there is.
+    text = titles.to_name([(t["role"], t["text"]) for t in turns]) or titles.conversation(
+        turns[first]["text"], [(t["role"], t["text"]) for t in turns[first + 1:]])
     title, usage, used = await asyncio.to_thread(titles.generate, text, spec)
     if usage:
         await asyncio.to_thread(_record_naming, session_id, usage, used)

@@ -7,6 +7,14 @@ minor bump can include breaking changes).
 
 ## [Unreleased]
 
+### Changed
+- **Recents by date** — chats in Chat and Desktop mode are listed under Today, Yesterday, Previous 7 days, Previous 30 days and then their month, with each chat's date and time on hover.
+- **Greeting-only chats** — a chat that starts with only "hi" is called "New chat" without a model call, and is named once its next message says what it is about. A name you gave it stays.
+
+### Fixed
+- **The bubble closes again** — it hides when you come back to the pos page (once a reply it shows has ended) and when you leave desktop mode, instead of staying over every window. It still opens when you leave the page; only its × or `pos bubble --stop` keeps it closed.
+- **Claude plan sends nothing extra** — the Claude Code pos starts has telemetry, error reporting, feedback, update checks and feature flags off, and no longer makes an extra Haiku call to name each session.
+
 ## [0.7.0] - 2026-12-31
 
 ### Added

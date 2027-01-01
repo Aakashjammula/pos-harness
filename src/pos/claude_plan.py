@@ -55,6 +55,17 @@ _ENV = {
     "MCP_TOOL_TIMEOUT": str(plan_bridge.PENDING_SECONDS * 1000),
     # pos already limits how long a tool result can be.
     "MAX_MCP_OUTPUT_TOKENS": "200000",
+    # Nothing sent to Anthropic beyond the chat itself: no telemetry, error
+    # reports, feedback, update checks or feature flags, and no extra Haiku
+    # call that names each session. Set one by one as well, in case the
+    # umbrella setting ever stops covering one.
+    # https://code.claude.com/docs/en/data-usage
+    # https://code.claude.com/docs/en/env-vars
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_TERMINAL_TITLE": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_FEEDBACK_COMMAND": "1",
 }
 
 

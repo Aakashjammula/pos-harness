@@ -192,7 +192,7 @@ def test_title_usage_lands_on_its_own_reply_not_the_newest_turn(tmp_path: Path, 
     folder.mkdir()
 
     async def run() -> None:
-        body = app_mod.ChatBody(message="hi", folder=str(folder), thread_id="t", model="lmstudio:x")
+        body = app_mod.ChatBody(message="list the files", folder=str(folder), thread_id="t", model="lmstudio:x")
         response = await app_mod.chat_stream(body)
         async for _ in response.body_iterator:
             pass
