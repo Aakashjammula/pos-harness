@@ -38,5 +38,6 @@ author: <Author>
 - Write the whole document in one doc.md and run make.py once; its summary line is the check.
 - Leave a blank line before and after tables and images. Save outputs in the user's folder.
 - Editing an existing document: never rebuild it with make.py; see reference.md.
+- **In-place edits vs. tracked changes:** use `redline.py` (tracked changes) ONLY when the user asks for tracked changes, redlines, or review markup; for normal in-place edits ("replace X with Y", "add a section"), edit directly with `python-docx` so plain paragraph text reflects the changes.
 - Never render pages to images; check with read.py (text) and the PDF page count.
 - **Editing an existing document, tracked changes, comments or a house template: read `skill("docx", file="reference.md")` first.**

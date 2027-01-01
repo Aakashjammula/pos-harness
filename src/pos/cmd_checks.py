@@ -303,10 +303,35 @@ def programs(line: str, _depth: int = 0) -> list[tuple[str, list[str], bool]]:
     return out
 
 
+# Exclusion flags whose value is a pattern to skip (not a file to read).
+# Note: flags like --exclude-from or --ignore-file READ a file, so they are NOT listed here.
+_EXCLUDE_FLAGS = frozenset({
+    "--exclude", "--exclude-dir", "--ignore", "--ignore-glob", "--ignore-pattern",
+})
+
+
+def _without_exclude_flags(args: list[str]) -> list[str]:
+    """Drop exclusion-pattern flags and their values so `--exclude=.env` or
+    `--exclude '.env'` is not mistaken for reading `.env`."""
+    out: list[str] = []
+    skip_next = False
+    for a in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if a in _EXCLUDE_FLAGS:
+            skip_next = True
+            continue
+        if "=" in a and a.split("=", 1)[0] in _EXCLUDE_FLAGS:
+            continue
+        out.append(a)
+    return out
+
+
 def named_paths(prog: str, args: list[str]) -> list[str]:
     """What the arguments could name as files, git's `HEAD:path` and `:(top)path` included."""
     out: list[str] = []
-    for a in file_words(prog, args):
+    for a in file_words(prog, _without_exclude_flags(args)):
         for value in path_values(a):
             out.append(value)
             if prog == "git" and ":" in value:

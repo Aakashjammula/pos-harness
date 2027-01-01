@@ -22,7 +22,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from pos import agent as agent_mod
-from pos import config, db, errors, folders, modes, perm_rules, settings_files
+from pos import config, db, errors, folders, modes, perm_rules, sandbox, settings_files
 
 OUTPUT_FORMATS = ("text", "json", "stream-json")
 PERMISSION_MODES = (*agent_mod.PERMISSION_MODES, "read_only")
@@ -330,8 +330,28 @@ def run_headless(
                 waiting = interrupts[0].value
                 if isinstance(waiting, dict) and waiting.get("action_requests"):
                     pending = waiting["action_requests"]
-                    decisions = [{"type": "reject", "message": agent_mod.headless_reject_message(a)
-                                  if isinstance(a, dict) else _HEADLESS_REJECT_MSG} for a in pending]
+                    sandbox_cfg = sandbox.config_for(
+                        str(folder_path),
+                        trusted=is_trusted,
+                        mode=permission_mode,
+                        chat_level=sandbox_level,
+                    )
+                    decisions = []
+                    for a in pending:
+                        if isinstance(a, dict):
+                            _, reason = agent_mod.permission_decision(
+                                a.get("name", ""),
+                                a.get("args") or {},
+                                set(),
+                                permission_mode,
+                                str(folder_path),
+                                trusted=is_trusted,
+                                sandbox_cfg=sandbox_cfg,
+                            )
+                            msg = agent_mod.headless_reject_message(a, reason=reason)
+                        else:
+                            msg = _HEADLESS_REJECT_MSG
+                        decisions.append({"type": "reject", "message": msg})
                     agent_input = Command(resume={"decisions": decisions})
                     rounds += 1
                     continue
